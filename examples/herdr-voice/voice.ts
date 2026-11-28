@@ -11,7 +11,7 @@ import { recordAudio } from "./record";
 import { createPrompt } from "./prompt";
 import { transcribe } from "./stt";
 
-const HELP = `Ein · Herdr TUI 음성 입력 샘플
+const HELP = `Ein Cue · Herdr TUI 음성 입력 샘플
 
   bun voice.ts demo
   bun voice.ts doctor --config voice.local.json
@@ -114,7 +114,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
   if (positionals.length !== 1 || !["demo", "doctor", "record", "file", "text"].includes(command)) throw new Error(help);
   if (command === "demo") {
     if (values.target || values.pick || values.submit || values["plugin-target"] || values["active-pane"]) throw new Error("demo는 전송하지 않습니다. 실제 흐름은 text/file/record 명령을 사용하세요.");
-    console.log("[오프라인 데모 · 아래 전사와 정리 결과는 준비된 예시입니다]");
+    console.log("[Ein Cue 오프라인 데모 · 아래 전사와 정리 결과는 준비된 예시입니다]");
     console.log("전사: 어 아인에서 허더 그 TUI에 음성 입력 넣어줘 아니 일단 샘플만 만들어줘");
     console.log("정리: Ein의 Herdr TUI에 음성 입력을 넣을 수 있게, 일단 샘플만 만들어줘.");
     console.log("흐름: 최대 120초 녹음(Enter로 종료) → 선택한 STT → 같은 제공업체의 가벼운 CLI 모델로 정리 → agent prompt 제출");

@@ -6,11 +6,10 @@
 
 ## Ein에서 바로 사용하기
 
-저장소 루트에서는 `bun run ein voice demo`, 이 버전의 패키지를 설치한 뒤에는 `ein voice demo`로 시작하세요. 설치본에서는 아래의 `bun voice.ts`를 `ein voice`로 바꾸어 실행합니다. 기본 설정 경로는 `~/.config/ein/voice.json`입니다.
+Ein 설치 또는 업데이트 시 음성 입력을 켜면 사용 중인 Herdr 에이전트 창에서 **F8 → 말하기 → Enter**로 바로 지시할 수 있습니다. 나중에 켜려면 아래 명령을 실행하세요. 저장소 루트에서는 `ein` 대신 `bun run ein`을 사용합니다. 기본 설정 경로는 `~/.config/ein/voice.json`입니다.
 
 ```sh
-ein voice doctor
-ein voice record --pick --review
+ein voice enable
 ```
 
 설치본의 예제 설정과 플러그인은 `${EIN_HOME:-$HOME/.ein}/share/herdr-voice`에 있습니다. 이 폴더를 `herdr plugin link`에 넘기면 팝업에서 설치된 Ein을 실행합니다. 아래 독립 샘플 명령은 소스의 `examples/herdr-voice` 폴더에서 실행하세요.

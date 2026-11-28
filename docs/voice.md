@@ -1,22 +1,22 @@
-# Herdr에서 음성으로 개발 지시 보내기
+# Ein Cue로 Herdr에서 음성 지시 보내기
 
 **지금 Claude, Codex 또는 Antigravity와 대화하고 있는 Herdr 창에서 F8을 누르세요.** 작은 녹음 팝업이 열리면 말하고 **Enter**를 누르세요. 기본 설정에서는 정리된 지시가 처음 F8을 누른 창에 바로 제출됩니다. Mac에서 F8이 미디어 키로 동작하면 **Fn + F8**을 누르세요.
 
 ## 처음 켜기
 
-Ein 음성 입력은 Mac용 Ein 설치와 업데이트에 포함됩니다. 처음 터미널에서 활성화 질문에 `y`로 답하면 다음 작업을 수행합니다.
+Ein Cue는 Mac용 Ein 설치와 업데이트에 포함됩니다. 처음 터미널에서 활성화 질문에 `y`로 답하면 다음 작업을 수행합니다.
 
 1. Herdr의 F8 단축키를 쓸 수 있는지 확인합니다.
 2. 기본 로컬 전사에 필요한 SoX와 whisper.cpp가 없으면 Homebrew로 설치합니다. 다국어 Whisper 모델을 `~/models/whisper/ggml-small.bin`에 준비합니다. 모델 다운로드는 약 488 MB입니다.
 3. Herdr에 현재 창용 녹음 단축키를 등록합니다. Mac이 요청하면 Herdr를 실행한 터미널에 마이크 접근을 허용하세요.
 
-나중에 사용하려면 질문에 Enter를 누르세요. 업데이트는 이전 선택을 기억합니다. 이미 설치했거나 질문이 없는 환경에서 설치했다면 `ein voice enable`로 켤 수 있습니다. Herdr는 미리 설치해야 하며, 기본 녹음·전사 도구도 아직 없다면 Homebrew가 필요합니다. 기존 개인 음성 설정은 유지합니다.
+나중에 사용하려면 질문에 Enter를 누르세요. 자동 설치에서는 설치 스크립트에 `--with-cue` 또는 `--without-cue`를 전달해 선택할 수 있습니다. 업데이트는 이전 선택을 기억합니다. 이미 Ein을 설치했다면 아래 명령으로 켜세요. Herdr는 미리 설치해야 하며, 기본 녹음·전사 도구도 아직 없다면 Homebrew가 필요합니다.
 
 ```sh
-ein voice enable
+ein cue enable
 ```
 
-저장소에서 쓸 때는 루트에서 `bun run ein voice enable`을 실행하세요. `ein voice status`는 설치할 때의 선택을 보여줍니다. `ein voice disable`은 Ein이 추가한 단축키를 해제하고 받은 모델은 보관합니다. 설치 여부와 관계없이 저장소에서 `bun run ein voice demo`로 준비된 예시를 볼 수 있습니다.
+저장소에서 쓸 때는 루트에서 `bun run ein cue enable`을 실행하세요. `ein cue status`는 설치할 때의 선택을 보여줍니다. `ein cue disable`은 Ein이 추가한 단축키를 해제하고 받은 모델은 보관합니다. 설치 여부와 관계없이 저장소에서 `bun run ein cue demo`로 준비된 예시를 볼 수 있습니다. 기존 스크립트의 `ein voice`도 같은 명령으로 동작합니다.
 
 ## Claude·Codex·Antigravity에서 쓰기
 
@@ -30,18 +30,18 @@ ein voice enable
 
 | 원하는 동작 | 명령 |
 | --- | --- |
-| 녹음 후 초안만 확인 | `ein voice record` |
-| WAV를 전사하고 새 파일에 초안 저장 | `ein voice file --audio recording.wav --write-draft draft.txt` |
-| 전사된 텍스트로 정리부터 실행 | `ein voice text --text-file transcript.txt` |
-| 특정 pane 점검 후 검토하여 제출 | `herdr agent list`에서 ID 확인 → `ein voice doctor --target w1:p2` → `ein voice record --target w1:p2 --review` |
-| 제출 전 대상 pane에서 직접 확인 | `ein voice record --pick --delivery pane-send-text --review` |
-| 한 번만 녹음 상한 변경 | `ein voice record --max-seconds 30` |
+| 녹음 후 초안만 확인 | `ein cue record` |
+| WAV를 전사하고 새 파일에 초안 저장 | `ein cue file --audio recording.wav --write-draft draft.txt` |
+| 전사된 텍스트로 정리부터 실행 | `ein cue text --text-file transcript.txt` |
+| 특정 pane 점검 후 검토하여 제출 | `herdr agent list`에서 ID 확인 → `ein cue doctor --target w1:p2` → `ein cue record --target w1:p2 --review` |
+| 제출 전 대상 pane에서 직접 확인 | `ein cue record --pick --delivery pane-send-text --review` |
+| 한 번만 녹음 상한 변경 | `ein cue record --max-seconds 30` |
 
 대상을 생략하면 전송하지 않고, 출력을 파이프로 연결하면 표준 출력에 최종 초안만 씁니다. `--write-draft`에는 새 경로를 지정하세요. `agent-prompt`는 여러 줄을 유지해 제출합니다. `pane-send-text`는 줄바꿈·탭을 공백으로 바꾸며, 검토창에서 **p**를 입력하면 대상 pane에 삽입합니다. 실제 제출은 그 pane에서 Enter를 눌러야 합니다.
 
 ## 직접 실행하거나 플러그인으로 열기
 
-터미널에서 `ein voice record --pick --review`를 실행하면 한 번 녹음합니다. `--pick`은 다른 터미널에서 열려 있는 에이전트 중 목적지를 고를 때 쓰고, `--review`는 보내기 전 초안을 확인합니다. F8은 누른 창을 목적지로 사용합니다.
+터미널에서 `ein cue record --pick --review`를 실행하면 한 번 녹음합니다. `--pick`은 다른 터미널에서 열려 있는 에이전트 중 목적지를 고를 때 쓰고, `--review`는 보내기 전 초안을 확인합니다. F8은 누른 창을 목적지로 사용합니다.
 
 설치형 Ein은 Herdr에서 `ein`을 찾을 수 있도록 `${EIN_HOME:-$HOME/.ein}/bin`을 PATH에 넣으세요. 플러그인을 한 번 연결한 뒤 받을 에이전트 pane을 선택한 상태에서 팝업을 엽니다.
 
@@ -54,7 +54,7 @@ herdr plugin pane open --plugin ein.voice --entrypoint dictate
 
 ## 전사와 정리 설정
 
-`ein voice`는 기본으로 `~/.config/ein/voice.json`을 읽습니다. `--config FILE`로 v0.2 설정 파일을 직접 지정할 수도 있습니다. 직접 지정한 파일에서 `cleanup`을 생략하면 전사 원문을 사용합니다.
+`ein cue`는 기본으로 `~/.config/ein/voice.json`을 읽습니다. `--config FILE`로 v0.2 설정 파일을 직접 지정할 수도 있습니다. 직접 지정한 파일에서 `cleanup`을 생략하면 전사 원문을 사용합니다.
 
 | 설정 | 용도 |
 | --- | --- |

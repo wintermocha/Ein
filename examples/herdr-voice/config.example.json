@@ -1,0 +1,13 @@
+{
+  "stt": {
+    "kind": "whisper",
+    "binary": "whisper-cli",
+    "modelPath": "~/models/whisper/ggml-small.bin",
+    "language": "ko"
+  },
+  "cleanup": { "kind": "claude" },
+  "hints": ["Ein", "아인", "Herdr", "Sniffer", "Bun", "TypeScript"],
+  "recording": { "binary": "rec", "maxSeconds": 120 },
+  "herdr": { "delivery": "agent-prompt", "review": false },
+  "timeoutMs": 120000
+}

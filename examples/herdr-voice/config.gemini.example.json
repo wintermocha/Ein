@@ -1,0 +1,11 @@
+{
+  "stt": {
+    "kind": "gemini",
+    "model": "REPLACE_WITH_AUDIO_CAPABLE_GEMINI_MODEL",
+    "apiKeyEnv": "GEMINI_API_KEY"
+  },
+  "cleanup": { "kind": "agy" },
+  "hints": ["Ein", "아인", "Herdr", "Sniffer"],
+  "recording": { "maxSeconds": 120 },
+  "herdr": { "delivery": "agent-prompt", "review": false }
+}

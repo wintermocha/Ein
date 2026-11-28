@@ -8,6 +8,8 @@
 
 ## 지금 쓸 수 있는 도구
 
+**Herdr 음성 입력**은 마이크로 말한 개발 지시를 선택한 에이전트에 전달합니다. `ein voice record --pick`으로 받을 pane을 고르고 말한 뒤 Enter를 누르세요. 기본값은 로컬 Whisper 전사와 대상 에이전트의 경량 모델 정리입니다. `--review`를 붙이면 제출 전에 초안을 수정할 수 있습니다. [설치와 Herdr 단축키 설정](docs/voice.md)
+
 **Ein Slack CLI**는 Slack 대화를 로컬 코딩 에이전트에 연결합니다. 소유자가 채널에서 봇을 멘션해 `project:ein 테스트 결과를 확인해 줘`라고 보내면, 아인이 등록된 프로젝트 폴더에서 작업 세션을 열고 결과를 같은 스레드에 답합니다. 그 스레드에서 “실패한 테스트만 다시 봐 줘”라고 하면 같은 세션이 작업을 이어갑니다. [Slack CLI 운영 가이드](docs/slack-cli.md)
 
 이미 열어 둔 에이전트와 대화하려면 `ein slack connect`를 사용하세요. Slack 연결과 서브 에이전트 위임은 독립적으로 켤 수 있습니다. 기존 `ein orchestrate`로 Slack 요청을 프로젝트별 세션에 자동 배정할 때는 설정의 `runner`에서 Claude Code(`claude`), Codex CLI(`codex`), OMO(`omo`) 중 하나를 고릅니다. Antigravity CLI에서 프로젝트 기억을 사용하려면 등록한 폴더의 터미널에서 `ein run agy`를 실행하세요.

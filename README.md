@@ -8,7 +8,7 @@
 
 ## 지금 쓸 수 있는 도구
 
-**Herdr 음성 입력**은 v0.2 샘플과 같은 코드로 녹음, 파일 전사, 초안 검토와 pane 전송을 제공합니다. `bun run ein voice demo`로 시작하세요. 설정 후 `ein voice record --pick --review`로 받을 에이전트를 고르고, 말한 뒤 Enter를 누르면 제출 전에 초안을 확인합니다. [설치와 사용법](docs/voice.md) · [v0.2 원본 설명서](examples/herdr-voice/README.md) · [검증 기록](examples/herdr-voice/VALIDATION.md)
+**Herdr 음성 입력**을 켜면 지금 대화 중인 Claude·Codex·Antigravity 창에서 **F8**을 눌러 말할 수 있습니다. **Enter**로 녹음을 끝내면 Mac의 Whisper가 받아쓰고, 그 창의 에이전트에 지시가 전달됩니다. 설치할 때 켜거나 나중에 `ein voice enable`로 설정하세요. [설치와 사용법](docs/voice.md) · [v0.2 원본 설명서](examples/herdr-voice/README.md) · [검증 기록](examples/herdr-voice/VALIDATION.md)
 
 **Ein Slack CLI**는 Slack 대화를 로컬 코딩 에이전트에 연결합니다. 소유자가 채널에서 봇을 멘션해 `project:ein 테스트 결과를 확인해 줘`라고 보내면, 아인이 등록된 프로젝트 폴더에서 작업 세션을 열고 결과를 같은 스레드에 답합니다. 그 스레드에서 “실패한 테스트만 다시 봐 줘”라고 하면 같은 세션이 작업을 이어갑니다. [Slack CLI 운영 가이드](docs/slack-cli.md)
 
@@ -33,6 +33,8 @@ curl -fsSL https://github.com/wintermocha/Ein/releases/latest/download/install-r
 ```
 
 `~/.ein/bin/ein --help`로 설치를 확인하고, Slack에 연결하려면 `~/.ein/bin/ein setup`을 실행하세요. 어느 폴더에서든 `ein`으로 부르려면 `~/.zshrc`에 `export PATH="$HOME/.ein/bin:$PATH"`를 추가하고 새 터미널을 여세요. Codex·Antigravity CLI 자동 회상 hook도 등록하려면 위 명령 끝의 `| sh`를 `| sh -s -- --with-hooks`로 바꾸세요.
+
+음성 입력 모듈도 설치됩니다. 터미널에 처음 표시되는 활성화 질문에 `y`로 답하면 Herdr 단축키와 로컬 전사를 준비합니다. 나중에 쓰려면 Enter를 누르세요. 자동 설치에서는 `--with-voice` 또는 `--without-voice`로 선택할 수 있고, 이 옵션은 `--with-hooks`와 함께 사용할 수 있습니다. 구버전에서 업데이트할 때도 처음 한 번 선택하며, 이후 업데이트에서는 기존 선택을 유지합니다.
 
 **업데이트할 때는 `ein update`를 실행하세요.** 새 릴리스가 있으면 패키지를 검증해 설치하고, 이미 최신이면 현재 버전을 출력합니다. `EIN_HOME`을 지정해 설치했다면 업데이트할 때도 같은 값을 사용하세요. `update` 명령이 없는 구버전은 위 설치 명령을 한 번 실행하면 됩니다.
 

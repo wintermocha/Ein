@@ -1,0 +1,72 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const cli = join(import.meta.dir, "../src/cli.ts");
+let root: string;
+let config: string;
+let keymap: string;
+let decision: string;
+let env: NodeJS.ProcessEnv;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "ein-voice-choice-"));
+  const home = join(root, "install");
+  const settings = join(root, ".config/ein");
+  mkdirSync(settings, { recursive: true });
+  config = join(settings, "voice.json");
+  keymap = join(root, "herdr.toml");
+  decision = join(home, "voice/activation");
+  const herdr = join(root, "herdr");
+  writeFileSync(herdr, '#!/bin/sh\nif [ "$1" = status ]; then echo \'{"running":false}\'; fi\n', { mode: 0o700 });
+  writeFileSync(config, JSON.stringify({ recording: { binary: process.execPath },
+    stt: { kind: "command", argv: [process.execPath] }, cleanup: { kind: "none" } }));
+  env = { ...process.env, HOME: root, EIN_HOME: home, HERDR_BIN_PATH: herdr, HERDR_CONFIG_PATH: keymap, CI: "" };
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+function run(action: string) {
+  return Bun.spawnSync([process.execPath, cli, "voice", action], { env, stdin: Buffer.from("y\n"), stdout: "pipe", stderr: "pipe" });
+}
+
+test("unattended installation stays pending even with yes on stdin; an opted-out update leaves the shortcut alone", () => {
+  expect(run("setup").exitCode).toBe(0);
+  expect(existsSync(decision)).toBe(false);
+  expect(existsSync(keymap)).toBe(false);
+  expect(run("disable").exitCode).toBe(0);
+  expect(readFileSync(decision, "utf8").trim()).toBe("disabled");
+  const staleShortcut = Bun.spawnSync([process.execPath, cli, "voice", "record", "--active-pane"],
+    { env, stdin: "ignore", stderr: "pipe" });
+  expect(staleShortcut.exitCode).toBe(1);
+  expect(staleShortcut.stderr.toString()).toContain("voice enable");
+  expect(run("setup").exitCode).toBe(0);
+  expect(existsSync(keymap)).toBe(false);
+});
+
+test("enable, update and disable preserve the user's voice configuration and unrelated Herdr settings", () => {
+  const voice = readFileSync(config, "utf8");
+  const original = '# personal Herdr configuration\n';
+  writeFileSync(keymap, original);
+  expect(run("enable").exitCode).toBe(0);
+  expect(readFileSync(decision, "utf8").trim()).toBe("enabled");
+  const active = readFileSync(keymap, "utf8");
+  expect(Bun.TOML.parse(active)).toMatchObject({ keys: { command: [{ key: "f8", type: "popup" }] } });
+  expect(run("setup").exitCode).toBe(0);
+  expect(readFileSync(keymap, "utf8")).toBe(active);
+  expect(run("disable").exitCode).toBe(0);
+  expect(readFileSync(keymap, "utf8")).toBe(original);
+  expect(readFileSync(config, "utf8")).toBe(voice);
+});
+
+test("a failed activation keeps the previous decision and an explicit retry can enable it", () => {
+  expect(run("disable").exitCode).toBe(0);
+  const usable = readFileSync(config, "utf8");
+  writeFileSync(config, JSON.stringify({ recording: { binary: join(root, "missing-rec") } }));
+  expect(run("enable").exitCode).toBe(1);
+  expect(existsSync(keymap)).toBe(false);
+  expect(readFileSync(decision, "utf8").trim()).toBe("disabled");
+  writeFileSync(config, usable);
+  expect(run("enable").exitCode).toBe(0);
+  expect(readFileSync(decision, "utf8").trim()).toBe("enabled");
+});

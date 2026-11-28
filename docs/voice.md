@@ -1,39 +1,30 @@
 # Herdr에서 음성으로 개발 지시 보내기
 
-Ein 저장소에서는 아래의 `ein` 대신 `bun run ein`을 사용하세요. 먼저 저장소 루트에서 준비된 예시를 실행해 녹음부터 제출까지의 흐름을 볼 수 있습니다. 이 명령에는 마이크, 계정, Herdr가 필요하지 않습니다.
+**지금 Claude, Codex 또는 Antigravity와 대화하고 있는 Herdr 창에서 F8을 누르세요.** 작은 녹음 팝업이 열리면 말하고 **Enter**를 누르세요. 기본 설정에서는 정리된 지시가 처음 F8을 누른 창에 바로 제출됩니다. Mac에서 F8이 미디어 키로 동작하면 **Fn + F8**을 누르세요.
+
+## 처음 켜기
+
+Ein 음성 입력은 Mac용 Ein 설치와 업데이트에 포함됩니다. 처음 터미널에서 활성화 질문에 `y`로 답하면 다음 작업을 수행합니다.
+
+1. Herdr의 F8 단축키를 쓸 수 있는지 확인합니다.
+2. 기본 로컬 전사에 필요한 SoX와 whisper.cpp가 없으면 Homebrew로 설치합니다. 다국어 Whisper 모델을 `~/models/whisper/ggml-small.bin`에 준비합니다. 모델 다운로드는 약 488 MB입니다.
+3. Herdr에 현재 창용 녹음 단축키를 등록합니다. Mac이 요청하면 Herdr를 실행한 터미널에 마이크 접근을 허용하세요.
+
+나중에 사용하려면 질문에 Enter를 누르세요. 업데이트는 이전 선택을 기억합니다. 이미 설치했거나 질문이 없는 환경에서 설치했다면 `ein voice enable`로 켤 수 있습니다. Herdr는 미리 설치해야 하며, 기본 녹음·전사 도구도 아직 없다면 Homebrew가 필요합니다. 기존 개인 음성 설정은 유지합니다.
 
 ```sh
-bun run ein voice demo
+ein voice enable
 ```
 
-## Mac에서 처음 설정하기
+저장소에서 쓸 때는 루트에서 `bun run ein voice enable`을 실행하세요. `ein voice status`는 설치할 때의 선택을 보여줍니다. `ein voice disable`은 Ein이 추가한 단축키를 해제하고 받은 모델은 보관합니다. 설치 여부와 관계없이 저장소에서 `bun run ein voice demo`로 준비된 예시를 볼 수 있습니다.
 
-1. 로컬 전사용 SoX, whisper.cpp, 한국어를 지원하는 다국어 모델을 준비하세요.
+## Claude·Codex·Antigravity에서 쓰기
 
-   ```sh
-   brew install sox whisper.cpp
-   mkdir -p ~/models/whisper
-   curl -fL https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin \
-     -o ~/models/whisper/ggml-small.bin
-   ```
+세 환경 모두 기본 받아쓰기는 **Mac의 Whisper**가 담당합니다. 받아쓰기가 끝나면 **현재 창과 같은 제공업체의 CLI**가 전사문을 읽고 반복이나 말 고침을 정리합니다. Claude 창에서는 Claude, Codex 창에서는 Codex, `agy` 창에서는 Antigravity가 이 단계를 맡습니다. 어느 창에서 쓰든 동작은 F8 → 말하기 → Enter입니다.
 
-2. 여러 종류의 에이전트를 번갈아 쓰면 설정 파일 없이 시작할 수 있습니다. 기본값은 로컬 Whisper로 전사한 뒤 대상 pane과 같은 제공업체의 경량 모델로 정리합니다. 대상을 생략하면 Claude로 정리합니다. 한 제공업체로 고정하려면 예제 설정을 복사하세요. 다음은 Codex용이며 기존 설정이 있으면 보존합니다.
+기본값을 쓰려면 제공업체별 예제 파일을 복사할 필요가 없습니다. 이전에 Codex 예제를 복사해 뒀고 세 환경을 번갈아 쓰려면 `~/.config/ein/voice.json`에서 `cleanup` 항목만 지우세요. 정리를 생략하고 전사문을 그대로 보내려면 `"cleanup": { "kind": "none" }`으로 설정하세요. 오디오를 OpenAI나 Gemini API로 보내는 전사는 `stt.kind`로 직접 선택할 때만 사용합니다.
 
-   ```sh
-   mkdir -p ~/.config/ein
-   cp -n examples/herdr-voice/config.codex.example.json ~/.config/ein/voice.json
-   ```
-
-   설치 패키지의 예제 폴더는 `${EIN_HOME:-$HOME/.ein}/share/herdr-voice`입니다. Claude용은 `config.example.json`, Antigravity용은 `config.agy.example.json`입니다. 각 정리 CLI는 기존 로그인을 사용합니다. 원문 그대로 쓰려면 설정에서 `"cleanup": { "kind": "none" }`을 지정하세요.
-
-3. 대상 에이전트를 Herdr에서 실행한 뒤 음성 입력을 시작하세요. Mac이 요청하면 터미널에 마이크 접근을 허용하세요.
-
-   ```sh
-   ein voice doctor
-   ein voice record --pick --review
-   ```
-
-   받을 에이전트 번호를 고르고 말한 뒤 **Enter**를 누르세요. **120초**가 지나면 자동으로 녹음을 마칩니다. 초안이 뜨면 **s**를 입력하고 Enter를 눌러 제출하세요. **e**를 고르면 여러 줄을 다시 쓸 수 있습니다. 마지막 줄에 **.** 하나를 입력하면 수정이 끝납니다. **q**나 빈 응답은 검토를 취소하고, **Ctrl+C**는 진행 중인 작업을 취소합니다. `--review`를 빼면 대상에 바로 제출합니다.
+녹음 상한은 **120초**이고 **Ctrl+C**로 취소할 수 있습니다. 제출 전에 확인하려면 설정에 `"herdr": { "review": true }`를 넣으세요. 검토창에서 **s**는 제출, **e**는 수정, **q**는 취소입니다. 수정한 뒤 마지막 줄에 **.** 하나를 입력하세요.
 
 ## 파일, 미리보기, pane 삽입
 
@@ -48,7 +39,9 @@ bun run ein voice demo
 
 대상을 생략하면 전송하지 않고, 출력을 파이프로 연결하면 표준 출력에 최종 초안만 씁니다. `--write-draft`에는 새 경로를 지정하세요. `agent-prompt`는 여러 줄을 유지해 제출합니다. `pane-send-text`는 줄바꿈·탭을 공백으로 바꾸며, 검토창에서 **p**를 입력하면 대상 pane에 삽입합니다. 실제 제출은 그 pane에서 Enter를 눌러야 합니다.
 
-## Herdr 팝업과 단축키
+## 직접 실행하거나 플러그인으로 열기
+
+터미널에서 `ein voice record --pick --review`를 실행하면 한 번 녹음합니다. `--pick`은 다른 터미널에서 열려 있는 에이전트 중 목적지를 고를 때 쓰고, `--review`는 보내기 전 초안을 확인합니다. F8은 누른 창을 목적지로 사용합니다.
 
 설치형 Ein은 Herdr에서 `ein`을 찾을 수 있도록 `${EIN_HOME:-$HOME/.ein}/bin`을 PATH에 넣으세요. 플러그인을 한 번 연결한 뒤 받을 에이전트 pane을 선택한 상태에서 팝업을 엽니다.
 
@@ -57,16 +50,7 @@ herdr plugin link "${EIN_HOME:-$HOME/.ein}/share/herdr-voice"
 herdr plugin pane open --plugin ein.voice --entrypoint dictate
 ```
 
-플러그인은 팝업을 연 Herdr 세션과 그때 선택된 pane을 사용합니다. 일반 터미널에서 이름 있는 세션을 선택할 때는 `HERDR_SESSION` 환경변수나 `herdr.session` 설정을 사용하세요. 대상을 매번 번호로 고르는 단축키는 Herdr의 `config.toml`에 아래 설정을 추가한 뒤 `herdr server reload-config`로 적용하세요.
-
-```toml
-[[keys.command]]
-key = "prefix+alt+v"
-type = "popup"
-command = "ein voice record --pick --review"
-width = "80%"
-height = "55%"
-```
+플러그인도 팝업을 연 Herdr 세션과 그때 선택된 창을 사용합니다. 일반 터미널에서 이름 있는 세션을 선택할 때는 `HERDR_SESSION` 환경변수나 `herdr.session` 설정을 사용하세요.
 
 ## 전사와 정리 설정
 

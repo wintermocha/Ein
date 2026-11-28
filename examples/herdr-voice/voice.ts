@@ -23,6 +23,7 @@ const HELP = `Ein · Herdr TUI 음성 입력 샘플
   --target PANE_ID        시작 시 고정한 interactive agent pane으로 전달
   --pick                  현재 세션에서 받을 에이전트를 번호로 선택
   --plugin-target         Herdr popup을 연 시점의 focused_pane_id를 고정
+  --active-pane           Herdr 단축키를 누른 pane으로 전달
   --delivery METHOD       agent-prompt (기본) 또는 pane-send-text
   --review                전송 전 검토·수정 창 표시 (기본은 바로 전송)
   --submit                이전 옵션 호환: --delivery agent-prompt와 같음
@@ -101,17 +102,18 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
     config: { type: "string" }, audio: { type: "string" }, "text-file": { type: "string" },
     target: { type: "string" }, submit: { type: "boolean", default: false }, seconds: { type: "string" },
     "max-seconds": { type: "string" }, delivery: { type: "string" }, review: { type: "boolean", default: false },
-    "plugin-target": { type: "boolean", default: false }, pick: { type: "boolean" },
+    "plugin-target": { type: "boolean", default: false }, "active-pane": { type: "boolean" }, pick: { type: "boolean" },
     "ein-config": { type: "string" }, "write-draft": { type: "string" }, help: { type: "boolean", short: "h", default: false },
   } });
   const command = positionals[0];
   const help = einInvocation ? HELP.replace("음성 입력 샘플", "음성 입력").replaceAll("bun voice.ts", einInvocation)
     .replaceAll(" --config voice.local.json", " [--config FILE]") +
-    "\n--config를 생략하면 ~/.config/ein/voice.json을 읽습니다.\n" : HELP;
+    "\n--config를 생략하면 ~/.config/ein/voice.json을 읽습니다.\n" +
+    `\n${einInvocation} enable  현재 pane용 음성 입력 단축키 설정\n${einInvocation} disable  단축키 해제\n${einInvocation} status  활성화 상태 확인\n` : HELP;
   if (values.help || !command) { console.log(help); return; }
   if (positionals.length !== 1 || !["demo", "doctor", "record", "file", "text"].includes(command)) throw new Error(help);
   if (command === "demo") {
-    if (values.target || values.pick || values.submit || values["plugin-target"]) throw new Error("demo는 전송하지 않습니다. 실제 흐름은 text/file/record 명령을 사용하세요.");
+    if (values.target || values.pick || values.submit || values["plugin-target"] || values["active-pane"]) throw new Error("demo는 전송하지 않습니다. 실제 흐름은 text/file/record 명령을 사용하세요.");
     console.log("[오프라인 데모 · 아래 전사와 정리 결과는 준비된 예시입니다]");
     console.log("전사: 어 아인에서 허더 그 TUI에 음성 입력 넣어줘 아니 일단 샘플만 만들어줘");
     console.log("정리: Ein의 Herdr TUI에 음성 입력을 넣을 수 있게, 일단 샘플만 만들어줘.");
@@ -124,9 +126,15 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
   if (values.config === "" || values.target === "") throw new Error("설정 경로와 대상은 빈 문자열일 수 없습니다.");
   const source = !einInvocation ? "sample" : values.config === undefined ? "ein-default" : "ein-file";
   let config = await loadVoiceConfig(values.config ?? "~/.config/ein/voice.json", source);
-  if ([values.target, values.pick, values["plugin-target"]].filter(Boolean).length > 1)
-    throw new Error("--target, --pick, --plugin-target 중 하나만 사용하세요.");
-  const requestedTarget = values["plugin-target"] ? pluginTarget(process.env.HERDR_PLUGIN_CONTEXT_JSON) : values.target;
+  if ([values.target, values.pick, values["plugin-target"], values["active-pane"]].filter(Boolean).length > 1)
+    throw new Error("--target, --pick, --plugin-target, --active-pane 중 하나만 사용하세요.");
+  let requestedTarget = values.target;
+  if (values["plugin-target"]) requestedTarget = pluginTarget(process.env.HERDR_PLUGIN_CONTEXT_JSON);
+  if (values["active-pane"]) {
+    requestedTarget = process.env.HERDR_ACTIVE_PANE_ID;
+    if (!requestedTarget || !/^[A-Za-z0-9][A-Za-z0-9:_.-]{0,255}$/.test(requestedTarget) || !process.env.HERDR_SOCKET_PATH)
+      throw new Error("단축키를 누른 Herdr pane을 확인할 수 없습니다. 에이전트 pane에서 음성 입력 단축키를 누르세요.");
+  }
   if (values.submit && !requestedTarget && !values.pick) throw new Error("--submit에는 대상 지정이 필요합니다.");
   if (values.submit && values.delivery && values.delivery !== "agent-prompt") throw new Error("--submit과 --delivery pane-send-text는 함께 사용할 수 없습니다.");
   const delivery = values.delivery ?? (values.submit ? "agent-prompt" : config.herdr.delivery);
@@ -151,7 +159,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
     // Capture BEFORE recording or provider calls, never use focus at completion.
     const routing = {
       ...(config.herdr.binary ? { executable: config.herdr.binary } : {}),
-      ...(!values["plugin-target"] && config.herdr.session ? { session: config.herdr.session } : {}), signal,
+      ...(!values["active-pane"] && !values["plugin-target"] && config.herdr.session ? { session: config.herdr.session } : {}), signal,
     };
     const target = values.pick ? await pickHerdrTarget(routing) :
       requestedTarget ? await captureHerdrTarget({ ...routing, target: requestedTarget }) : undefined;

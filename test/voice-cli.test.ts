@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,13 +23,14 @@ beforeEach(() => {
     const session = args[0] === "--session" ? args.splice(0, 2)[1] : process.env.HERDR_SESSION;
     const [group, command, target, text] = args;
     const root = process.env.FIXTURE;
+    const agent = process.env.FIXTURE_AGENT || "codex";
     if (process.env.TRACE_ROUTE) appendFileSync(root + "/route", JSON.stringify([session, process.env.HERDR_SOCKET_PATH]) + "\\n");
     if (group === "agent" && command === "get" && target === "w2:p1") {
       const changed = process.env.REPLACED && existsSync(root + "/recorded");
       console.log(JSON.stringify({ result: { agent: { pane_id: target, terminal_id: changed ? "t2" : "t1",
-        agent: "codex", agent_status: "idle", name: null, interactive_ready: true } } }));
+        agent, agent_status: "idle", name: null, interactive_ready: true } } }));
     } else if (group === "pane" && command === "process-info" && text === "w2:p1") {
-      const name = process.env.SHELL_FOCUSED && existsSync(root + "/recorded") ? "zsh" : "codex";
+      const name = process.env.SHELL_FOCUSED && existsSync(root + "/recorded") ? "zsh" : agent;
       console.log(JSON.stringify({ result: { process_info: { pane_id: text, shell_pid: 11, foreground_process_group_id: 42,
         foreground_processes: [{ pid: 42, name, argv0: name, argv: [name] }] } } }));
     } else if ((group === "pane" && command === "send-text") || (group === "agent" && command === "prompt")) {
@@ -97,6 +98,21 @@ test("insert stops when the agent has exited to a shell even if Herdr still repo
   expect(existsSync(join(folder, "delivery"))).toBe(false);
 });
 
+test.each(["claude", "codex", "agy"])("a fresh %s pane uses local Whisper and selects its own cleanup CLI", async agent => {
+  const models = join(folder, "models", "whisper");
+  mkdirSync(models, { recursive: true });
+  writeFileSync(join(models, "ggml-small.bin"), "model fixture");
+  executable("whisper-cli", "");
+  executable(agent, "");
+  const result = await runVoice(["doctor", "--active-pane"], {
+    HOME: folder, HERDR_ACTIVE_PANE_ID: "w2:p1", HERDR_SOCKET_PATH: join(folder, "active.sock"), FIXTURE_AGENT: agent,
+    OPENAI_API_KEY: "", GEMINI_API_KEY: "",
+  });
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("로컬 STT: whisper-cli");
+  expect(result.stdout).toContain("문장 정리: " + agent);
+});
+
 test("file uses the v0.2 argv config and saves the preview once", async () => {
   const config = join(folder, "file.json");
   const audio = join(folder, "input.wav");
@@ -118,14 +134,15 @@ test("file uses the v0.2 argv config and saves the preview once", async () => {
   expect(existsSync(join(folder, "recorded"))).toBe(false);
 });
 
-test("plugin delivery uses the launching socket even when another session has the same pane ID", async () => {
+test.each(["--active-pane", "--plugin-target"])("%s uses the launching socket even when another session has the same pane ID", async flag => {
   const config = join(folder, "text.json");
   const input = join(folder, "transcript.txt");
   writeFileSync(config, JSON.stringify({ stt: { kind: "command", argv: ["missing-transcriber"] }, cleanup: { kind: "none" },
     herdr: { session: "unrelated" } }));
   writeFileSync(input, transcript);
-  const result = await runVoice(["text", "--config", config, "--text-file", input, "--plugin-target"], {
-    HERDR_PLUGIN_CONTEXT_JSON: JSON.stringify({ focused_pane_id: "w2:p1" }), TRACE_ROUTE: "1",
+  const result = await runVoice(["text", "--config", config, "--text-file", input, flag], {
+    ...(flag === "--active-pane" ? { HERDR_ACTIVE_PANE_ID: "w2:p1" } : { HERDR_PLUGIN_CONTEXT_JSON: JSON.stringify({ focused_pane_id: "w2:p1" }) }),
+    TRACE_ROUTE: "1",
     HERDR_SOCKET_PATH: join(folder, "launching.sock"), HERDR_SESSION: "launching",
   });
   expect(result.code).toBe(0);

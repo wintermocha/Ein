@@ -1,0 +1,132 @@
+import { spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { z } from "zod";
+import { agentEinCommand } from "./cli-invocation";
+import { SetupError } from "./config";
+import { withWorkspaceLock } from "./herdr-workspace-lock";
+import { snifferEnvironment } from "./sniffer";
+
+const begin = "# Ein voice F8 / ";
+const end = "# End Ein voice F8";
+const digest = (data: string) => createHash("sha256").update(data).digest("hex");
+
+function configPath(): string {
+  const path = resolve(process.env.HERDR_CONFIG_PATH || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "herdr", "config.toml"));
+  try { return realpathSync(path); }
+  catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new SetupError("Herdr 설정 심볼릭 링크의 대상 파일을 찾을 수 없습니다.");
+    return path;
+  }
+}
+
+function readConfig(path: string): string | undefined {
+  try { return readFileSync(path, "utf8"); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function binding(): string {
+  const command = "exec " + agentEinCommand(snifferEnvironment()) + " voice record --active-pane";
+  const body = `[[keys.command]]\nkey = "f8"\ntype = "popup"\ncommand = ${JSON.stringify(command)}\ndescription = "Ein voice"\n`;
+  return `\n${begin}${digest(body)}\n${body}${end}\n`;
+}
+
+function withoutBinding(content: string): string {
+  // A block edited by the user becomes their binding. Remove only intact Ein-owned bytes.
+  return content.replace(/\n# Ein voice F8 \/ ([0-9a-f]{64})\n(\[\[keys\.command\]\]\n(?:[^\n]*\n){4})# End Ein voice F8\n/g,
+    (whole: string, hash: string, body: string) => digest(body) === hash ? "" : whole);
+}
+
+function herdrBinary() {
+  return Bun.which(process.env.HERDR_BIN_PATH || "herdr");
+}
+
+function validate(binary: string | null, content: string): void {
+  if (!binary) throw new SetupError("F8 단축키를 등록하려면 Herdr CLI를 설치하고 PATH를 확인하세요.");
+  const temp = mkdtempSync(join(tmpdir(), "ein-voice-key-"));
+  try {
+    const candidate = join(temp, "config.toml");
+    writeFileSync(candidate, content, { mode: 0o600 });
+    const check = spawnSync(binary, ["config", "check"], { env: { ...process.env, HERDR_CONFIG_PATH: candidate },
+      encoding: "utf8", timeout: 5_000, maxBuffer: 256 * 1024 });
+    if (check.status !== 0) throw new SetupError(/\bf0?8\b/i.test(check.stdout ?? "") ?
+      "Herdr F8 단축키가 이미 사용 중입니다. Herdr 설정에서 충돌을 해소한 뒤 다시 실행하세요." :
+      "F8 단축키를 추가할 수 없습니다. herdr config check로 기존 Herdr 설정을 확인하세요.");
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+}
+
+export function checkVoiceShortcut(): void {
+  validate(herdrBinary(), withoutBinding(readConfig(configPath()) ?? "") + binding());
+}
+
+function replaceConfig(path: string, from: string | undefined, to: string | undefined) {
+  if (readConfig(path) !== from) throw new SetupError("Herdr 설정이 동시에 변경되었습니다. 다시 실행하세요.");
+  if (to === undefined) { rmSync(path); return; }
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const mode = statSync(path, { throwIfNoEntry: false })?.mode ?? 0o600;
+  const temp = path + "." + randomUUID();
+  try {
+    writeFileSync(temp, to, { flag: "wx", mode: 0o600 });
+    chmodSync(temp, mode & 0o777);
+    renameSync(temp, path);
+  } finally { rmSync(temp, { force: true }); }
+}
+
+const options = { encoding: "utf8", timeout: 5_000, maxBuffer: 256 * 1024 } as const;
+const serverState = z.object({ running: z.boolean() });
+const sessionList = z.object({ sessions: z.array(serverState.extend({ name: z.string(), default: z.boolean() })) });
+
+function activeServers(binary: string): string[][] {
+  // A custom config or socket targets a specific server. Ordinary installs share config across named sessions.
+  const scoped = Boolean(process.env.HERDR_SOCKET_PATH || process.env.HERDR_CONFIG_PATH || process.env.HERDR_SESSION);
+  const result = spawnSync(binary, scoped ? ["status", "server", "--json"] : ["session", "list", "--json"], options);
+  if (result.status === 0) {
+    try {
+      const data: unknown = JSON.parse(result.stdout);
+      if (scoped) return serverState.parse(data).running ? [[]] : [];
+      return sessionList.parse(data).sessions.filter(s => s.running).map(s => s.default ? [] : ["--session", s.name]);
+    } catch { /* Malformed output is reported the same way as a failed status command. */ }
+  }
+  throw new SetupError("Herdr 서버 상태를 확인할 수 없습니다. herdr status server로 확인하세요.");
+}
+
+function reload(binary: string, target: string[]): void {
+  if (spawnSync(binary, [...target, "server", "reload-config"], options).status !== 0)
+    throw new SetupError("실행 중인 Herdr에 F8 설정을 적용하지 못했습니다. 서버 상태를 확인하고 다시 실행하세요.");
+}
+
+export async function setVoiceShortcut(enabled: boolean): Promise<void> {
+  const path = configPath();
+  if (!enabled && !(readConfig(path) ?? "").includes(begin)) return;
+  await withWorkspaceLock("voice-shortcut:" + path, new AbortController().signal, async () => {
+    const before = readConfig(path);
+    const rest = withoutBinding(before ?? "");
+    const managed = binding();
+    const after = enabled && before?.includes(managed) ? before : enabled ? rest + managed : rest;
+    if (!enabled && after === (before ?? "")) return;
+    const binary = herdrBinary();
+    if (enabled) validate(binary, after);
+    const targets = binary ? activeServers(binary) : [];
+    if (before !== after) replaceConfig(path, before, after);
+    const applied: string[][] = [];
+    try {
+      if (binary) for (const target of targets) {
+        reload(binary, target);
+        applied.push(target);
+      }
+    }
+    catch (error) {
+      if (before !== after) {
+        replaceConfig(path, after, before);
+        if (binary) for (const target of applied) reload(binary, target);
+      }
+      throw error;
+    }
+  });
+}

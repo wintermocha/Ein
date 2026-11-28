@@ -3,13 +3,13 @@ import { replay } from "./input";
 import { listen } from "./live";
 import { SocketFailure } from "./socket";
 import { StateError } from "./state";
-import { einCommand } from "./cli-invocation";
+import { cueInvocation, einCommand } from "./cli-invocation";
 import { runSniffer } from "./sniffer";
 
 const help = `Ein (아인) — Slack orchestration and project memory
   ${einCommand} update
-  ${einCommand} voice setup | enable | disable | status
-  ${einCommand} voice demo | doctor | record | file | text [--help]
+  ${cueInvocation} setup | enable | disable | status
+  ${cueInvocation} demo | doctor | record | file | text [--help]
   ${einCommand} setup [--help]
   ${einCommand} check
   ${einCommand} replay < events.jsonl
@@ -56,9 +56,9 @@ async function main(args: string[]) {
     return;
   }
   const configPath = process.env["EIN_CONFIG"] ?? "~/.config/ein/config.json";
-  if (command === "voice") {
-    const { voiceCommand } = await import("./voice");
-    return voiceCommand(args.slice(1));
+  if (command === "cue" || command === "voice") {
+    const { cueCommand } = await import("./voice");
+    return cueCommand(args.slice(1));
   }
   if (command === "update") {
     const { update } = await import("./update");

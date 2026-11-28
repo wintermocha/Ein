@@ -40,7 +40,7 @@ beforeEach(() => {
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
 async function runVoice(args: string[], env: NodeJS.ProcessEnv = {}) {
-  const child = Bun.spawn([process.execPath, "src/cli.ts", "voice", ...args], {
+  const child = Bun.spawn([process.execPath, "src/cli.ts", "cue", ...args], {
     env: { ...process.env, PATH: folder + ":" + process.env.PATH, FIXTURE: folder,
       EIN_CONFIG: join(folder, "no-slack.json"), ...env },
     stdout: "pipe", stderr: "pipe", stdin: "ignore",

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 test.each(["Enter", "Ctrl+C", "Ctrl+C after Enter"] as const)(
-  "recording from the voice CLI responds to %s in a terminal", async key => {
+  "recording from Ein Cue responds to %s in a terminal", async key => {
     const root = mkdtempSync(join(tmpdir(), "ein-record-tty-"));
     const config = join(root, "voice.json");
     const draft = join(root, "draft.txt");
@@ -36,7 +36,7 @@ console.log("녹음 확인");
     await using terminal = new Bun.Terminal({
       data(_term, data) { output += decoder.decode(data, { stream: true }); },
     });
-    const child = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "voice",
+    const child = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "cue",
       "record", "--config", config, "--write-draft", draft], {
       terminal, env: { ...process.env, PATH: root + ":" + process.env.PATH }, timeout: 6000, killSignal: "SIGKILL",
     });

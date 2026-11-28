@@ -53,7 +53,7 @@ else if (group === "pane" && command === "process-info" && target === "--pane") 
   let offset = 0;
   const decoder = new TextDecoder();
   await using terminal = new Bun.Terminal({ data(_term, data) { output += decoder.decode(data, { stream: true }); } });
-  const child = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "voice", "text",
+  const child = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "cue", "text",
     "--config", config, "--text-file", transcript, "--pick", "--review"], { terminal, timeout: 10000, killSignal: "SIGKILL" });
   async function until(text: string) {
     const deadline = Date.now() + 4000;
@@ -72,7 +72,7 @@ else if (group === "pane" && command === "process-info" && target === "--pane") 
   }
 }
 
-test("voice text --pick --review sends only the edited multiline draft to the chosen pane", async () => {
+test("cue text --pick --review sends only the edited multiline draft to the chosen pane", async () => {
   await runPicker(async ({ until, send, exit, deliveries }) => {
     const menu = await until("받을 에이전트 번호");
     expect(menu).toContain("w2:p2");
@@ -94,7 +94,7 @@ test("voice text --pick --review sends only the edited multiline draft to the ch
   });
 }, 12000);
 
-test("voice text --pick stops if the selected pane changes native session while the menu is open", async () => {
+test("cue text --pick stops if the selected pane changes native session while the menu is open", async () => {
   await runPicker(async ({ until, send, exit, agents, deliveries }) => {
     await until("받을 에이전트 번호");
     const replacement = { ...selected, agent_session: { ...selected.agent_session, value: "replacement-thread" } };

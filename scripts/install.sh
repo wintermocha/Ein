@@ -2,15 +2,17 @@
 set -eu
 umask 077
 with_hooks=false
-voice_action=setup
+cue_action=setup
+usage='Usage: sh install.sh [--with-hooks] [--with-cue | --without-cue] (set EIN_HOME to choose an installation directory).'
+if [ "$#" = 1 ] && [ "$1" = --help ]; then echo "$usage"; exit 0; fi
 for option do
   case "$option" in
     --with-hooks) with_hooks=true ;;
-    --with-voice|--without-voice)
-      if [ "$voice_action" != setup ]; then echo 'Choose one voice installation option.' >&2; exit 1; fi
-      if [ "$option" = --with-voice ]; then voice_action=enable; else voice_action=disable; fi
+    --with-cue|--with-voice|--without-cue|--without-voice)
+      if [ "$cue_action" != setup ]; then echo 'Choose one Ein Cue installation option.' >&2; exit 1; fi
+      case "$option" in --with-*) cue_action=enable ;; *) cue_action=disable ;; esac
       ;;
-    *) echo 'Usage: sh install.sh [--with-hooks] [--with-voice | --without-voice] (set EIN_HOME to choose an installation directory).' >&2; exit 1 ;;
+    *) echo "$usage" >&2; exit 1 ;;
   esac
 done
 
@@ -114,6 +116,6 @@ if [ "$with_hooks" = true ]; then
     exit 1
   fi
 fi
-if ! EIN_HOME="$target" "$target/bin/ein" voice "$voice_action" </dev/null; then
-  printf 'Ein 설치를 완료했습니다. 음성 설정을 다시 시도하려면 EIN_HOME="%s" "%s/bin/ein" voice %s 를 실행하세요.\n' "$target" "$target" "$voice_action" >&2
+if ! EIN_HOME="$target" "$target/bin/ein" cue "$cue_action" </dev/null; then
+  printf 'Ein 설치를 완료했습니다. Ein Cue 설정을 다시 시도하려면 EIN_HOME="%s" "%s/bin/ein" cue %s 를 실행하세요.\n' "$target" "$target" "$cue_action" >&2
 fi

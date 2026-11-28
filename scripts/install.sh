@@ -2,11 +2,17 @@
 set -eu
 umask 077
 with_hooks=false
-case "$#:${1:-}" in
-  0:) ;;
-  1:--with-hooks) with_hooks=true ;;
-  *) echo 'Usage: sh install.sh [--with-hooks] (set EIN_HOME to choose an installation directory).' >&2; exit 1 ;;
-esac
+voice_action=setup
+for option do
+  case "$option" in
+    --with-hooks) with_hooks=true ;;
+    --with-voice|--without-voice)
+      if [ "$voice_action" != setup ]; then echo 'Choose one voice installation option.' >&2; exit 1; fi
+      if [ "$option" = --with-voice ]; then voice_action=enable; else voice_action=disable; fi
+      ;;
+    *) echo 'Usage: sh install.sh [--with-hooks] [--with-voice | --without-voice] (set EIN_HOME to choose an installation directory).' >&2; exit 1 ;;
+  esac
+done
 
 cd "$(dirname "$0")"
 bundle=$(pwd)
@@ -107,4 +113,7 @@ if [ "$with_hooks" = true ]; then
     echo 'Ein is installed. Resolve the profile error above and rerun install.sh --with-hooks.' >&2
     exit 1
   fi
+fi
+if ! EIN_HOME="$target" "$target/bin/ein" voice "$voice_action" </dev/null; then
+  printf 'Ein 설치를 완료했습니다. 음성 설정을 다시 시도하려면 EIN_HOME="%s" "%s/bin/ein" voice %s 를 실행하세요.\n' "$target" "$target" "$voice_action" >&2
 fi

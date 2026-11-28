@@ -1,0 +1,8 @@
+node_modules/
+voice.local.json
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+draft.txt

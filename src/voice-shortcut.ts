@@ -9,8 +9,6 @@ import { SetupError } from "./config";
 import { withWorkspaceLock } from "./herdr-workspace-lock";
 import { snifferEnvironment } from "./sniffer";
 
-const begin = "# Ein voice F8 / ";
-const end = "# End Ein voice F8";
 const digest = (data: string) => createHash("sha256").update(data).digest("hex");
 
 function configPath(): string {
@@ -32,15 +30,22 @@ function readConfig(path: string): string | undefined {
 }
 
 function binding(): string {
-  const command = "exec " + agentEinCommand(snifferEnvironment()) + " voice record --active-pane";
-  const body = `[[keys.command]]\nkey = "f8"\ntype = "popup"\ncommand = ${JSON.stringify(command)}\ndescription = "Ein voice"\n`;
-  return `\n${begin}${digest(body)}\n${body}${end}\n`;
+  const command = "exec " + agentEinCommand(snifferEnvironment()) + " cue record --active-pane";
+  const body = `[[keys.command]]\nkey = "f8"\ntype = "popup"\ncommand = ${JSON.stringify(command)}\ndescription = "Ein Cue"\n`;
+  return `\n# Ein Cue F8 / ${digest(body)}\n${body}# End Ein Cue F8\n`;
 }
 
-function withoutBinding(content: string): string {
-  // A block edited by the user becomes their binding. Remove only intact Ein-owned bytes.
-  return content.replace(/\n# Ein voice F8 \/ ([0-9a-f]{64})\n(\[\[keys\.command\]\]\n(?:[^\n]*\n){4})# End Ein voice F8\n/g,
-    (whole: string, hash: string, body: string) => digest(body) === hash ? "" : whole);
+function updateBinding(content: string, enabled: boolean): string {
+  let pending = enabled ? binding() : "";
+  // Replace the first intact current or legacy block in place and remove any owned duplicates.
+  const updated = content.replace(/\n# Ein (Cue|voice) F8 \/ ([0-9a-f]{64})\n(\[\[keys\.command\]\]\n(?:[^\n]*\n){4})# End Ein \1 F8\n/g,
+    (whole: string, _label: string, hash: string, body: string) => {
+      if (digest(body) !== hash) return whole;
+      const replacement = pending;
+      pending = "";
+      return replacement;
+    });
+  return updated + pending;
 }
 
 function herdrBinary() {
@@ -62,7 +67,7 @@ function validate(binary: string | null, content: string): void {
 }
 
 export function checkVoiceShortcut(): void {
-  validate(herdrBinary(), withoutBinding(readConfig(configPath()) ?? "") + binding());
+  validate(herdrBinary(), updateBinding(readConfig(configPath()) ?? "", true));
 }
 
 function replaceConfig(path: string, from: string | undefined, to: string | undefined) {
@@ -103,12 +108,13 @@ function reload(binary: string, target: string[]): void {
 
 export async function setVoiceShortcut(enabled: boolean): Promise<void> {
   const path = configPath();
-  if (!enabled && !(readConfig(path) ?? "").includes(begin)) return;
+  if (!enabled) {
+    const current = readConfig(path) ?? "";
+    if (current === updateBinding(current, false)) return;
+  }
   await withWorkspaceLock("voice-shortcut:" + path, new AbortController().signal, async () => {
     const before = readConfig(path);
-    const rest = withoutBinding(before ?? "");
-    const managed = binding();
-    const after = enabled && before?.includes(managed) ? before : enabled ? rest + managed : rest;
+    const after = updateBinding(before ?? "", enabled);
     if (!enabled && after === (before ?? "")) return;
     const binary = herdrBinary();
     if (enabled) validate(binary, after);

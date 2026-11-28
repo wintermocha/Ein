@@ -29,6 +29,14 @@ mkdir -p "$bundle/sniffer" "$bundle/.agents/skills" "$bundle/docs/assets" "$bund
 cp docs/*.md docs/*.html "$bundle/docs/"
 cp docs/assets/*.png "$bundle/docs/assets/"
 cp examples/config.json examples/events.jsonl examples/slack-manifest.json "$bundle/examples/"
+voice="$bundle/share/herdr-voice"
+mkdir -p "$voice"
+for asset in README.md VALIDATION.md config.example.json config.agy.example.json config.codex.example.json \
+    config.gemini.example.json config.openai.example.json; do
+  cp "examples/herdr-voice/$asset" "$voice/"
+done
+sed 's|^command = \["bun", "voice.ts", "record", "--config", "voice.local.json", "--plugin-target"\]$|command = ["ein", "voice", "record", "--plugin-target"]|' \
+  examples/herdr-voice/herdr-plugin.toml > "$voice/herdr-plugin.toml"
 mkdir -p "$bundle/sniffer/scripts"
 cp -R sniffer/docs sniffer/examples "$bundle/sniffer/"
 cp sniffer/README.md sniffer/PROVENANCE.md "$bundle/sniffer/"

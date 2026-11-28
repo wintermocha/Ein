@@ -2,7 +2,18 @@
 
 **최대 2분 녹음 → 선택한 STT → 같은 제공업체의 가벼운 CLI 모델로 문장 정리 → Herdr에 프롬프트 제출**을 실행하는 Bun/TypeScript 예제입니다. Enter로 녹음을 일찍 끝낼 수 있습니다. 기본 전송은 `herdr agent prompt`이며, config에서 `herdr pane send-text`와 검토창 사용 여부를 선택합니다.
 
-Ein 기준 커밋은 `77380ac0924a8d7e7bf214dd08defda4568bb4c4`입니다. 수정 범위는 `examples/herdr-voice/`이며, Sniffer worker를 실행하거나 메모리를 수정하지 않습니다.
+원본 ZIP의 Ein 기준 커밋은 `77380ac0924a8d7e7bf214dd08defda4568bb4c4`입니다. Ein에는 전체 패치를 적용한 뒤 이 폴더의 실행 코드를 `ein voice`에 연결했습니다. 음성 입력은 Sniffer worker를 실행하거나 메모리를 수정하지 않습니다.
+
+## Ein에서 바로 사용하기
+
+저장소 루트에서는 `bun run ein voice demo`, 이 버전의 패키지를 설치한 뒤에는 `ein voice demo`로 시작하세요. 설치본에서는 아래의 `bun voice.ts`를 `ein voice`로 바꾸어 실행합니다. 기본 설정 경로는 `~/.config/ein/voice.json`입니다.
+
+```sh
+ein voice doctor
+ein voice record --pick --review
+```
+
+설치본의 예제 설정과 플러그인은 `${EIN_HOME:-$HOME/.ein}/share/herdr-voice`에 있습니다. 이 폴더를 `herdr plugin link`에 넘기면 팝업에서 설치된 Ein을 실행합니다. 아래 독립 샘플 명령은 소스의 `examples/herdr-voice` 폴더에서 실행하세요.
 
 ## 1. API 크레딧 없이 시작하기
 
@@ -94,7 +105,7 @@ herdr plugin link /absolute/path/to/herdr-voice
 herdr plugin pane open --plugin ein.voice --entrypoint dictate
 ```
 
-manifest가 들어 있는 폴더를 link합니다. popup을 열 때 대상 agent pane을 선택하세요. 시작 시 `HERDR_PLUGIN_CONTEXT_JSON.focused_pane_id`를 고정하고 끝날 때 포커스를 다시 조회하지 않습니다. popup의 Enter는 녹음 종료이며, 대상 pane의 Enter 제출은 선택한 전달 방식이 처리합니다. Herdr 환경의 PATH에서 Bun/CLI를 찾을 수 있어야 합니다. 다른 로컬 session은 `herdr.session`으로 선택합니다. 원격 `--machine`과 global push-to-talk 단축키는 포함하지 않습니다.
+manifest가 들어 있는 폴더를 link합니다. popup을 열 때 대상 agent pane을 선택하세요. 시작 시 popup을 연 세션과 `HERDR_PLUGIN_CONTEXT_JSON.focused_pane_id`를 고정하고 끝날 때 포커스를 다시 조회하지 않습니다. popup의 Enter는 녹음 종료이며, 대상 pane의 Enter 제출은 선택한 전달 방식이 처리합니다. Herdr 환경의 PATH에서 Bun/CLI를 찾을 수 있어야 합니다. 일반 터미널에서 다른 로컬 session을 쓰려면 `herdr.session`으로 선택합니다. 원격 `--machine`과 global push-to-talk 단축키는 포함하지 않습니다.
 
 ## 4. 메모리 에이전트와 같은 가벼운 정리 프로필
 
@@ -195,7 +206,7 @@ Gemini CLI JSON의 response를 읽으려면 `output: "gemini-json"`을 선택합
 
 ## 8. 적용·검증·한계
 
-ZIP을 푼 폴더에서 독립 실행할 수 있습니다. Ein 소스에 적용할 때는 **패치 하나만** 선택하세요.
+ZIP을 푼 폴더에서 독립 실행할 수 있습니다. 현재 Ein에는 이미 전체 패치가 반영되어 있습니다. 아래는 원본 ZIP을 당시의 Ein 소스에 적용하는 절차입니다. **패치 하나만** 선택하세요.
 
 - 처음 적용: `ein-herdr-voice.patch` (기준 Ein 커밋에서 적용).
 - 앞서 받은 v0.1을 적용한 상태: `update-from-v0.1.patch`.
@@ -213,7 +224,7 @@ bun test
 bun run typecheck
 ```
 
-검증 결과와 미검증 범위는 `VALIDATION.md`에 있습니다. 실제 Mac 마이크, Whisper 추론, 로그인된 모델/API, 실제 Herdr PTY는 이 개발 환경에서 확인하지 않았습니다.
+원본 Linux 샘플과 Ein에 통합한 macOS 버전의 검증 결과는 [VALIDATION.md](VALIDATION.md)에 기록했습니다.
 
 pane 전송은 macOS/native Linux의 idle/done interactive Claude/Codex/agy/OpenCode를 대상으로 합니다. 시작 시 대상·routing을 고정하고 전송 직전 pane/session/foreground process를 재검사합니다. 일반 shell, OMO observer, headless/RPC pane은 제외합니다. OMO는 기존 RPC bridge에 연결해야 합니다. CLI에는 원자적 대상 확인+write가 없어 검사와 쓰기 사이의 변경 가능성을 완전히 제거하지 못합니다. 전송 오류 후 자동 재시도하지 않으므로 일부 입력 여부를 확인하세요.
 

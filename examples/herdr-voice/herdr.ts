@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { childEnvironment, runCommand } from "./process";
+import { createPrompt } from "./prompt";
 
 // Contract inspected in herdrdev/herdr e8d7d970 (TUI 0.9.5):
 // src/app/api/panes.rs sends pane.send_text as raw bytes. It does NOT paste-escape
@@ -81,7 +82,7 @@ async function call(route: Route, args: string[], signal?: AbortSignal): Promise
   });
 }
 
-function routeFor(options: HerdrTargetOptions): Route {
+function routeFor(options: Omit<HerdrTargetOptions, "target">): Route {
   const source = { ...(options.env ?? process.env) };
   const executable = options.executable ?? source.HERDR_BIN_PATH ?? "herdr";
   if (!executable || /[\x00-\x1f\x7f]/u.test(executable)) {
@@ -120,6 +121,7 @@ function isOmo(value: string): boolean {
 
 function nativeKind(value: string): HerdrAgentKind | undefined {
   const name = commandName(value);
+  if (/^codex-(aarch64|x86_64)-/.test(name)) return "codex";
   if (kinds.has(name as HerdrAgentKind)) return name as HerdrAgentKind;
   if (name === "claude-code") return "claude";
   if (name === "antigravity") return "agy";
@@ -202,13 +204,13 @@ async function inspect(route: Route, target: string, signal?: AbortSignal): Prom
   if (typeof agent.agent !== "string" || !kinds.has(agent.agent as HerdrAgentKind)) {
     throw new Error("Claude/Codex/agy/OpenCode의 interactive agent pane만 지원합니다. OMO와 일반 shell은 지원하지 않습니다.");
   }
-  if (agent.launch_pending === true || !["idle", "done"].includes(String(agent.agent_status))) {
+  if (agent.launch_pending === true || agent.interactive_ready === false || !["idle", "done"].includes(String(agent.agent_status))) {
     throw new Error("에이전트가 idle/done 입력 대기 상태가 아닙니다. 작업이나 승인 화면을 마친 뒤 다시 시작하세요.");
   }
   const paneId = identifier(agent.pane_id, "pane");
   const terminalId = identifier(agent.terminal_id, "terminal");
   let nativeSession = "";
-  if (agent.agent_session !== undefined) {
+  if (agent.agent_session != null) {
     const session = object(agent.agent_session, "agent_session");
     if ([session.source, session.agent, session.kind, session.value]
       .some(value => typeof value !== "string" || value.length > 4096)) {
@@ -219,6 +221,32 @@ async function inspect(route: Route, target: string, signal?: AbortSignal): Prom
   const processes = responseResult(await call(route, ["pane", "process-info", "--pane", paneId], signal));
   return { paneId, terminalId, agent: agent.agent as HerdrAgentKind, nativeSession,
     processIdentity: processIdentity(processes, paneId, agent.agent as HerdrAgentKind) };
+}
+
+export async function pickHerdrTarget(options: Omit<HerdrTargetOptions, "target">): Promise<HerdrTarget> {
+  const route = routeFor(options);
+  const result = responseResult(await call(route, ["agent", "list"], options.signal));
+  if (!Array.isArray(result.agents)) throw new Error("Herdr 에이전트 목록을 읽을 수 없습니다.");
+  const choices = result.agents.map(item => object(item, "agent")).filter(agent =>
+    kinds.has(agent.agent as HerdrAgentKind) && ["idle", "done"].includes(String(agent.agent_status)) &&
+    agent.interactive_ready !== false && agent.launch_pending !== true);
+  if (!choices.length) throw new Error("이 세션에 입력 대기 중인 에이전트가 없습니다.");
+  for (const [index, pane] of choices.entries()) {
+    console.error(`${index + 1}. ${identifier(pane.pane_id, "pane")}  ${pane.agent}  ${pane.name ? identifier(pane.name, "name") : ""}`);
+  }
+  const prompt = createPrompt(process.stdin, process.stderr, options.signal);
+  try {
+    const answer = (await prompt.question("받을 에이전트 번호 (Enter로 취소): ")).trim();
+    if (!answer) throw new DOMException("대상 선택을 취소했습니다.", "AbortError");
+    const pane = /^\d+$/.test(answer) && choices[Number(answer) - 1];
+    if (!pane) throw new Error("목록에 있는 번호를 지정하세요.");
+    const target = await captureHerdrTarget({ ...options, target: identifier(pane.pane_id, "pane") });
+    const session = pane.agent_session == null ? undefined : object(pane.agent_session, "agent_session");
+    const native = session ? JSON.stringify([session.source, session.agent, session.kind, session.value]) : "";
+    if (target.terminalId !== pane.terminal_id || target.agent !== pane.agent || bindings.get(target)?.snapshot.nativeSession !== native)
+      throw new Error("선택하는 동안 대상 에이전트가 바뀌었습니다.");
+    return target;
+  } finally { prompt.close(); }
 }
 
 /** Capture once before recording. CLI output must match the documented TUI schema. */

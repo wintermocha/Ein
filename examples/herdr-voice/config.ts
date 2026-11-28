@@ -7,6 +7,8 @@ import type { SttConfig } from "./stt";
 export interface VoiceConfig {
   stt: SttConfig;
   cleanup: CleanupConfig;
+  /** An Ein invocation with no explicit provider can follow the chosen pane. */
+  inferCleanup?: true;
   hints: string[];
   timeoutMs: number;
   recording: { binary: string; maxSeconds: number };
@@ -50,36 +52,58 @@ function executable(path: string, base: string): string {
   return path.includes("/") || path.includes("\\") ? expandPath(path, base) : path;
 }
 
-export async function loadVoiceConfig(path: string): Promise<VoiceConfig> {
+function commandArgs(value: Record<string, unknown>, base: string, field: string): string[] {
+  if (value.argv !== undefined && (value.binary !== undefined || value.args !== undefined))
+    throw new Error(`${field}: argv와 binary/args 중 한 형식만 사용하세요.`);
+  if (value.args !== undefined && !Array.isArray(value.args)) throw new Error(`${field}.args: 배열이 필요합니다.`);
+  const args = argv(value.argv ?? [value.binary, ...(Array.isArray(value.args) ? value.args : [])], field + ".argv");
+  args[0] = executable(args[0]!, base);
+  return args;
+}
+
+export async function loadVoiceConfig(path: string, source: "sample" | "ein-file" | "ein-default" = "sample"): Promise<VoiceConfig> {
   const absolute = expandPath(path);
   const base = dirname(absolute);
+  const einDefaults = source === "ein-default";
   let parsed: unknown;
   try { parsed = JSON.parse(await readFile(absolute, "utf8")); }
-  catch { throw new Error("음성 설정 파일을 읽을 수 없습니다. 경로와 JSON 형식을 확인하세요."); }
+  catch (error) {
+    if (einDefaults && error instanceof Error && "code" in error && error.code === "ENOENT") parsed = {};
+    else throw new Error("음성 설정 파일을 읽을 수 없습니다. 경로와 JSON 형식을 확인하세요.");
+  }
   const data = object(parsed, "config");
   keys(data, ["stt", "cleanup", "hints", "timeoutMs", "recording", "herdr"], "config");
-  const stt = object(data.stt, "stt");
+  const stt = object(data.stt === undefined && source !== "sample" ? { kind: "whisper" } : data.stt, "stt");
   let sttConfig: SttConfig;
   switch (stt.kind) {
     case "whisper":
       keys(stt, ["kind", "modelPath", "binary", "language"], "stt");
-      sttConfig = { kind: "whisper", modelPath: expandPath(string(stt.modelPath, "stt.modelPath"), base),
+      sttConfig = { kind: "whisper", modelPath: expandPath(string(stt.modelPath === undefined && source !== "sample"
+        ? "~/models/whisper/ggml-small.bin" : stt.modelPath, "stt.modelPath"), base),
         ...optional(stt, "language"), ...(stt.binary === undefined ? {} : { binary: executable(string(stt.binary, "stt.binary"), base) }) };
       break;
-    case "openai":
-      keys(stt, ["kind", "model", "apiKeyEnv", "baseUrl", "languages"], "stt");
-      sttConfig = { kind: "openai", ...optional(stt, "model"), ...optional(stt, "apiKeyEnv"), ...optional(stt, "baseUrl"),
+    case "openai": {
+      keys(stt, ["kind", "model", "apiKeyEnv", "baseUrl", "languages", "language"], "stt");
+      if (stt.languages !== undefined && stt.language !== undefined) throw new Error("stt.language와 stt.languages 중 하나만 사용하세요.");
+      const legacy = stt.languages === undefined && (stt.language !== undefined ||
+        (source !== "sample" && typeof stt.model === "string" && !/^gpt-transcribe(?:-|$)/.test(stt.model)) ||
+        (einDefaults && stt.model === undefined));
+      sttConfig = { kind: "openai", ...(legacy ? { model: "gpt-4o-mini-transcribe", language: "ko" } : {}),
+        ...optional(stt, "model"), ...optional(stt, "apiKeyEnv"), ...optional(stt, "baseUrl"), ...optional(stt, "language"),
         ...(stt.languages === undefined ? {} : { languages: strings(stt.languages, "stt.languages") }) };
       break;
+    }
     case "gemini":
-      keys(stt, ["kind", "model", "apiKeyEnv", "baseUrl"], "stt");
-      sttConfig = { kind: "gemini", model: string(stt.model, "stt.model"), ...optional(stt, "apiKeyEnv"), ...optional(stt, "baseUrl") };
+      keys(stt, ["kind", "model", "apiKeyEnv", "baseUrl", "language"], "stt");
+      sttConfig = { kind: "gemini", model: string(stt.model === undefined && source !== "sample" ? "gemini-3.8-flash" : stt.model, "stt.model"),
+        ...optional(stt, "apiKeyEnv"), ...optional(stt, "baseUrl"), ...optional(stt, "language") };
       break;
     case "command": {
-      keys(stt, ["kind", "argv"], "stt");
-      const args = argv(stt.argv, "stt.argv");
-      args[0] = executable(args[0]!, base);
-      sttConfig = { kind: "command", argv: args };
+      keys(stt, ["kind", "argv", "binary", "args"], "stt");
+      const args = commandArgs(stt, base, "stt");
+      if (stt.binary !== undefined && !args.slice(1).some(arg => arg.includes("{audio}")))
+        throw new Error("stt.args: 음성 파일 경로를 받을 {audio}를 지정하세요.");
+      sttConfig = { kind: "command", argv: args, ...(stt.binary !== undefined ? { audioPlaceholder: "embedded" } : {}) };
       break;
     }
     default: throw new Error("stt.kind: whisper, openai, gemini, command 중 하나를 지정하세요.");
@@ -97,13 +121,13 @@ export async function loadVoiceConfig(path: string): Promise<VoiceConfig> {
       break;
     }
     case "command": {
-      keys(cleanup, ["kind", "argv", "output"], "cleanup");
-      const args = argv(cleanup.argv, "cleanup.argv");
-      args[0] = executable(args[0]!, base);
+      keys(cleanup, ["kind", "argv", "output", "binary", "args"], "cleanup");
+      const args = commandArgs(cleanup, base, "cleanup");
       if (cleanup.output !== undefined && (typeof cleanup.output !== "string" || !["text", "gemini-json"].includes(cleanup.output))) {
         throw new Error("cleanup.output: text 또는 gemini-json을 지정하세요.");
       }
-      cleanupConfig = { kind: "command", argv: args, ...(cleanup.output ? { output: cleanup.output as "text" | "gemini-json" } : {}) };
+      cleanupConfig = { kind: "command", argv: args, ...(cleanup.binary !== undefined ? { input: "transcript" as const } : {}),
+        ...(cleanup.output ? { output: cleanup.output as "text" | "gemini-json" } : {}) };
       break;
     }
     default: throw new Error("cleanup.kind: none, claude, codex, agy, command 중 하나를 지정하세요.");
@@ -121,12 +145,13 @@ export async function loadVoiceConfig(path: string): Promise<VoiceConfig> {
   if (delivery !== "agent-prompt" && delivery !== "pane-send-text") throw new Error("herdr.delivery: agent-prompt 또는 pane-send-text를 지정하세요.");
   const review = herdr.review ?? false;
   if (typeof review !== "boolean") throw new Error("herdr.review: true 또는 false를 지정하세요.");
-  const hints = strings(data.hints ?? [], "hints");
+  const hints = strings(data.hints ?? (einDefaults ? ["Ein", "아인", "Herdr", "Sniffer"] : []), "hints");
   if (hints.length > 64 || hints.some(hint => hint.length > 128 || /[<>]/.test(hint)) || hints.join(" ").length > 2048) {
     throw new Error("hints: 64개 이하, 용어당 128자 이하, 합계 2048자 이하로 지정하고 < > 문자는 제외하세요.");
   }
   return {
     stt: sttConfig, cleanup: resolveCleanupConfig(cleanupConfig), hints, timeoutMs,
+    ...(einDefaults && data.cleanup === undefined ? { inferCleanup: true } : {}),
     recording: { maxSeconds, binary: executable(string(recording.binary ?? "rec", "recording.binary"), base) },
     herdr: { delivery, review, ...optional(herdr, "session"), ...(herdr.binary === undefined ? {} : { binary: executable(string(herdr.binary, "herdr.binary"), base) }) },
   };

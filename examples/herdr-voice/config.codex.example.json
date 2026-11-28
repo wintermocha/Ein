@@ -1,0 +1,11 @@
+{
+  "stt": {
+    "kind": "whisper",
+    "modelPath": "~/models/whisper/ggml-small.bin",
+    "language": "ko"
+  },
+  "cleanup": { "kind": "codex" },
+  "hints": ["Ein", "아인", "Herdr", "Sniffer"],
+  "recording": { "maxSeconds": 120 },
+  "herdr": { "delivery": "agent-prompt", "review": false }
+}

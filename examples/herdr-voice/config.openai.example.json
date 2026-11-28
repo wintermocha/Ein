@@ -1,0 +1,12 @@
+{
+  "stt": {
+    "kind": "openai",
+    "model": "gpt-transcribe",
+    "apiKeyEnv": "OPENAI_API_KEY",
+    "languages": ["ko", "en"]
+  },
+  "cleanup": { "kind": "codex" },
+  "hints": ["Ein", "아인", "Herdr", "Sniffer"],
+  "recording": { "maxSeconds": 120 },
+  "herdr": { "delivery": "agent-prompt", "review": false }
+}

@@ -35,7 +35,7 @@ for asset in README.md VALIDATION.md config.example.json config.agy.example.json
     config.gemini.example.json config.openai.example.json; do
   cp "examples/herdr-voice/$asset" "$voice/"
 done
-sed 's|^command = \["bun", "voice.ts", "record", "--config", "voice.local.json", "--plugin-target"\]$|command = ["ein", "voice", "record", "--plugin-target"]|' \
+sed 's|^command = \["bun", "voice.ts", "record", "--config", "voice.local.json", "--plugin-target"\]$|command = ["ein", "cue", "record", "--plugin-target"]|' \
   examples/herdr-voice/herdr-plugin.toml > "$voice/herdr-plugin.toml"
 mkdir -p "$bundle/sniffer/scripts"
 cp -R sniffer/docs sniffer/examples "$bundle/sniffer/"

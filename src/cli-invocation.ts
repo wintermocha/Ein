@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 declare const EIN_STANDALONE: boolean;
 export const standalone = typeof EIN_STANDALONE !== "undefined" && EIN_STANDALONE;
 export const einCommand = standalone ? "ein" : "bun run ein";
+export const cueInvocation = einCommand + " cue";
 
 // A connected agent may run from a different repository or have a different PATH.
 export function agentEinCommand(env: Readonly<Record<"EIN_HOME" | "EIN_CONFIG", string>>): string {

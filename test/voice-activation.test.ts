@@ -26,8 +26,8 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function run(action: string) {
-  return Bun.spawnSync([process.execPath, cli, "voice", action], { env, stdin: Buffer.from("y\n"), stdout: "pipe", stderr: "pipe" });
+function run(action: string, command = "cue") {
+  return Bun.spawnSync([process.execPath, cli, command, action], { env, stdin: Buffer.from("y\n"), stdout: "pipe", stderr: "pipe" });
 }
 
 test("unattended installation stays pending even with yes on stdin; an opted-out update leaves the shortcut alone", () => {
@@ -39,7 +39,7 @@ test("unattended installation stays pending even with yes on stdin; an opted-out
   const staleShortcut = Bun.spawnSync([process.execPath, cli, "voice", "record", "--active-pane"],
     { env, stdin: "ignore", stderr: "pipe" });
   expect(staleShortcut.exitCode).toBe(1);
-  expect(staleShortcut.stderr.toString()).toContain("voice enable");
+  expect(staleShortcut.stderr.toString()).toContain("cue enable");
   expect(run("setup").exitCode).toBe(0);
   expect(existsSync(keymap)).toBe(false);
 });
@@ -48,7 +48,7 @@ test("enable, update and disable preserve the user's voice configuration and unr
   const voice = readFileSync(config, "utf8");
   const original = '# personal Herdr configuration\n';
   writeFileSync(keymap, original);
-  expect(run("enable").exitCode).toBe(0);
+  expect(run("enable", "voice").exitCode).toBe(0);
   expect(readFileSync(decision, "utf8").trim()).toBe("enabled");
   const active = readFileSync(keymap, "utf8");
   expect(Bun.TOML.parse(active)).toMatchObject({ keys: { command: [{ key: "f8", type: "popup" }] } });

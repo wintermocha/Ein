@@ -10,6 +10,15 @@ let binary: string;
 const originalBinary = process.env.HERDR_BIN_PATH;
 const originalPath = process.env.HERDR_CONFIG_PATH;
 const userConfig = '# 개인 키 설정\n[keys]\nnew_tab = "prefix+t"';
+const legacyBinding = `
+# Ein voice F8 / 8b91a2ef6d1be8a6a79fb643896b7f7cc77dcab65425a123f27ac914a8300215
+[[keys.command]]
+key = "f8"
+type = "popup"
+command = "exec /usr/bin/env 'EIN_HOME=/old/install' 'EIN_CONFIG=/old/.config/ein/config.json' '/old/install/bin/ein' voice record --active-pane"
+description = "Ein voice"
+# End Ein voice F8
+`;
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "ein-shortcut-test-"));
@@ -44,12 +53,33 @@ test("enable twice installs a single direct popup and disable restores the origi
   await setVoiceShortcut(true);
   const config = Bun.TOML.parse(readFileSync(path, "utf8"));
   expect(config).toEqual({ keys: { new_tab: "prefix+t", command: [expect.objectContaining({
-    key: "f8", type: "popup", command: expect.stringContaining("voice record --active-pane"),
+    key: "f8", type: "popup", description: "Ein Cue", command: expect.stringContaining("cue record --active-pane"),
   })] } });
   await setVoiceShortcut(false);
   expect(readFileSync(target, "utf8")).toBe(userConfig);
   expect(lstatSync(path).isSymbolicLink()).toBe(true);
   expect(statSync(target).mode & 0o777).toBe(0o640);
+});
+
+test("upgrade replaces the old managed binding and reconciles duplicate managed entries", async () => {
+  writeFileSync(path, userConfig + legacyBinding);
+  checkVoiceShortcut();
+  await setVoiceShortcut(true);
+  const migrated = readFileSync(path, "utf8");
+  expect(Bun.TOML.parse(migrated)).toMatchObject({ keys: { command: [
+    { key: "f8", description: "Ein Cue", command: expect.stringContaining("cue record --active-pane") },
+  ] } });
+  writeFileSync(path, migrated + legacyBinding);
+  await setVoiceShortcut(true);
+  expect(readFileSync(path, "utf8")).toBe(migrated);
+});
+
+test("disable removes only intact legacy bindings even without Herdr", async () => {
+  const edited = legacyBinding.replace("voice record --active-pane", "my custom command");
+  writeFileSync(path, userConfig + legacyBinding + edited);
+  process.env.HERDR_BIN_PATH = join(directory, "missing");
+  await setVoiceShortcut(false);
+  expect(readFileSync(path, "utf8")).toBe(userConfig + edited);
 });
 
 test("a declined install can run without Herdr or a config directory", async () => {
@@ -74,13 +104,13 @@ test("a failed reload rolls back so the next enable can complete", async () => {
   expect(existsSync(path)).toBe(false);
   rmSync(join(directory, "fail"));
   await setVoiceShortcut(true);
-  expect(readFileSync(path, "utf8")).toContain("voice record --active-pane");
+  expect(readFileSync(path, "utf8")).toContain("cue record --active-pane");
 });
 
 test("disable preserves an edited shortcut and unrelated commands", async () => {
   writeFileSync(path, userConfig);
   await setVoiceShortcut(true);
-  const edited = readFileSync(path, "utf8").replace("voice record --active-pane", "something personal");
+  const edited = readFileSync(path, "utf8").replace("cue record --active-pane", "something personal");
   writeFileSync(path, edited);
   await setVoiceShortcut(false);
   expect(readFileSync(path, "utf8")).toBe(edited);
@@ -101,7 +131,7 @@ test("restore the config and reload earlier sessions when applying to a later na
 case "$1 $2" in
   'config check') exit 0 ;;
   'session list') echo '{"sessions":[{"name":"default","default":true,"running":true},{"name":"other","default":false,"running":true}]}' ;;
-  'server reload-config') if grep -q 'voice record' "${config}"; then echo active; else echo restored; fi >> '${directory}/changes' ;;
+  'server reload-config') if grep -q 'cue record' "${config}"; then echo active; else echo restored; fi >> '${directory}/changes' ;;
   '--session other') exit 1 ;;
   *) exit 12 ;;
 esac

@@ -33,12 +33,14 @@ done
 test "$(find "$archive/$voice" -mindepth 1 | wc -l | tr -d ' ')" = 8
 "$bun_bin" -e '
   const manifest = Bun.TOML.parse(await Bun.file(process.argv[1]).text());
-  const expected = ["ein", "voice", "record", "--plugin-target"];
+  const expected = ["ein", "cue", "record", "--plugin-target"];
   const pane = manifest.panes.find(pane => pane.id === "dictate");
-  if (manifest.id !== "ein.voice" || pane?.placement !== "popup" ||
+  if (manifest.id !== "ein.voice" || manifest.name !== "Ein Cue" || pane?.placement !== "popup" || pane.title !== "Ein Cue" ||
       JSON.stringify(pane.command) !== JSON.stringify(expected)) process.exit(1);
 ' "$archive/$voice/herdr-plugin.toml"
 if EIN_UPDATE_FROM=unversioned EIN_UPDATE_TO=wrong-release sh "$archive/install.sh"; then exit 1; fi
+if sh "$archive/install.sh" --with-voice --without-cue; then exit 1; fi
+sh "$archive/install.sh" --help | grep -Fq -- '--with-cue | --without-cue'
 test ! -e "$EIN_HOME"
 # An older release can only pass --update to the bootstrap. The new bundle owns the first voice decision.
 legacy_home="$scratch/legacy-install"
@@ -65,7 +67,7 @@ legacy_install() {
 cmp "$archive/release-tag" "$legacy_home/release-tag"
 cmp "$archive/bin/ein" "$legacy_home/bin/ein"
 test -f "$legacy_home/$voice/herdr-plugin.toml"
-grep -Fq 'voice enable' legacy-output
+grep -Fq 'cue enable' legacy-output
 test ! -e "$legacy_home/voice/activation"
 test ! -e "$legacy_user/unexpected-download"
 legacy_install --without-voice
@@ -75,8 +77,8 @@ printf 'disabled\n' | cmp - "$legacy_home/voice/activation"
 test ! -e "$legacy_user/unexpected-download"
 # Invalid personal settings must not roll back a successful base update or opt the user in.
 printf 'invalid JSON\n' > "$legacy_user/.config/ein/voice.json"
-legacy_install --with-voice
-grep -Fq "EIN_HOME=\"$legacy_home\" \"$legacy_home/bin/ein\" voice enable" legacy-output
+legacy_install --with-cue
+grep -Fq "EIN_HOME=\"$legacy_home\" \"$legacy_home/bin/ein\" cue enable" legacy-output
 printf 'disabled\n' | cmp - "$legacy_home/voice/activation"
 cmp "$archive/release-tag" "$legacy_home/release-tag"
 cmp "$archive/bin/ein" "$legacy_home/bin/ein"
@@ -111,8 +113,10 @@ cmp "$archive/release-tag" "$EIN_HOME/release-tag"
 diff -r "$archive/$voice" "$EIN_HOME/$voice"
 cmp personal-voice.json "$voice_config"
 printf '%s\n' '설치한 Ein에서 음성 초안을 미리 봅니다.' > dictated.txt
-ein voice text --text-file dictated.txt --write-draft received.txt
+ein cue text --text-file dictated.txt --write-draft received.txt
 cmp dictated.txt received.txt
+ein voice text --text-file dictated.txt --write-draft legacy-draft.txt
+cmp received.txt legacy-draft.txt
 if EIN_UPDATE_FROM=unversioned sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$EIN_HOME/.install.lock"
 test -f "$EIN_HOME/memory/store/.ein-store.json"

@@ -49,8 +49,8 @@ test "$(cat "$HOME/invocation")" = "ein-darwin-arm64 0 "
 test -z "$(ls -A "$TMPDIR")"
 TEST_ARCH=x86_64 sh -s -- --with-hooks < installer.sh
 test "$(cat "$HOME/invocation")" = "ein-darwin-amd64 1 --with-hooks"
-printf '%s\n' 'pipeline input is not consent' | TEST_ARCH=arm64 sh installer.sh --with-hooks --with-voice
-test "$(cat "$HOME/invocation")" = "ein-darwin-arm64 2 --with-hooks --with-voice"
+printf '%s\n' 'pipeline input is not consent' | TEST_ARCH=arm64 sh installer.sh --with-hooks --with-cue
+test "$(cat "$HOME/invocation")" = "ein-darwin-arm64 2 --with-hooks --with-cue"
 TEST_ARCH=arm64 sh -s -- --without-voice --with-hooks < installer.sh
 test "$(cat "$HOME/invocation")" = "ein-darwin-arm64 2 --without-voice --with-hooks"
 test -z "$(ls -A "$TMPDIR")"
@@ -59,11 +59,16 @@ rm "$HOME/invocation"
 if EIN_UPDATE_FROM=source EIN_UPDATE_TO=v1.2.4 TEST_ARCH=arm64 sh installer.sh --update; then exit 1; fi
 test ! -e "$HOME/invocation"
 if TEST_ARCH=arm64 sh installer.sh --with-voice --without-voice; then exit 1; fi
+if TEST_ARCH=arm64 sh installer.sh --without-cue --with-voice; then exit 1; fi
+if TEST_ARCH=arm64 sh installer.sh --without-voice --with-cue; then exit 1; fi
 test ! -e "$HOME/invocation"
+sh installer.sh --help | grep -Fq -- '--with-cue | --without-cue'
 EIN_UPDATE_FROM=source EIN_UPDATE_TO=v1.2.3 TEST_ARCH=arm64 sh installer.sh --update
 test "$(cat "$HOME/invocation")" = "ein-darwin-arm64 0 "
-EIN_UPDATE_FROM=source EIN_UPDATE_TO=v1.2.3 TEST_ARCH=arm64 sh installer.sh --update --without-voice
-test "$(cat "$HOME/invocation")" = "ein-darwin-arm64 1 --without-voice"
+EIN_UPDATE_FROM=source EIN_UPDATE_TO=v1.2.3 TEST_ARCH=arm64 sh installer.sh --update --without-cue
+test "$(cat "$HOME/invocation")" = "ein-darwin-arm64 1 --without-cue"
+TEST_ARCH=arm64 sh installer.sh --with-voice
+test "$(cat "$HOME/invocation")" = "ein-darwin-arm64 1 --with-voice"
 rm "$HOME/invocation"
 
 printf 'corrupted' >> ein-darwin-arm64.tar.gz
@@ -73,4 +78,4 @@ test -z "$(ls -A "$TMPDIR")"
 if TEST_ARCH=arm64 TEST_OS=Linux sh -s < installer.sh; then exit 1; fi
 if TEST_ARCH=arm64 sh -s -- --unexpected < installer.sh; then exit 1; fi
 test ! -e "$HOME/invocation"
-printf '%s\n' 'PASS: release URL, Apple Silicon and Intel selection, voice and hook options, isolated stdin, update invocation, checksum failure, platform and argument rejection, and cleanup.'
+printf '%s\n' 'PASS: release URL, Apple Silicon and Intel selection, Ein Cue and legacy voice options, hook options, isolated stdin, update invocation, checksum failure, platform and argument rejection, and cleanup.'

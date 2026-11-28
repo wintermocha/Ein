@@ -3,6 +3,8 @@ set -eu
 
 install_release() {
   tag='@RELEASE_TAG@'
+  usage='Usage: sh install-release.sh [--with-hooks] [--with-cue | --without-cue]'
+  if [ "$#" = 1 ] && [ "$1" = --help ]; then echo "$usage"; return; fi
   if [ "${1:-}" = --update ]; then
     if [ -z "${EIN_UPDATE_FROM:-}" ] || [ "${EIN_UPDATE_TO:-}" != "$tag" ]; then
       echo 'The installer does not match the requested Ein update.' >&2
@@ -10,14 +12,14 @@ install_release() {
     fi
     shift
   fi
-  voice_option=
+  cue_option=
   for option do
     case "$option" in
       --with-hooks) ;;
-      --with-voice|--without-voice)
-        if [ -n "$voice_option" ]; then echo 'Choose one voice installation option.' >&2; exit 1; fi
-        voice_option=$option ;;
-      *) echo 'Usage: sh install-release.sh [--with-hooks] [--with-voice | --without-voice]' >&2; exit 1 ;;
+      --with-cue|--with-voice|--without-cue|--without-voice)
+        if [ -n "$cue_option" ]; then echo 'Choose one Ein Cue installation option.' >&2; exit 1; fi
+        cue_option=$option ;;
+      *) echo "$usage" >&2; exit 1 ;;
     esac
   done
 

@@ -26,7 +26,7 @@ case "$(uname -s)-$(uname -m)-$(cat platform)" in
   *) echo "This release targets $(cat platform). Choose a release for this Mac." >&2; exit 1 ;;
 esac
 
-mkdir -p "$target/bin" "$target/adapters" "$target/skills"
+mkdir -p "$target/bin" "$target/adapters" "$target/skills" "$target/share"
 if ! shlock -p "$$" -f "$target/.install.lock"; then
   echo 'Another Ein installation is running.' >&2
   exit 1
@@ -65,11 +65,11 @@ restore_on_error() {
 }
 trap restore_on_error EXIT
 trap 'exit 1' HUP INT TERM
-cp -R "$bundle/bin" "$bundle/adapters" "$bundle/release-tag" "$stage/"
+cp -R "$bundle/bin" "$bundle/adapters" "$bundle/release-tag" "$bundle/share" "$stage/"
 mkdir "$stage/skills"
 cp -R "$bundle/.agents/skills/codemode" "$stage/skills/"
 EIN_HOME="$target" "$stage/bin/sniffer" memory init
-for rel in bin/ein bin/sniffer adapters/claude-mod adapters/codex adapters/antigravity skills/codemode release-tag; do
+for rel in bin/ein bin/sniffer adapters/claude-mod adapters/codex adapters/antigravity skills/codemode share/herdr-voice release-tag; do
   current="$target/$rel"
   if [ -e "$current" ] && [ ! -L "$current" ] && { [ "$rel" = release-tag ] || [ -x "$current" ]; } &&
       diff -qr "$stage/$rel" "$current" >/dev/null; then

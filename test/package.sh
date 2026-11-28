@@ -23,8 +23,25 @@ tar -xzf "$root/dist/$archive.tar.gz"
 grep -q '  ./release-tag$' "$archive/SHA256SUMS"
 printf '%s\n' "${EIN_RELEASE_TAG:-source}" | cmp - "$archive/release-tag"
 diff -r "$root/.agents/skills/codemode" "$archive/.agents/skills/codemode"
+voice=share/herdr-voice
+for asset in README.md VALIDATION.md config.example.json config.agy.example.json config.codex.example.json \
+    config.gemini.example.json config.openai.example.json; do
+  cmp "$root/examples/herdr-voice/$asset" "$archive/$voice/$asset"
+done
+test "$(find "$archive/$voice" -mindepth 1 | wc -l | tr -d ' ')" = 8
+"$bun_bin" -e '
+  const manifest = Bun.TOML.parse(await Bun.file(process.argv[1]).text());
+  const expected = ["ein", "voice", "record", "--plugin-target"];
+  const pane = manifest.panes.find(pane => pane.id === "dictate");
+  if (manifest.id !== "ein.voice" || pane?.placement !== "popup" ||
+      JSON.stringify(pane.command) !== JSON.stringify(expected)) process.exit(1);
+' "$archive/$voice/herdr-plugin.toml"
 if EIN_UPDATE_FROM=unversioned EIN_UPDATE_TO=wrong-release sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$EIN_HOME"
+mkdir -p "$HOME/.config/ein"
+voice_config="$HOME/.config/ein/voice.json"
+printf '%s\n' '{"stt":{"kind":"command","argv":["unused"]},"cleanup":{"kind":"none"}}' > "$voice_config"
+cp "$voice_config" personal-voice.json
 mkdir feature-cli
 cat > feature-cli/codex <<'CLI'
 #!/bin/sh
@@ -46,6 +63,11 @@ skill="$HOME/.agents/skills/codemode"
 test "$(readlink "$skill")" = "$EIN_HOME/skills/codemode"
 diff -r "$archive/.agents/skills/codemode" "$skill/"
 cmp "$archive/release-tag" "$EIN_HOME/release-tag"
+diff -r "$archive/$voice" "$EIN_HOME/$voice"
+cmp personal-voice.json "$voice_config"
+printf '%s\n' '설치한 Ein에서 음성 초안을 미리 봅니다.' > dictated.txt
+ein voice text --text-file dictated.txt --write-draft received.txt
+cmp dictated.txt received.txt
 if EIN_UPDATE_FROM=unversioned sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$EIN_HOME/.install.lock"
 test -f "$EIN_HOME/memory/store/.ein-store.json"
@@ -138,6 +160,7 @@ cp previous-ein "$EIN_HOME/bin/ein"
 printf '%s\n' main-1-1234567 > previous-tag
 cp previous-tag "$EIN_HOME/release-tag"
 printf 'modified hook\n' >> "$EIN_HOME/adapters/codex/hooks.example.json"
+printf '%s\n' prior-voice-release > "$EIN_HOME/$voice/VALIDATION.md"
 mkdir fail-rename
 cat > fail-rename/mv <<'WRAPPER'
 #!/bin/sh
@@ -150,8 +173,10 @@ if EIN_UPDATE_FROM="$(cat previous-tag)" EIN_UPDATE_TO="$(cat "$archive/release-
 cmp previous-tag "$EIN_HOME/release-tag"
 cmp previous-ein "$EIN_HOME/bin/ein"
 grep -q 'modified hook' "$EIN_HOME/adapters/codex/hooks.example.json"
+grep -qx prior-voice-release "$EIN_HOME/$voice/VALIDATION.md"
+cmp personal-voice.json "$voice_config"
 test ! -e "$EIN_HOME/.install.lock"
 printf 'tamper test\n' >> "$archive/release-tag"
 if EIN_HOME="$scratch/rejected" sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$scratch/rejected"
-printf '%s\n' 'PASS: install, memory initialization, standalone CLIs, compiled setup, optional idempotent host hooks, project visibility, reinstall, backup, failed-upgrade rollback and integrity check.'
+printf '%s\n' 'PASS: install, voice plugin and examples, standalone voice preview, personal voice config preservation, memory initialization, compiled setup, optional idempotent host hooks, project visibility, reinstall, backup, failed-upgrade rollback and integrity check.'

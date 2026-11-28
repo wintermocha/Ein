@@ -7,7 +7,7 @@ export type Prompt = {
 };
 
 /** Keep one line queue for the entire review, including lines pasted in a burst. */
-export function createPrompt(input: Readable, output: Writable, signal?: AbortSignal): Prompt {
+export function createPrompt(input: Readable, output: Writable, signal?: AbortSignal, interrupt?: () => void): Prompt {
   const reader = createInterface({ input, output });
   const lines: string[] = [];
   let ended = false;
@@ -16,7 +16,7 @@ export function createPrompt(input: Readable, output: Writable, signal?: AbortSi
   let pending: { resolve: (line: string) => void; reject: (error: Error) => void } | undefined;
 
   const eofError = () => new Error("입력이 종료되었습니다. 대화형 터미널에서 명령을 다시 실행하세요.");
-  const cancelError = () => new Error("입력이 취소되었습니다. 계속하려면 명령을 다시 실행하세요.");
+  const cancelError = () => new DOMException("입력이 취소되었습니다. 계속하려면 명령을 다시 실행하세요.", "AbortError");
 
   function flush(): void {
     if (!pending) return;
@@ -43,7 +43,7 @@ export function createPrompt(input: Readable, output: Writable, signal?: AbortSi
     reader.off("SIGINT", onInterrupt);
     reader.off("error", onReadError);
     output.off("error", onWriteError);
-    signal?.removeEventListener("abort", onInterrupt);
+    signal?.removeEventListener("abort", onAbort);
   }
 
   function stop(error: Error): void {
@@ -67,8 +67,13 @@ export function createPrompt(input: Readable, output: Writable, signal?: AbortSi
     flush();
   }
 
-  function onInterrupt(): void {
+  function onAbort(): void {
     stop(cancelError());
+  }
+
+  function onInterrupt(): void {
+    onAbort();
+    interrupt?.();
   }
 
   function onReadError(): void {
@@ -84,12 +89,12 @@ export function createPrompt(input: Readable, output: Writable, signal?: AbortSi
   reader.on("SIGINT", onInterrupt);
   reader.on("error", onReadError);
   output.on("error", onWriteError);
-  signal?.addEventListener("abort", onInterrupt, { once: true });
-  if (signal?.aborted) onInterrupt();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) onAbort();
 
   return {
     question(prompt: string): Promise<string> {
-      if (signal?.aborted && !failure) onInterrupt();
+      if (signal?.aborted && !failure) onAbort();
       if (failure) return Promise.reject(failure);
       if (pending) return Promise.reject(new Error("이전 질문의 입력을 완료한 뒤 다음 질문을 표시하세요."));
       if (ended && lines.length === 0) return Promise.reject(eofError());

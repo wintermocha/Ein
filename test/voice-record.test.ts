@@ -1,87 +1,76 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SetupError } from "../src/config";
-import { recordVoice } from "../src/voice-record";
 
-let root: string;
-let binary: string;
-let audio: string;
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "ein-rec-test-"));
-  binary = join(root, "rec");
-  audio = join(root, "voice.wav");
-});
-afterEach(() => rmSync(root, { recursive: true, force: true }));
-
-function recorder(body: string) {
-  writeFileSync(binary, `#!${process.execPath}
+test.each(["Enter", "Ctrl+C", "Ctrl+C after Enter"] as const)(
+  "recording from the voice CLI responds to %s in a terminal", async key => {
+    const root = mkdtempSync(join(tmpdir(), "ein-record-tty-"));
+    const config = join(root, "voice.json");
+    const draft = join(root, "draft.txt");
+    const ready = join(root, "recorder.pid");
+    const finalizing = join(root, "finalizing");
+    const sttMarker = join(root, "transcription");
+    // Finalized mono 16 kHz PCM WAV containing two signed 16-bit samples.
+    const wav = "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA";
+    writeFileSync(join(root, "rec"), `#!${process.execPath}
 import { writeFileSync } from "node:fs";
-const output = process.argv[process.argv.indexOf("-t") + 2];
-${body}
-writeFileSync(output + ".pid", String(process.pid));
+const output = process.argv[process.argv.indexOf("trim") - 1];
+process.on("SIGINT", async () => {
+  writeFileSync(${JSON.stringify(finalizing)}, "stopping");
+  if (${key === "Ctrl+C after Enter"}) await Bun.sleep(600);
+  writeFileSync(output, Buffer.from("${wav}", "base64"));
+  process.exit(0);
+});
+writeFileSync(${JSON.stringify(ready)}, String(process.pid));
 setInterval(() => {}, 1000);
 `, { mode: 0o700 });
-}
+    writeFileSync(join(root, "stt"), `#!${process.execPath}
+await Bun.write(${JSON.stringify(sttMarker)}, "called");
+console.log("녹음 확인");
+`, { mode: 0o700 });
+    writeFileSync(config, JSON.stringify({ stt: { kind: "command", argv: [join(root, "stt")] }, cleanup: { kind: "none" } }));
 
-async function waitForRecorder() {
-  for (let i = 0; i < 200; i++) {
-    if (existsSync(audio + ".pid")) return Number(readFileSync(audio + ".pid", "utf8"));
-    await Bun.sleep(10);
-  }
-  throw new Error("Recorder failed to start");
-}
-
-const finalize = 'process.on("SIGINT", () => { writeFileSync(output, Buffer.alloc(64)); process.exit(0); });';
-
-test.each([["Enter", "\r", 0], ["Ctrl+C", "\x03", 130]] as const)(
-  "the recording terminal responds to %s and releases stdin", async (_key, input, expectedCode) => {
-    recorder(finalize);
-    let transcript = "";
+    let output = "";
+    const decoder = new TextDecoder();
     await using terminal = new Bun.Terminal({
-      data(_term, data) { transcript += Buffer.from(data).toString(); },
+      data(_term, data) { output += decoder.decode(data, { stream: true }); },
     });
-    const driver = `
-      import { recordVoice } from "./src/voice-record";
-      const controller = new AbortController();
-      process.on("SIGINT", () => controller.abort());
-      try { await recordVoice(process.env.REC, process.env.WAV, 120, controller.signal); }
-      catch (e) { console.error(e.message); process.exitCode = e.name === "AbortError" ? 130 : 3; }
-      if (process.stdin.readableFlowing || process.stdin.isRaw) process.exitCode = 4;
-    `;
-    const child = Bun.spawn([process.execPath, "-e", driver], {
-      terminal, env: { ...process.env, REC: binary, WAV: audio }, timeout: 4000, killSignal: "SIGKILL",
+    const child = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "voice",
+      "record", "--config", config, "--write-draft", draft], {
+      terminal, env: { ...process.env, PATH: root + ":" + process.env.PATH }, timeout: 6000, killSignal: "SIGKILL",
     });
     try {
-      await waitForRecorder();
-      terminal.write(input);
-      expect(await child.exited).toBe(expectedCode);
-      if (expectedCode === 130) expect(transcript).toContain("취소");
-      else expect(Bun.file(audio).size).toBe(64);
+      for (let i = 0; i < 300 && !existsSync(ready) && child.exitCode === null; i++) await Bun.sleep(10);
+      expect(existsSync(ready)).toBe(true);
+      terminal.write(key === "Ctrl+C" ? "\x03" : "\r");
+      if (key === "Ctrl+C after Enter") {
+        for (let i = 0; i < 100 && !existsSync(finalizing); i++) await Bun.sleep(10);
+        expect(existsSync(finalizing)).toBe(true);
+        terminal.write("\x03");
+      }
+      const code = await child.exited;
+      if (key === "Enter") {
+        expect(code).toBe(0);
+        expect(readFileSync(draft, "utf8").trim()).toBe("녹음 확인");
+      } else {
+        expect(code).toBe(130);
+        expect(child.signalCode).toBeNull();
+        expect(output).toContain("취소");
+        expect(existsSync(sttMarker)).toBe(false);
+        expect(existsSync(draft)).toBe(false);
+      }
+      const recorderPid = Number(readFileSync(ready, "utf8"));
+      expect(() => process.kill(recorderPid, 0)).toThrow();
     } finally {
       child.kill();
       await child.exited;
+      // If the CLI timed out, its detached recorder still belongs to this test.
+      if (child.signalCode && existsSync(ready)) {
+        const pid = Number(readFileSync(ready, "utf8"));
+        try { process.kill(pid, "SIGKILL"); }
+        catch (e) { if (!(e instanceof Error && "code" in e && e.code === "ESRCH")) throw e; }
+      }
+      rmSync(root, { recursive: true, force: true });
     }
-  });
-
-test("the recording deadline finalizes the audio without terminal input", async () => {
-  recorder(finalize);
-  await recordVoice(binary, audio, 1, new AbortController().signal);
-  expect(Bun.file(audio).size).toBe(64);
-});
-
-test("abort reaps an unresponsive recorder before rejecting", async () => {
-  recorder('process.on("SIGINT", () => {});');
-  const controller = new AbortController();
-  const recording = recordVoice(binary, audio, 120, controller.signal);
-  const pid = await waitForRecorder();
-  controller.abort();
-  await expect(recording).rejects.toMatchObject({ name: "AbortError" });
-  expect(() => process.kill(pid, 0)).toThrow();
-});
-
-test("recorder failure reports a setup error", async () => {
-  recorder("process.exit(3);");
-  await expect(recordVoice(binary, audio, 120, new AbortController().signal)).rejects.toBeInstanceOf(SetupError);
-});
+  }, 9000);

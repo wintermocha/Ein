@@ -16,7 +16,7 @@ type NativeCleanupConfig = {
 export type CleanupConfig =
   | { kind: "none" }
   | NativeCleanupConfig
-  | { kind: "command"; argv: string[]; output?: "text" | "gemini-json" };
+  | { kind: "command"; argv: string[]; output?: "text" | "gemini-json"; input?: "transcript" };
 
 type CleanupOptions = {
   hints?: string[];
@@ -93,12 +93,23 @@ function commandFor(config: CleanupConfig): string[] | undefined {
         "--skip-git-repo-check",
         "--sandbox", "read-only",
         "--color", "never",
+        "--json",
+        "--ignore-rules",
         "--disable", "shell_tool",
+        "--disable", "unified_exec",
         "--disable", "hooks",
         "--disable", "apps",
         "--disable", "plugins",
         "--disable", "memories",
-        "-c", "agents.enabled=false",
+        // Codex 0.140 interprets agents.enabled as an invalid named agent.
+        ...["multi_agent", "multi_agent_v2", "code_mode", "code_mode_host", "js_repl", "view_image",
+          "image_generation", "browser_use", "browser_use_external", "computer_use", "in_app_browser",
+          "enable_mcp_apps", "multi_environment_mcp", "artifact", "goals"]
+          .flatMap(feature => ["-c", `features.${feature}=false`]),
+        "-c", 'approval_policy="never"',
+        "-c", "tools.update_plan.enabled=false",
+        "-c", "skills.include_instructions=false",
+        "-c", "skills.bundled.enabled=false",
         "-c", "project_doc_max_bytes=0",
         "-c", 'history.persistence="none"',
         "-c", 'web_search="disabled"',
@@ -195,7 +206,8 @@ function agyResponse(output: string, config: NativeCleanupConfig): string {
       conversation = event.conversation_id;
     } else if (event.event === "step_update") {
       const step = event.step_update as Record<string, unknown> | undefined;
-      if (!conversation || !step || step.conversation_id !== conversation || step.step_type === "tool" || step.subagent_info) {
+      if (!conversation || !step || step.conversation_id !== conversation || typeof step.step_type !== "string" ||
+          step.step_type === "tool" || step.subagent_info != null) {
         throw new Error("Antigravity cleanup reported an unexpected action or conversation.");
       }
     } else if (event.event === "result") {
@@ -211,6 +223,37 @@ function agyResponse(output: string, config: NativeCleanupConfig): string {
   }
   if (response === undefined) throw new Error("Antigravity cleanup ended before its final response.");
   return responseText(response, "text");
+}
+
+function codexResponse(output: string, binaryOverride: boolean): string {
+  const events = output.trim().split(/\r?\n/).filter(line => line.trim()).map((line): unknown => {
+    try { return JSON.parse(line); }
+    catch { return undefined; }
+  });
+  // An explicitly configured v0.2 executable can return plain dictation, including JSON.
+  if (binaryOverride && !events.some(value => value && typeof value === "object" && "type" in value &&
+      typeof value.type === "string" && /^(?:thread\.|turn\.|item\.|error$)/.test(value.type))) {
+    return responseText(output, "text");
+  }
+  let reply = "";
+  let complete = false;
+  for (const event of events) {
+    if (!event || typeof event !== "object" || !("type" in event) || typeof event.type !== "string" || complete ||
+        event.type === "error" || event.type === "turn.failed") throw new Error("Codex cleanup did not complete successfully.");
+    if ("item" in event) {
+      const item = event.item;
+      if (!item || typeof item !== "object" || !("type" in item) ||
+          (item.type !== "agent_message" && item.type !== "reasoning" && item.type !== "error")) {
+        throw new Error("Codex cleanup reported an unexpected action.");
+      }
+      if (event.type === "item.completed" && item.type === "agent_message") {
+        reply = "text" in item && typeof item.text === "string" ? item.text : "";
+      }
+    }
+    if (event.type === "turn.completed") complete = true;
+  }
+  if (!complete) throw new Error("Codex cleanup ended before its final response.");
+  return responseText(reply, "text");
 }
 
 function responseText(output: string, format: "text" | "gemini-json"): string {
@@ -263,7 +306,7 @@ export async function cleanupTranscript(
   }
   options.signal?.throwIfAborted();
 
-  const input = CLEANUP_RULES + JSON.stringify({
+  const input = selected.kind === "command" && selected.input === "transcript" ? text : CLEANUP_RULES + JSON.stringify({
     transcript: text,
     hints: [...new Set((options.hints ?? []).map((hint) => hint.trim()).filter(Boolean))],
   }) + "\n";
@@ -280,6 +323,7 @@ export async function cleanupTranscript(
       timeoutMs,
       ...(options.signal ? { signal: options.signal } : {}),
     });
+    if (selected.kind === "codex") return codexResponse(output, selected.binary !== undefined);
     return selected.kind === "agy" ? agyResponse(output, selected)
       : responseText(output, selected.kind === "command" ? selected.output ?? "text" : "text");
   } finally {

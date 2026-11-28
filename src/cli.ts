@@ -8,7 +8,7 @@ import { runSniffer } from "./sniffer";
 
 const help = `Ein (아인) — Slack orchestration and project memory
   ${einCommand} update
-  ${einCommand} voice doctor | record [--target PANE_ID | --pick]
+  ${einCommand} voice demo | doctor | record | file | text [--help]
   ${einCommand} setup [--help]
   ${einCommand} check
   ${einCommand} replay < events.jsonl

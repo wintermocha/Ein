@@ -13,11 +13,13 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 export HOME="$scratch/user"
 export CODEX_HOME="$scratch/codex-profile"
+export CI=1
+export XDG_CONFIG_HOME="$HOME/.config"
 mkdir -p "$HOME" "$CODEX_HOME"
 export EIN_HOME="$scratch/ein's home"
 export EIN_CONFIG="$scratch/missing-config.json"
 export PATH="$EIN_HOME/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-unset EIN_APP_TOKEN EIN_BOT_TOKEN EIN_SNIFFER_BIN
+unset EIN_APP_TOKEN EIN_BOT_TOKEN EIN_SNIFFER_BIN HERDR_BIN_PATH HERDR_CONFIG_PATH HERDR_SOCKET_PATH HERDR_SESSION
 cd "$scratch"
 tar -xzf "$root/dist/$archive.tar.gz"
 grep -q '  ./release-tag$' "$archive/SHA256SUMS"
@@ -38,6 +40,49 @@ test "$(find "$archive/$voice" -mindepth 1 | wc -l | tr -d ' ')" = 8
 ' "$archive/$voice/herdr-plugin.toml"
 if EIN_UPDATE_FROM=unversioned EIN_UPDATE_TO=wrong-release sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$EIN_HOME"
+# An older release can only pass --update to the bootstrap. The new bundle owns the first voice decision.
+legacy_home="$scratch/legacy-install"
+legacy_user="$scratch/legacy-user"
+mkdir -p "$legacy_home/bin" "$legacy_user/.config/ein" no-downloads
+printf '#!/bin/sh\nexit 42\n' > "$legacy_home/bin/ein"
+chmod +x "$legacy_home/bin/ein"
+printf '%s\n' main-1-1234567 > "$legacy_home/release-tag"
+cat > no-downloads/brew <<'CLI'
+#!/bin/sh
+printf '%s\n' "$0" >> "$HOME/unexpected-download"
+exit 1
+CLI
+chmod +x no-downloads/brew
+cp no-downloads/brew no-downloads/curl
+legacy_install() {
+  HOME="$legacy_user" EIN_HOME="$legacy_home" XDG_CONFIG_HOME="$legacy_user/.config" \
+    PATH="$scratch/no-downloads:$PATH" sh "$archive/install.sh" "$@" > legacy-output 2>&1 || { cat legacy-output >&2; return 1; }
+}
+(
+  export EIN_UPDATE_FROM=main-1-1234567 EIN_UPDATE_TO="$(cat "$archive/release-tag")"
+  legacy_install
+)
+cmp "$archive/release-tag" "$legacy_home/release-tag"
+cmp "$archive/bin/ein" "$legacy_home/bin/ein"
+test -f "$legacy_home/$voice/herdr-plugin.toml"
+grep -Fq 'voice enable' legacy-output
+test ! -e "$legacy_home/voice/activation"
+test ! -e "$legacy_user/unexpected-download"
+legacy_install --without-voice
+printf 'disabled\n' | cmp - "$legacy_home/voice/activation"
+legacy_install
+printf 'disabled\n' | cmp - "$legacy_home/voice/activation"
+test ! -e "$legacy_user/unexpected-download"
+# Invalid personal settings must not roll back a successful base update or opt the user in.
+printf 'invalid JSON\n' > "$legacy_user/.config/ein/voice.json"
+legacy_install --with-voice
+grep -Fq "EIN_HOME=\"$legacy_home\" \"$legacy_home/bin/ein\" voice enable" legacy-output
+printf 'disabled\n' | cmp - "$legacy_home/voice/activation"
+cmp "$archive/release-tag" "$legacy_home/release-tag"
+cmp "$archive/bin/ein" "$legacy_home/bin/ein"
+printf 'invalid JSON\n' | cmp - "$legacy_user/.config/ein/voice.json"
+test ! -e "$legacy_home/.install.lock"
+test ! -e "$legacy_user/unexpected-download"
 mkdir -p "$HOME/.config/ein"
 voice_config="$HOME/.config/ein/voice.json"
 printf '%s\n' '{"stt":{"kind":"command","argv":["unused"]},"cleanup":{"kind":"none"}}' > "$voice_config"
@@ -179,4 +224,4 @@ test ! -e "$EIN_HOME/.install.lock"
 printf 'tamper test\n' >> "$archive/release-tag"
 if EIN_HOME="$scratch/rejected" sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$scratch/rejected"
-printf '%s\n' 'PASS: install, voice plugin and examples, standalone voice preview, personal voice config preservation, memory initialization, compiled setup, optional idempotent host hooks, project visibility, reinstall, backup, failed-upgrade rollback and integrity check.'
+printf '%s\n' 'PASS: install, legacy voice upgrade with pending/declined decisions, optional voice failure recovery, voice plugin and examples, standalone voice preview, personal voice config preservation, memory initialization, compiled setup, optional idempotent host hooks, project visibility, reinstall, backup, failed-upgrade rollback and integrity check.'

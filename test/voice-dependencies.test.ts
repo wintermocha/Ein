@@ -1,0 +1,149 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+let home: string;
+let bin: string;
+let config: string;
+let model: string;
+const pinned = {
+  url: "https://example.invalid/model.bin", bytes: 3,
+  sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+};
+function tool(name: string, body: string) {
+  writeFileSync(join(bin, name), `#!${process.execPath}\n${body}`, { mode: 0o700 });
+}
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "ein-voice-install-"));
+  bin = join(home, "bin");
+  config = join(home, ".config", "ein", "voice.json");
+  model = join(home, "models", "whisper", "ggml-small.bin");
+  mkdirSync(bin);
+  mkdirSync(join(home, ".config", "ein"), { recursive: true });
+  // Both names are shadowed even in failure scenarios so no personal installation can run.
+  tool("brew", "process.exit(49)");
+  tool("curl", "process.exit(49)");
+});
+afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+function run(source: string) {
+  const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", `
+    import { addVoiceHomebrewPath, prepareVoiceDependencies, installWhisperModel } from "./src/voice-dependencies";
+    const pinned = ${JSON.stringify(pinned)};
+    try { ${source} } catch (error) { console.error(error.name, error.message); process.exitCode = 1; }
+  `], { env: { HOME: home, PATH: bin, FIXTURE_BIN: bin, MODEL: model }, timeout: 8000, killSignal: "SIGKILL" });
+  return { code: child.exitCode, error: child.stderr.toString(), output: child.stdout.toString() };
+}
+function fakeDownload(data: string) {
+  tool("curl", `import { appendFileSync, writeFileSync } from "node:fs";
+    const output = process.argv[process.argv.indexOf("--output") + 1];
+    appendFileSync(process.env.HOME + "/requests", JSON.stringify(process.argv.slice(2)) + "\\n");
+    writeFileSync(output, ${JSON.stringify(data)});`);
+}
+
+test("opt-in installs missing defaults, verifies the pinned download and leaves settings untouched", () => {
+  tool("brew", `import { writeFileSync } from "node:fs";
+    writeFileSync(process.env.HOME + "/formulas", JSON.stringify(process.argv.slice(2)));
+    for (const name of ["rec", "whisper-cli"]) writeFileSync(process.env.FIXTURE_BIN + "/" + name, "#!/bin/sh\\nexit 0\\n", {mode:0o700});`);
+  fakeDownload("bad");
+  const result = run(`
+    // Only expose the fixture's executables, independent of the host's existing Homebrew packages.
+    const which = Bun.which.bind(Bun);
+    Bun.which = name => which(name, {PATH: process.env.FIXTURE_BIN});
+    await prepareVoiceDependencies();
+  `);
+  expect(JSON.parse(readFileSync(join(home, "formulas"), "utf8"))).toEqual(["install", "sox", "whisper.cpp"]);
+  expect(readFileSync(join(home, "requests"), "utf8")).toContain("/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin");
+  expect(result.code).toBe(1);
+  expect(result.error).toContain("SHA-256");
+  expect(existsSync(config)).toBe(false);
+  expect(readdirSync(join(home, "models", "whisper"))).toEqual([]);
+});
+
+test("concurrent verified downloads publish one complete model and subsequent setup uses the cached file", () => {
+  fakeDownload("abc");
+  const code = "await installWhisperModel(process.env.MODEL, pinned)";
+  const result = run("await Promise.all([installWhisperModel(process.env.MODEL, pinned), installWhisperModel(process.env.MODEL, pinned)])");
+  expect(result.code).toBe(0);
+  const requests = readFileSync(join(home, "requests"), "utf8");
+  expect(readFileSync(model, "utf8")).toBe("abc");
+  expect(readdirSync(join(home, "models", "whisper"))).toEqual(["ggml-small.bin"]);
+  expect(run(code).code).toBe(0);
+  expect(readFileSync(join(home, "requests"), "utf8")).toBe(requests);
+});
+
+test("a same-length checksum mismatch is rejected without replacing a user's existing file", () => {
+  fakeDownload("cab");
+  const code = "await installWhisperModel(process.env.MODEL, pinned)";
+  expect(run(code).error).toContain("SHA-256");
+  expect(readdirSync(join(home, "models", "whisper"))).toEqual([]);
+  const requests = readFileSync(join(home, "requests"), "utf8");
+  writeFileSync(model, "cab");
+  expect(run(code).error).toContain("SHA-256");
+  expect(readFileSync(model, "utf8")).toBe("cab");
+  expect(readFileSync(join(home, "requests"), "utf8")).toBe(requests);
+});
+
+test("a model placed at the destination during download is preserved", () => {
+  tool("curl", `import { writeFileSync } from "node:fs";
+    writeFileSync(process.env.MODEL, "user model");
+    writeFileSync(process.argv[process.argv.indexOf("--output") + 1], "abc");`);
+  const result = run("await installWhisperModel(process.env.MODEL, pinned)");
+  expect(result.code).toBe(1);
+  expect(readFileSync(model, "utf8")).toBe("user model");
+  expect(readdirSync(join(home, "models", "whisper"))).toEqual(["ggml-small.bin"]);
+});
+
+test("cancelling the download reaps a resistant child and removes its partial model", () => {
+  tool("curl", `import { writeFileSync } from "node:fs";
+    process.on("SIGTERM", () => {});
+    writeFileSync(process.argv[process.argv.indexOf("--output") + 1], "a");
+    writeFileSync(process.env.HOME + "/ready", String(process.pid));
+    setInterval(() => {}, 1000);`);
+  const result = run(`
+    const controller = new AbortController();
+    const download = installWhisperModel(process.env.MODEL, pinned, controller.signal);
+    while (!await Bun.file(process.env.HOME + "/ready").exists()) await Bun.sleep(5);
+    controller.abort();
+    await download;
+  `);
+  expect(result.error).toContain("AbortError");
+  expect(() => process.kill(Number(readFileSync(join(home, "ready"), "utf8")), 0)).toThrow();
+  expect(readdirSync(join(home, "models", "whisper"))).toEqual([]);
+});
+
+test("a missing custom Whisper model is reported before any tool is installed", () => {
+  const path = join(home, "custom-model.bin");
+  writeFileSync(config, JSON.stringify({ stt: { kind: "whisper", binary: process.execPath, modelPath: path } }));
+  const result = run("await prepareVoiceDependencies()");
+  expect(result.code).toBe(1);
+  expect(result.error).toContain(path);
+  expect(existsSync(join(home, "models"))).toBe(false);
+});
+
+test.each(["openai", "command", "whisper"] as const)("configured %s preserves custom tools, model and cleanup settings", kind => {
+  const customModel = join(home, "private-model.bin");
+  writeFileSync(customModel, "existing model");
+  tool("user-rec", "process.exit(0)");
+  tool("user-stt", "process.exit(0)");
+  const stt = kind === "openai" ? { kind } : kind === "command" ? { kind, argv: ["user-stt"] }
+    : { kind, binary: "user-stt", modelPath: customModel };
+  const settings = JSON.stringify({ recording: { binary: "user-rec" }, stt, cleanup: {kind: "codex"} });
+  writeFileSync(config, settings);
+  expect(run("await prepareVoiceDependencies()").code).toBe(0);
+  expect(readFileSync(config, "utf8")).toBe(settings);
+  expect(readFileSync(customModel, "utf8")).toBe("existing model");
+  expect(existsSync(model)).toBe(false);
+});
+
+test("Homebrew paths preserve configured executable precedence on repeat calls", () => {
+  tool("whisper-cli", "");
+  const result = run("addVoiceHomebrewPath(); const first = process.env.PATH; addVoiceHomebrewPath(); console.log(JSON.stringify([first, process.env.PATH, Bun.which('whisper-cli')]))");
+  expect(result.code).toBe(0);
+  const [first, second, binary] = JSON.parse(result.output);
+  expect(first).toBe(second);
+  expect(first.split(":")[0]).toBe(bin);
+  if (process.platform === "darwin" && existsSync("/opt/homebrew/bin")) expect(first.split(":")).toContain("/opt/homebrew/bin");
+  expect(binary).toBe(join(bin, "whisper-cli"));
+});

@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -67,12 +66,16 @@ func (f handoffFixture) git(t *testing.T, args ...string) {
 	}
 }
 
-func (f handoffFixture) run(t *testing.T, input string, args ...string) string {
-	t.Helper()
+func (f handoffFixture) command(input string, args ...string) *exec.Cmd {
 	cmd := exec.Command(f.executable, append([]string{"--home", f.home, "handoff"}, args...)...)
 	cmd.Dir = f.cwd
 	cmd.Stdin = strings.NewReader(input)
-	out, err := cmd.CombinedOutput()
+	return cmd
+}
+
+func (f handoffFixture) run(t *testing.T, input string, args ...string) string {
+	t.Helper()
+	out, err := f.command(input, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("handoff %q: %s (%v)", args, out, err)
 	}
@@ -93,28 +96,33 @@ func (f handoffFixture) prompt(t *testing.T, host string) string {
 		t.Fatal(err)
 	}
 	fields := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-	if len(fields) < 8 || fields[0] != host || fields[1] != f.cwd || fields[2] != "alpha" {
+	if len(fields) < 7 || fields[0] != host || fields[1] != f.cwd || fields[2] != "alpha" {
 		t.Fatalf("unexpected host, cwd, or project: %q", fields)
 	}
 	if fields[3] == "previous-run" || fields[4] == "previous-endpoint" || fields[5] == "previous-token" {
 		t.Fatalf("inherited a stale worker binding: %q", fields[3:6])
 	}
 	argv := fields[6:]
-	marker := "--"
+	prompt := argv[len(argv)-1]
+	options := argv[:len(argv)-1]
 	if host == "agy" {
-		marker = "--prompt-interactive"
+		var ok bool
+		if prompt, ok = strings.CutPrefix(prompt, "--prompt-interactive="); !ok {
+			t.Fatalf("expected the interactive prompt in one flag argument: %q", argv)
+		}
+	} else {
+		if len(options) == 0 || options[len(options)-1] != "--" {
+			t.Fatalf("missing end of options before prompt: %q", argv)
+		}
+		options = options[:len(options)-1]
 	}
-	index := slices.Index(argv, marker)
-	if index != len(argv)-2 {
-		t.Fatalf("expected one interactive prompt after %q in %q", marker, argv)
-	}
-	for _, arg := range argv[:index] {
+	for _, arg := range options {
 		switch arg {
 		case "exec", "resume", "fork", "--resume", "--continue", "--print", "-p", "--conversation":
 			t.Fatalf("unexpected native mode %q in %q", arg, argv)
 		}
 	}
-	return argv[index+1]
+	return prompt
 }
 
 func TestHandoffSendsReviewedContextToSelectedHost(t *testing.T) {
@@ -123,8 +131,8 @@ func TestHandoffSendsReviewedContextToSelectedHost(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.cwd, changed), []byte("package lease\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	failed, question, next := "FAIL TestRetry: got 2 attempts", "Does an expired lease retry?", "Trace the second lease acquisition"
-	f.run(t, "", "prepare", "--test-result", failed, "--question", question, "--next", next)
+	f.run(t, "", "prepare", "--test-result", "TestRetry\r\nFAIL: got 2 attempts",
+		"--question", "Expired lease?\r\nRetry?", "--next", "Trace lease\r\nCheck attempts")
 	f.noLaunch(t)
 	for _, host := range []string{"claude", "codex", "agy"} {
 		t.Run(host, func(t *testing.T) {
@@ -134,7 +142,7 @@ func TestHandoffSendsReviewedContextToSelectedHost(t *testing.T) {
 			}
 			review := f.run(t, input, args...)
 			prompt := f.prompt(t, host)
-			for _, value := range []string{failed, question, next, "handoff-source", changed, f.cwd} {
+			for _, value := range []string{"TestRetry\nFAIL: got 2 attempts", "Expired lease?\nRetry?", "Trace lease\nCheck attempts", "handoff-source", changed, f.cwd} {
 				if !strings.Contains(prompt, value) {
 					t.Errorf("delivered prompt missing %q: %s", value, prompt)
 				}
@@ -192,7 +200,7 @@ func TestHandoffOmitsNotesOutsideTheirContext(t *testing.T) {
 func TestHandoffRequiresConfirmationAfterEditing(t *testing.T) {
 	f := newHandoffFixture(t)
 	const edited = "--resume\nlook into the retry; $(exit 9) *"
-	t.Setenv("TEST_HANDOFF_EDIT", edited)
+	t.Setenv("TEST_HANDOFF_EDIT", strings.ReplaceAll(edited, "\n", "\r\n"))
 	editor := filepath.Join(t.TempDir(), "editor")
 	if err := os.WriteFile(editor, []byte("#!/bin/sh\nprintf '%s' \"$TEST_HANDOFF_EDIT\" > \"$1\"\n"), 0700); err != nil {
 		t.Fatal(err)
@@ -202,6 +210,8 @@ func TestHandoffRequiresConfirmationAfterEditing(t *testing.T) {
 	for _, tc := range []struct{ name, input string }{
 		{"cancel", "cancel\n"}, {"blank", "\n"}, {"EOF", ""},
 		{"edit then cancel", "edit\ncancel\n"}, {"edit then EOF", "edit\n"},
+		{"edit then typo then cancel", "edit\nsned\ncancel\n"},
+		{"overlong choice ending in send", "edit\n" + strings.Repeat("x", 64) + "send\ncancel\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			review := f.run(t, tc.input, "codex")
@@ -213,8 +223,33 @@ func TestHandoffRequiresConfirmationAfterEditing(t *testing.T) {
 	}
 	t.Setenv("EDITOR", filepath.Join(t.TempDir(), "absent"))
 	t.Setenv("VISUAL", editor)
-	review := f.run(t, "edit\nsend\n", "codex")
-	if !strings.Contains(review, edited) || f.prompt(t, "codex") != edited {
-		t.Fatalf("edited prompt was not reviewed and delivered byte for byte: %s", review)
+	for _, host := range []string{"codex", "agy"} {
+		t.Run("edit then typo then send to "+host, func(t *testing.T) {
+			review := f.run(t, "edit\nsned\nsend\n", host)
+			if !strings.Contains(review, edited) || f.prompt(t, host) != edited {
+				t.Fatalf("edited prompt was not reviewed and delivered byte for byte: %s", review)
+			}
+		})
+	}
+}
+
+func TestHandoffRejectsControlCharacters(t *testing.T) {
+	f := newHandoffFixture(t)
+	t.Setenv("VISUAL", `printf '%s' "$TEST_HANDOFF_EDIT" >`)
+	for _, tc := range []struct {
+		name, input, edited string
+		args                []string
+	}{
+		{"lone CR at end of note field", "", "", []string{"prepare", "--test-result", "first\r", "--question", "second"}},
+		{"escape in edited draft", "edit\nsend\n", "first\r\n\x1b[2Jsecond", []string{"agy"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TEST_HANDOFF_EDIT", tc.edited)
+			out, err := f.command(tc.input, tc.args...).CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "control characters") {
+				t.Fatalf("expected rejection of control character, got %q (%v)", out, err)
+			}
+			f.noLaunch(t)
+		})
 	}
 }

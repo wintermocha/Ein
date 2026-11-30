@@ -102,11 +102,11 @@ func (a app) handoff(args []string) error {
 	if err != nil {
 		return err
 	}
-	promptArg := "--"
+	run := []string{self, "run", name, "--"}
 	if name == "agy" {
-		promptArg = "--prompt-interactive"
+		return binding.exec(append(run, "--prompt-interactive="+draft))
 	}
-	return binding.exec([]string{self, "run", name, "--", promptArg, draft})
+	return binding.exec(append(run, "--", draft))
 }
 
 func (a app) prepareHandoff(path string, args []string) error {
@@ -118,6 +118,9 @@ func (a app) prepareHandoff(path string, args []string) error {
 	if err := parse(f, args); err != nil {
 		return err
 	}
+	notes.Test = normalizeHandoffLines(notes.Test)
+	notes.Question = normalizeHandoffLines(notes.Question)
+	notes.Next = normalizeHandoffLines(notes.Next)
 	context := strings.Join([]string{notes.Test, notes.Question, notes.Next}, "\n")
 	if strings.TrimSpace(context) == "" {
 		return errors.New("handoff prepare requires --test-result, --question, or --next")

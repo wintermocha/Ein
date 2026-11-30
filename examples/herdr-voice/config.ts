@@ -61,7 +61,8 @@ function commandArgs(value: Record<string, unknown>, base: string, field: string
   return args;
 }
 
-export async function loadVoiceConfig(path: string, source: "sample" | "ein-file" | "ein-default" = "sample"): Promise<VoiceConfig> {
+export async function loadVoiceConfig(path: string, source: "sample" | "ein-file" | "ein-default" = "sample",
+  defaultDelivery: VoiceConfig["herdr"]["delivery"] = "agent-prompt"): Promise<VoiceConfig> {
   const absolute = expandPath(path);
   const base = dirname(absolute);
   const einDefaults = source === "ein-default";
@@ -141,7 +142,7 @@ export async function loadVoiceConfig(path: string, source: "sample" | "ein-file
   if (typeof timeoutMs !== "number" || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 600_000) throw new Error("timeoutMs: 1000~600000 정수여야 합니다.");
   const herdr = object(data.herdr ?? {}, "herdr");
   keys(herdr, ["binary", "session", "delivery", "review"], "herdr");
-  const delivery = herdr.delivery ?? "agent-prompt";
+  const delivery = herdr.delivery ?? defaultDelivery;
   if (delivery !== "agent-prompt" && delivery !== "pane-send-text") throw new Error("herdr.delivery: agent-prompt 또는 pane-send-text를 지정하세요.");
   const review = herdr.review ?? false;
   if (typeof review !== "boolean") throw new Error("herdr.review: true 또는 false를 지정하세요.");

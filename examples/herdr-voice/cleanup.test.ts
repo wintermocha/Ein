@@ -83,7 +83,7 @@ function agyStream(options: {
   ].map((event) => JSON.stringify(event)).join("\n") + "\n";
 }
 
-function inputData(input: string): { transcript: string; hints: string[] } {
+function inputData(input: string): { transcript: string; hints: string[]; paneContext?: string } {
   const marker = "편집할 입력 JSON:\n";
   const start = input.indexOf(marker);
   expect(start).toBeGreaterThanOrEqual(0);
@@ -93,7 +93,7 @@ function inputData(input: string): { transcript: string; hints: string[] } {
 describe("voice transcript cleanup", () => {
   test("none preserves the original text exactly", async () => {
     const original = "  Herdr --model 값을 바꿔 줘.\n";
-    expect(await cleanupTranscript(original, { kind: "none" })).toBe(original);
+    expect(await cleanupTranscript(original, { kind: "none" }, { paneContext: "화면에 입력 중인 문장" })).toBe(original);
   });
 
   test("Claude receives rules and transcript on stdin with tools and session saving disabled", async () => {
@@ -189,7 +189,8 @@ describe("voice transcript cleanup", () => {
 
   test("native Antigravity sends exactly one stdin turn and uses its existing-auth CLI", async () => {
     const fake = await fakeCLI({ output: agyStream(), captureAgent: true });
-    expect(await cleanupTranscript("아인 입니다", { kind: "agy", binary: fake.binary })).toBe("아인입니다.");
+    const paneContext = '이전 대화: "Ein" 표기를 써 줘.\n> 입력 중인 초안';
+    expect(await cleanupTranscript("아인 입니다", { kind: "agy", binary: fake.binary }, { paneContext })).toBe("아인입니다.");
     const capture = await fake.capture();
     expect(capture.argv).toEqual([
       "--input-format", "stream-json", "--output-format", "stream-json",
@@ -199,7 +200,7 @@ describe("voice transcript cleanup", () => {
     const messages = capture.input.trim().split("\n").map((line) => JSON.parse(line));
     expect(messages).toHaveLength(1);
     expect(messages[0].event).toBe("user");
-    expect(inputData(messages[0].message.content).transcript).toBe("아인 입니다");
+    expect(inputData(messages[0].message.content)).toEqual({ transcript: "아인 입니다", hints: [], paneContext });
     expect(capture.agent).toContain("tools: []");
     expect(capture.agent).toContain("inheritMcp: false");
     expect(capture.agent).toContain("inheritCustomizations: false");
@@ -241,6 +242,25 @@ describe("voice transcript cleanup", () => {
     expect(capture.argv).toEqual([literal]);
     expect(capture.entries).toEqual([]);
     expect(existsSync(capture.cwd)).toBe(false);
+  });
+
+  test("structured command receives the recent pane excerpt separately from dictation", async () => {
+    const fake = await fakeCLI();
+    const transcript = "이전 값 아니 새 값으로 고쳐";
+    const recent = '대화: "기존 값을 다시 출력해 줘."\n> 입력 도중인 초안';
+    const expected = "가".repeat(4095 - recent.length) + recent;
+    const paneContext = "오래된 화면" + "📍" + expected;
+    await cleanupTranscript(transcript, { kind: "command", argv: [fake.binary] }, { paneContext });
+    expect(inputData((await fake.capture()).input)).toEqual({ transcript, hints: [], paneContext: expected });
+  });
+
+  test("legacy command receives the original dictation alone when a pane is available", async () => {
+    const fake = await fakeCLI();
+    const transcript = '  기존 값, 아니 "새 값"으로\n';
+    await cleanupTranscript(transcript, { kind: "command", argv: [fake.binary], input: "transcript" }, {
+      paneContext: "이전 대화\n> 입력 중인 글",
+    });
+    expect((await fake.capture()).input).toBe(transcript);
   });
 
   test.each([

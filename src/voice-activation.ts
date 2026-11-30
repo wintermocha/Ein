@@ -37,7 +37,7 @@ async function saveDecision(path: string, value: Decision) {
 }
 
 function showDecision(decision?: Decision) {
-  if (decision === "enabled") console.log(`Ein Cue가 켜져 있습니다. Herdr에서 대화 중인 창에서 F8을 누르고 말하세요. Enter를 누르면 그 창에 전달됩니다. 끄려면 ${cueInvocation} disable 명령을 실행하세요.`);
+  if (decision === "enabled") console.log(`Ein Cue가 켜져 있습니다. Herdr 입력창에서 F8을 누르고 말하세요. Enter로 녹음을 마치면 정리된 문장이 나타납니다. 끄려면 ${cueInvocation} disable 명령을 실행하세요.`);
   else console.log((decision === "disabled" ? "Ein Cue가 꺼져 있습니다." : "Herdr 음성 입력 도구 Ein Cue가 포함되어 있습니다.") +
     ` 켜려면 ${cueInvocation} enable 명령을 실행하세요.`);
 }

@@ -6,7 +6,7 @@
 
 ## Ein에서 바로 사용하기
 
-Ein 설치 또는 업데이트 시 Ein Cue를 켜면 사용 중인 Herdr 에이전트 창에서 **F8 → 말하기 → Enter**로 바로 지시할 수 있습니다. 나중에 켜려면 아래 명령을 실행하세요. 저장소 루트에서는 `ein` 대신 `bun run ein`을 사용합니다. 기본 설정 경로는 `~/.config/ein/voice.json`입니다.
+Ein 설치 또는 업데이트 시 Ein Cue를 켜면 사용 중인 Herdr 에이전트 창에서 **F8 → 말하기 → Enter**로 받아쓸 수 있습니다. 기본 로컬 Whisper는 녹음 도중 임시 문장을 표시합니다. 녹음을 마치면 현재 pane의 최근 출력과 입력 중인 글을 참고해 정리한 문장이 그 자리에 남습니다. 기본 설정에서는 원래 입력창에서 Enter로 보냅니다. 나중에 켜려면 아래 명령을 실행하세요. 저장소 루트에서는 `ein` 대신 `bun run ein`을 사용합니다. 기본 설정 경로는 `~/.config/ein/voice.json`입니다.
 
 ```sh
 ein cue enable
@@ -61,7 +61,7 @@ bun voice.ts record --config voice.local.json
 
 - **Enter:** 녹음을 마무리하고 전사·정리로 진행합니다.
 - **120초 도달:** 자동으로 녹음을 끝내고 처리합니다.
-- **Ctrl+C:** 전체 작업 취소. 전사하거나 pane에 제출하지 않습니다.
+- **Ctrl+C:** 작업을 취소하고 임시 받아쓰기를 걷어냅니다.
 
 이전 v0.1의 8초는 고정 녹음 시간이었습니다. v0.2의 `recording.maxSeconds`는 **상한**이므로 2분 내내 기다릴 필요가 없습니다. 1~120초로 조정할 수 있습니다.
 
@@ -77,14 +77,14 @@ bun voice.ts text --config voice.local.json --text-file /absolute/path/transcrip
 
 | `herdr.delivery` | 실행 명령 | 동작 |
 | --- | --- | --- |
-| **`agent-prompt` (기본)** | `herdr agent prompt` | 텍스트 입력과 Enter 제출까지 처리; 여러 줄 유지 |
+| **`agent-prompt` (일반 대상 전달 기본)** | `herdr agent prompt` | 텍스트 입력과 Enter 제출까지 처리; 여러 줄 유지 |
 | `pane-send-text` | `herdr pane send-text` | 텍스트만 입력; Enter는 사용자 입력 |
 
 ```json
 "herdr": { "delivery": "agent-prompt", "review": false }
 ```
 
-대상을 지정하면 **녹음 종료 → 정리 완료 → 자동 제출**합니다. 대상이 없으면 미리보기만 표시합니다.
+F8과 플러그인 녹음은 전달 방식을 생략하면 `pane-send-text`로 동작합니다. 위처럼 `agent-prompt`를 명시하거나 일반 터미널에서 `--target`이나 `--pick`을 사용하면 기본으로 자동 제출합니다. 대상이 없으면 미리보기만 표시합니다.
 
 ```sh
 herdr agent list
@@ -195,7 +195,7 @@ STT command는 오디오 경로를 argv로 받고 stdout에 전사 본문만 출
 "stt": { "kind": "command", "argv": ["/absolute/path/my-transcriber", "--input", "{audio}"] }
 ```
 
-`{audio}`는 독립된 배열 원소이며 없으면 마지막 인자로 경로를 붙입니다. 힌트는 `EIN_VOICE_HINTS_JSON`으로 전달합니다. cleanup은 stdin의 정리 규칙과 `{transcript,hints}` 자료를 받아 stdout에 본문을 출력합니다.
+`{audio}`는 독립된 배열 원소이며 없으면 마지막 인자로 경로를 붙입니다. 힌트는 `EIN_VOICE_HINTS_JSON`으로 전달합니다. cleanup은 stdin의 정리 규칙과 `{transcript,hints}` 자료를 받아 stdout에 본문을 출력합니다. F8과 플러그인 녹음에서는 선택한 pane의 화면 발췌가 `paneContext`에 추가될 수 있습니다. 이를 철자와 지칭 대상의 참고 자료로 쓰고 발화에서 새로 삽입할 부분만 반환하세요.
 
 ```json
 "cleanup": { "kind": "command", "argv": ["/absolute/path/my-cleanup"], "output": "text" }

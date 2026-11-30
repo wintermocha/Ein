@@ -30,6 +30,7 @@ const help = `Ein (아인) — Slack orchestration and project memory
 
 EIN_CONFIG selects the JSON config (default ~/.config/ein/config.json).
 EIN_HOME selects the Sniffer installation and memory store (default ~/.ein).
+EIN_TASK_SILENCE_MS and EIN_TASK_TIMEOUT_MS set the task warning and execution limit (defaults: 900000 and 3600000 ms).
 listen writes INBOUND records to stdout and diagnostics to stderr.
 slack connect links Slack to an open agent. Enable orchestration in its directory to delegate from Slack or the CLI.
 orchestrate runs the configured agent sessions and sends replies to Slack.`;

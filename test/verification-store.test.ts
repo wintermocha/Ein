@@ -25,6 +25,25 @@ function request(inbox: AttachedInbox, key: string) {
   return inbox.claim(true)!.receipt;
 }
 
+test("upgrade and restart preserve both pre-existing tasks and the main model of new tasks", () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  let inbox = new AttachedInbox(db, deliveries, "lead");
+  inbox.tasks.delegate(request(inbox, "legacy"), spec, "/", "codex");
+  db.exec("ALTER TABLE verified_tasks DROP COLUMN mainSession");
+  inbox = new AttachedInbox(db, deliveries, "lead");
+  expect(inbox.tasks.claim()?.main).toBeNull();
+  const receipt = request(inbox, "new");
+  const main = { runner: "claude", model: "opus[1m]" } as const;
+  const id = inbox.tasks.delegate(receipt, spec, "/", "codex", main);
+  expect(inbox.tasks.delegate(receipt, spec, "/", "codex", { runner: "codex" })).toBe(id);
+  const reopened = new AttachedInbox(db, deliveries, "lead");
+  const first = reopened.tasks.claim()!;
+  expect(first.main).toEqual(main);
+  reopened.tasks.retry(first, "try again");
+  expect(reopened.tasks.claim()?.main).toEqual(main);
+});
+
 test("interruption hands a new receipt to the lead after its current turn, preserving the original outbox identity", () => {
   using db = new Database(":memory:", { strict: true });
   const deliveries = new DeliveryStore(db);

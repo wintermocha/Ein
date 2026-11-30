@@ -1,6 +1,6 @@
 # Ein Cue로 Herdr에서 음성 지시 보내기
 
-**지금 Claude, Codex 또는 Antigravity와 대화하고 있는 Herdr 창에서 F8을 누르세요.** 작은 녹음 팝업이 열리면 말하고 **Enter**를 누르세요. 기본 설정에서는 정리된 지시가 처음 F8을 누른 창에 바로 제출됩니다. Mac에서 F8이 미디어 키로 동작하면 **Fn + F8**을 누르세요.
+**Claude, Codex 또는 Antigravity 입력창에서 글을 넣을 위치에 커서를 놓고 F8을 누르세요.** 녹음 팝업이 열리고, 말하는 동안 로컬 Whisper가 인식한 문장이 갱신됩니다. **Enter**로 녹음을 마치면 방금 말한 부분이 정리된 문장으로 바뀝니다. 기본 설정에서는 팝업이 닫힌 후 원래 입력창에서 이어 쓰거나 **Enter**로 보낼 수 있습니다. Mac에서 F8이 미디어 키로 동작하면 **Fn + F8**을 누르세요.
 
 ## 처음 켜기
 
@@ -20,11 +20,17 @@ ein cue enable
 
 ## Claude·Codex·Antigravity에서 쓰기
 
-세 환경 모두 기본 받아쓰기는 **Mac의 Whisper**가 담당합니다. 받아쓰기가 끝나면 **현재 창과 같은 제공업체의 CLI**가 전사문을 읽고 반복이나 말 고침을 정리합니다. Claude 창에서는 Claude, Codex 창에서는 Codex, `agy` 창에서는 Antigravity가 이 단계를 맡습니다. 어느 창에서 쓰든 동작은 F8 → 말하기 → Enter입니다.
+세 환경 모두 기본 받아쓰기는 **Mac의 Whisper**가 담당합니다. 녹음 중에 보이는 글은 임시 결과이므로 말이 이어지면 달라질 수 있습니다. 녹음이 끝나면 전체 음성을 전사하고 **현재 창과 같은 제공업체의 CLI**가 문장을 정리합니다. Claude 창에서는 Claude, Codex 창에서는 Codex, `agy` 창에서는 Antigravity가 맡습니다.
+
+F8이나 Herdr 플러그인으로 녹음을 시작하면 그 시점의 pane에서 최근 대화와 화면에 보이는 입력 초안을 읽습니다. 정리 모델은 이 발췌를 이름·코드 식별자·지칭 대상을 확인하는 데 사용하고 방금 말한 부분만 반환합니다. 예를 들어 직전에 `Ein Cue`를 이야기했다면 “아인 큐”의 표기를 판단할 단서가 됩니다. 이 문맥은 정리 제공업체에 전달됩니다.
+
+OpenAI·Gemini·사용자 지정 전사는 녹음이 끝난 뒤 완성된 파일로 한 번 실행합니다. 이 경우에도 `whisper-cli`와 기본 로컬 모델(`~/models/whisper/ggml-small.bin`)이 설치돼 있으면 녹음 중에 Whisper의 임시 결과가 보입니다. 로컬 모델이 없으면 녹음 종료 후부터 전사문이 표시됩니다.
 
 기본값을 쓰려면 제공업체별 예제 파일을 복사할 필요가 없습니다. 이전에 Codex 예제를 복사해 뒀고 세 환경을 번갈아 쓰려면 `~/.config/ein/voice.json`에서 `cleanup` 항목만 지우세요. 정리를 생략하고 전사문을 그대로 보내려면 `"cleanup": { "kind": "none" }`으로 설정하세요. 오디오를 OpenAI나 Gemini API로 보내는 전사는 `stt.kind`로 직접 선택할 때만 사용합니다.
 
-녹음 상한은 **120초**이고 **Ctrl+C**로 취소할 수 있습니다. 제출 전에 확인하려면 설정에 `"herdr": { "review": true }`를 넣으세요. 검토창에서 **s**는 제출, **e**는 수정, **q**는 취소입니다. 수정한 뒤 마지막 줄에 **.** 하나를 입력하세요.
+녹음 상한은 **120초**이고 **Ctrl+C**로 취소할 수 있습니다. F8으로 녹음이 끝나는 즉시 제출하려면 `"herdr": { "delivery": "agent-prompt" }`를 설정하세요. 기존에 명시한 전달 설정도 적용됩니다. 별도 검토창을 쓰려면 `"review": true`를 추가하세요. 검토창에서 **p**는 초안 삽입, **s**는 제출, **e**는 수정, **q**는 취소입니다.
+
+Herdr가 원래 입력창의 커서를 보여 주면 그 자리에서 임시 문장을 갱신하며 취소할 때는 Cue가 넣은 글자만 지웁니다. 커서 위치를 처음부터 읽을 수 없는 창에서는 녹음 팝업에서 받아쓰기를 보여 주고 마지막에 한 번 삽입합니다. 녹음 중 다른 입력으로 커서나 초안이 바뀌면 Cue가 편집을 멈춥니다. 그때는 입력창에 남은 임시 문장을 확인하세요.
 
 ## 파일, 미리보기, pane 삽입
 
@@ -65,4 +71,4 @@ herdr plugin pane open --plugin ein.voice --entrypoint dictate
 | `recording.maxSeconds`, `timeoutMs` | 녹음 상한은 1~120초입니다. `timeoutMs`는 전사·정리 단계별 제한입니다. 예전 이름 `recording.seconds`, `--seconds`도 지원합니다. |
 | `herdr.review`, `herdr.delivery` | 검토 여부와 전달 방식을 기본 설정으로 저장합니다. |
 
-사용자 지정 명령은 `argv` 배열로 정의합니다. STT는 독립 인자 `{audio}`로 파일 경로를 받고, 정리 명령은 표준 입력으로 지침과 `{transcript,hints}`를 받습니다. 기존 Ein의 `binary`·`args` 설정도 읽으며, 이 형식의 정리 명령은 전사문만 표준 입력으로 받습니다. [설정 예제와 실행 계약](../examples/herdr-voice/README.md) · [검증 환경과 결과](../examples/herdr-voice/VALIDATION.md)
+사용자 지정 명령은 `argv` 배열로 정의합니다. STT는 독립 인자 `{audio}`로 파일 경로를 받고, 정리 명령은 표준 입력으로 지침과 `{transcript,hints}`를 받습니다. 현재 pane에서 시작한 녹음은 참고할 화면 발췌가 있으면 `paneContext`도 포함합니다. 기존 Ein의 `binary`·`args` 형식은 전사문만 표준 입력으로 받습니다. [설정 예제와 실행 계약](../examples/herdr-voice/README.md) · [검증 환경과 결과](../examples/herdr-voice/VALIDATION.md)

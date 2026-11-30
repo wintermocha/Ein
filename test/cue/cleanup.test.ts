@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupTranscript, resolveCleanupConfig } from "../../src/cue/cleanup";
@@ -22,7 +22,7 @@ type Capture = {
   agent?: string;
 };
 
-async function fakeCLI(options: { output?: string; exitCode?: number; delayMs?: number; captureAgent?: boolean } = {}) {
+async function fakeCLI(options: { output?: string; exitCode?: number; captureAgent?: boolean } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "ein-cleanup-test-"));
   fixtureDirs.push(dir);
   const binary = join(dir, "fake-cli");
@@ -47,7 +47,6 @@ const capture = {
   },
 };
 writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify(capture));
-await Bun.sleep(${options.delayMs ?? 0});
 process.stdout.write(${JSON.stringify(options.output ?? "정리된 문장입니다.\n")});
 if (${options.exitCode ?? 0}) process.stderr.write("fake CLI failure\\n");
 process.exit(${options.exitCode ?? 0});
@@ -288,12 +287,19 @@ describe("voice transcript cleanup", () => {
   });
 
   test("timeout cleans up the private working directory", async () => {
-    const fake = await fakeCLI({ delayMs: 5_000 });
-    await expect(cleanupTranscript("원문 유지", {
-      kind: "command", argv: [fake.binary],
-    }, { timeoutMs: 500 })).rejects.toThrow();
-    const capture = await fake.capture();
-    expect(existsSync(capture.cwd)).toBe(false);
+    const root = await mkdtemp(join(tmpdir(), "ein-cleanup-timeout-"));
+    fixtureDirs.push(root);
+    const previous = process.env.TMPDIR;
+    try {
+      process.env.TMPDIR = root;
+      await expect(cleanupTranscript("원문 유지", {
+        kind: "command", argv: ["/bin/sleep", "30"],
+      }, { timeoutMs: 50 })).rejects.toThrow("실행 시간이 초과");
+      expect(await readdir(root)).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
+    }
   });
 
   test("pre-aborted calls never start the command", async () => {

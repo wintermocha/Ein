@@ -116,6 +116,8 @@ Codex에서 이 저장소를 열고 **“`$ein-setup`으로 Slack 연결해 줘�
 
 herdr 밖에서도 연결할 수 있습니다. 같은 작업 폴더에서 `ein slack connect --session my-agent`를 실행해 둔 뒤, 열려 있는 에이전트에 “`ein slack next --session my-agent`로 메시지를 기다리고 답한 뒤 다시 기다려 줘”라고 요청하세요. 폴더의 위임 설정은 `ein orchestration status`로 확인하고 `ein orchestration disable`로 끕니다. [세션 연결 및 재시작 방법](docs/slack-cli.md#열어-둔-에이전트와-slack-대화하기)
 
+위임한 작업이 끝날 때까지 메인 에이전트가 기다리지 않고 바로 다음 Slack 요청을 받으려면 온보딩이나 설정에서 **Task Verification**을 켜세요. 연결된 에이전트가 `ein slack delegate`로 목표와 완료 조건을 넘기면, 백그라운드의 Task Runner가 작업 실행·완료 조건 검수·필요 시 보완 재작업을 마친 뒤 원래 DM이나 스레드에 대신 답장합니다. [Task Verification 상세 가이드](docs/task-verification/README.md) · [활성화와 모델 설정](docs/slack-cli.md#task-verification)
+
 ### Slack에서 프로젝트 작업 맡기기
 
 1. Mac에 `herdr`와 사용할 실행기 하나(`claude`, `codex`, `omo`)를 설치해 터미널의 `PATH`에 둡니다.

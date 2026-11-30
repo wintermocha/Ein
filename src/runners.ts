@@ -23,6 +23,7 @@ export interface SessionRef {
   resultDir?: string;
 }
 
+export type SessionHealth = "present" | "blocked" | "gone" | "unknown";
 export class RunnerError extends Error {}
 export class AmbiguousWorkspaceError extends RunnerError {
   constructor() {
@@ -45,6 +46,10 @@ const snapshot = z.object({
 const digest = (input: string) => createHash("sha256").update(input).digest("hex");
 const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
 const legacySessionId = /^hogu-[0-9a-f]{32}$/u;
+function missingSocket(error: unknown): boolean {
+  return error instanceof Error && "code" in error &&
+    ["ECONNREFUSED", "ENOENT", "FailedToOpenSocket", "ConnectionRefused"].includes(String(error.code));
+}
 
 interface RunnerOptions {
   models?: Config["models"];
@@ -184,8 +189,7 @@ export class HerdrRunner {
         if (identity.nativeId !== ref.nativeId) throw new RunnerError("OMO native session identity changed.");
       } catch (error) {
         signal.throwIfAborted();
-        if (!(error instanceof Error && "code" in error &&
-            ["ECONNREFUSED", "ENOENT", "FailedToOpenSocket", "ConnectionRefused"].includes(String(error.code)))) throw error;
+        if (!missingSocket(error)) throw error;
         start = true;
       }
     }
@@ -360,6 +364,38 @@ export class HerdrRunner {
       const id = await this.builtIn(ref, this.labelFor(ref.id), false, signal, true);
       return id ? { ...ref, nativeId: id } : undefined;
     } catch { return undefined; } // Completion already has a valid result; identity is best-effort.
+  }
+
+  /** Observe the reservation without starting a replacement or sending a prompt. */
+  async probe(ref: SessionRef, signal: AbortSignal): Promise<SessionHealth> {
+    if (!ref.paneId) return "unknown";
+    const layout = await this.layout(this.namespaceFor(ref.id), signal);
+    if (!layout.panes.some(pane => pane.pane_id === ref.paneId)) return "gone";
+    if (ref.runner === "omo") {
+      try {
+        const state = omoIdentity.parse(await this.omoRequest(ref, { command: "state" }, signal));
+        if (!ref.nativeId) return "unknown";
+        if (state.nativeId !== ref.nativeId) return "gone";
+        return state.blocked ? "blocked" : "present";
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!missingSocket(error)) throw error;
+        return await this.atShell(ref, ref.paneId, signal) ? "gone" : "unknown";
+      }
+    }
+    const live = layout.agents.find(agent => agent.pane_id === ref.paneId);
+    if (live?.launch_pending) return "unknown";
+    if (!live?.agent) return await this.atShell(ref, ref.paneId, signal) ? "gone" : "unknown";
+    if (live.agent !== ref.runner) return "gone";
+    const native = live.agent_session;
+    if (ref.nativeId && native?.agent === ref.runner && native.kind === "id" && uuid.safeParse(native.value).success) {
+      if (native.value !== ref.nativeId) return "gone";
+    } else if (live.name !== this.labelFor(ref.id)) {
+      // A renamed agent without a comparable native ID is inconclusive.
+      return "unknown";
+    }
+    if (live.agent_status === "blocked" || live.agent_status === "error") return "blocked";
+    return ["idle", "working", "done"].includes(live.agent_status) ? "present" : "unknown";
   }
 
   async prompt(ref: SessionRef, text: string, signal: AbortSignal): Promise<void> {

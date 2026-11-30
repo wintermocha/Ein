@@ -1,16 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, writeFileSync,
+  closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { ensurePrivateDirectory } from "./private-directory";
+import type { SessionHealth } from "./runners";
 import { turnResultSchema, type TurnRequest, type TurnResult } from "./turn-contract";
 
 export class TurnError extends Error {
   override readonly name = "TurnError";
 }
 
+export class SessionLostError extends TurnError {
+  constructor() { super("The reserved session disappeared before publishing its result. Check the original work before retrying."); }
+}
 const positiveId = z.number().int().positive();
 const resultEnvelope = z.strictObject({ jobId: positiveId, attempt: positiveId, result: turnResultSchema });
 const claimSchema = z.strictObject({
@@ -111,7 +115,31 @@ export function turnFiles(root: string, request: TurnRequest) {
     for (const directory of [claims, results, base, dirname(base)]) syncDirectory(directory);
     return { claimed: true, claim };
   }
-  return { resultDir, existing, reserve, verifyDirectory };
+  // Keep the first blocked observation and the notification receipt across service restarts.
+  function blockedNotice(status: Exclude<SessionHealth, "gone">, thresholdMs: number): boolean {
+    const pending = path + ".blocked";
+    const notified = path + ".notified";
+    if (status !== "blocked") {
+      rmSync(pending, { force: true });
+      if (status === "present") rmSync(notified, { force: true });
+      return false;
+    }
+    if (lstatSync(notified, { throwIfNoEntry: false })) return false;
+    const first = lstatSync(pending, { throwIfNoEntry: false });
+    if (!first) {
+      try { writeFileSync(pending, "", { flag: "wx", mode: 0o600 }); }
+      catch (error) { if (!hasCode(error, "EEXIST")) throw error; }
+      return false;
+    }
+    if (Date.now() - first.mtimeMs < thresholdMs) return false;
+    try { renameSync(pending, notified); }
+    catch (error) {
+      if (hasCode(error, "ENOENT")) return false;
+      throw error;
+    }
+    return true;
+  }
+  return { resultDir, existing, reserve, verifyDirectory, blockedNotice };
 }
 
 export function readTurnResult(path: string, request: TurnRequest): TurnResult | undefined {

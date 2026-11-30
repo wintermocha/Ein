@@ -1,20 +1,24 @@
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import type { HerdrRunner, SessionRef } from "./runners";
+import type { HerdrRunner, SessionHealth, SessionRef } from "./runners";
 import { snifferTurnArgv } from "./sniffer";
 import { RecoveryIssue } from "./slack-api";
 import type { ThreadMessage } from "./thread-history";
 import { threadFrame } from "./thread-prompt";
 import type { RunTurn, ThreadWindow, TurnRequest } from "./turn-contract";
-import { readTurnResult, TurnError, turnFiles } from "./turn-files";
+import { readTurnResult, SessionLostError, TurnError, turnFiles } from "./turn-files";
 
 type Runtime = Pick<HerdrRunner, "ensure" | "prompt"> & {
+  readonly probe?: HerdrRunner["probe"];
   readonly capture?: (ref: SessionRef, signal: AbortSignal) => Promise<SessionRef | undefined>;
 };
 type Options = {
   readonly timeoutMs?: number;
   readonly pollMs?: number;
+  readonly probeMs?: number;
+  readonly blockedWarningMs?: number;
+  readonly onIssue?: (message: string) => void;
   readonly readThread?: (window: ThreadWindow, signal: AbortSignal) => Promise<readonly ThreadMessage[]>;
 };
 
@@ -82,6 +86,8 @@ function makePrompt(request: TurnRequest, resultFile: string, thread: readonly T
 export function createRunTurn(runtime: Runtime, privateRoot: string, options: Options = {}): RunTurn {
   const timeoutMs = options.timeoutMs ?? 30 * 60_000;
   const pollMs = options.pollMs ?? 300;
+  const probeMs = options.probeMs ?? 60_000;
+  const blockedWarningMs = options.blockedWarningMs ?? 10 * 60_000;
   return async (request, signal, onUpdate, onThreadUnavailable) => {
     signal.throwIfAborted();
     const files = turnFiles(privateRoot, request);
@@ -118,6 +124,8 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
       }
     }
     const resultFile = join(files.resultDir, `${claim.nonce}.json`);
+    let nextProbeAt = claim.deadline - timeoutMs + probeMs;
+    let observed: SessionHealth | undefined;
     for (;;) {
       signal.throwIfAborted();
       files.verifyDirectory();
@@ -137,8 +145,24 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
         if (request.threadWindow && claim.threadThrough !== request.threadWindow.before) onThreadUnavailable?.();
         return result;
       }
+      // A worker may finish during the status lookup. Consume its result before acting on the observation.
+      if (observed === "gone") throw new SessionLostError();
+      if (observed && options.onIssue && files.blockedNotice(observed, blockedWarningMs)) {
+        options.onIssue(`Job ${request.jobId} (${session.runner}) has remained blocked or in error. Check its reserved pane.`);
+      }
+      observed = undefined;
       const remaining = claim.deadline - Date.now();
       if (remaining <= 0) throw new TurnError("Turn result timed out; prompt delivery may already have occurred.");
+      if (runtime.probe && session.paneId && Date.now() >= nextProbeAt) {
+        nextProbeAt = Date.now() + probeMs;
+        try {
+          observed = await runtime.probe(session, AbortSignal.any([signal, AbortSignal.timeout(Math.min(remaining, 5_000))]));
+        } catch {
+          signal.throwIfAborted();
+          observed = "unknown";
+        }
+        continue;
+      }
       await delay(Math.min(remaining, pollMs), undefined, { signal });
     }
   };

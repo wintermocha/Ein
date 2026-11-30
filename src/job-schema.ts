@@ -22,6 +22,11 @@ export type Job = JobInput & {
   reason: string | null;
 };
 
+export function jobDeliveryId(installationId: string, job: Pick<Job, "conversation" | "key" | "attempt">,
+  purpose: "ask" | "reply"): string {
+  return JSON.stringify([installationId, job.conversation, job.key, job.attempt, purpose]);
+}
+
 export const jobsSchema = `
   CREATE TABLE IF NOT EXISTS installation (id INTEGER PRIMARY KEY CHECK (id = 1), uuid TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS jobs (

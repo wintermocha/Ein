@@ -176,6 +176,8 @@ env -u EIN_BOT_TOKEN -u EIN_APP_TOKEN herdr --session ein server
 ein orchestrate
 ```
 
+Slack 답장이 늦어지면 다른 터미널에서 같은 `EIN_CONFIG`로 `ein jobs`를 실행한다. 최근 오케스트레이션 작업 20건이 최신순으로 표시된다. `ein jobs show 42`처럼 목록의 번호를 지정하면 실행 단계와 Slack 전송 상태를 함께 볼 수 있다. 실행 보류 시에는 담당 세션을, 전송 보류 시에는 원래 DM이나 스레드와 봇 권한을 확인한다. 두 명령은 수신기 실행 중에도 읽기 전용으로 동작한다.
+
 진행 중인 작업을 보려면 다른 터미널에서 `herdr session attach ein`을 실행한다. `ein setup --status`에 표시된 워크스페이스를 고르면 메인 세션과 Slack 대화·프로젝트 세션이 각각 탭으로 열린다. 새 탭이 생겨도 보고 있던 탭의 포커스는 유지된다. Codex와 Claude Code 탭에는 대화형 CLI가, OMO 탭에는 응답과 도구 실행 상황이 표시된다.
 
 수동 설정에서 워크스페이스 이름을 정할 때는 `herdrWorkspace`에 넣는다. 이 필드가 없는 기존 설정은 새 탭을 `Ein` 워크스페이스에 연다. 업그레이드 전에 이미 실행 중이던 세션은 기존 탭에서 이어간다.

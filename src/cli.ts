@@ -14,6 +14,7 @@ const help = `Ein (아인) — Slack orchestration and project memory
   ${einCommand} check
   ${einCommand} replay < events.jsonl
   ${einCommand} listen
+  ${einCommand} jobs [show NUMBER]
   ${einCommand} slack connect [--pane PANE_ID | --session NAME]
   ${einCommand} slack next [--pane PANE_ID | --session NAME]
   ${einCommand} slack read RECEIPT
@@ -59,6 +60,10 @@ async function main(args: string[]) {
     return;
   }
   const configPath = process.env["EIN_CONFIG"] ?? "~/.config/ein/config.json";
+  if (command === "jobs") {
+    const { jobsCommand } = await import("./jobs");
+    return jobsCommand(configPath, args.slice(1));
+  }
   if (command === "cue" || command === "voice") {
     const { cueCommand } = await import("./voice");
     return cueCommand(args.slice(1));

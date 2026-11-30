@@ -48,7 +48,11 @@ func (a app) delegate(args []string) error {
 	if err := parse(f, args); err != nil {
 		return err
 	}
-	b, err := a.resolveDelegation(project, cwd)
+	c, err := config.Load(a.paths)
+	if err != nil {
+		return err
+	}
+	b, err := a.resolveDelegation(c, project, cwd)
 	if err != nil {
 		return err
 	}
@@ -58,12 +62,8 @@ func (a app) delegate(args []string) error {
 	return b.exec(command)
 }
 
-func (a app) resolveDelegation(project, directory string) (delegatedProject, error) {
+func (a app) resolveDelegation(c config.Config, project, directory string) (delegatedProject, error) {
 	var b delegatedProject
-	c, err := config.Load(a.paths)
-	if err != nil {
-		return b, err
-	}
 	parentDir, err := config.CanonicalDir(".")
 	if err != nil {
 		return b, err

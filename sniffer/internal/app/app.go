@@ -85,6 +85,8 @@ func Run(args []string, in io.Reader, out, errout io.Writer) error {
 		return a.delegate(args[1:])
 	case "run":
 		return a.launch(args[1:])
+	case "handoff":
+		return a.handoff(args[1:])
 	case "worker":
 		return a.serve(args[1:])
 	case "hook":
@@ -121,6 +123,8 @@ Usage: sniffer [--home DIRECTORY] COMMAND
   doctor --host claude|codex|agy [--executable PATH]
   install-hooks                     (merge Codex and agy user hooks for native recall)
   run claude|codex|agy [-- NATIVE_ARGUMENTS]
+  handoff [claude|codex|agy]         (review and send a first prompt)
+  handoff prepare [--test-result TEXT] [--question TEXT] [--next TEXT]
   delegate [--cwd DIRECTORY] [--project ID] [-- COMMAND ARG...]
   hook claude|codex|agy [--event NAME] (adapter only)
   bridge begin|tool|complete|ack|cancel|reset|write (Claude mod JSON bridge)

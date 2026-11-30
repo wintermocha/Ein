@@ -45,6 +45,21 @@ ein memory read --id search-index-owner
 - `ein folder bind --path "$PWD"`로 폴더 전용 기억을 시작합니다. 나중에 같은 명령에 `--project shop`을 붙여 프로젝트에 연결해도 기존 폴더 기억의 범위는 유지됩니다. 등록된 폴더에서는 하위 디렉터리도 같은 기억을 씁니다. 하위 폴더에 별도 기억을 두려면 `--exact`로 연결하세요. 대화형 `ein run`과 `ein memory save`도 첫 작업 폴더 연결을 안내합니다.
 - 기억을 저장할 때 `scope_id: folder:current`는 현재 폴더 전용, `scope_id: project:shop`은 shop에 연결된 모든 폴더에서 쓸 수 있는 기억입니다. 검색은 현재 폴더, 연결된 프로젝트와 상위 그룹, `global` 순으로 범위를 확인합니다. `memory promote --dry-run`으로 더 넓게 공유할 때의 대상을 확인할 수 있습니다. [기억 형식과 범위](docs/STORAGE.md)
 
+## 다른 에이전트에 작업 인수인계하기
+
+Claude에서 조사 중인 테스트를 Codex에서 이어가려면 현재 세션에 “실패한 테스트와 다음 확인 사항을 인수인계 메모로 남겨 줘”라고 요청하세요. 에이전트는 테스트를 확인한 작업 폴더에서 다음과 같이 기록할 수 있습니다.
+
+```sh
+ein handoff prepare --test-result 'bun test test/retry.test.ts — TestRetry 실패, 재시도 2회 관찰' \
+  --question '만료된 lease가 중복으로 회수되는가?' --next '두 번째 lease 획득 경로를 추적한다'
+```
+
+그 폴더의 터미널에서 `ein handoff codex`를 실행하세요. `ein handoff`만 실행하면 Claude Code(`claude`), Codex(`codex`), Antigravity(`agy`) 중 받을 실행기를 고를 수 있습니다.
+
+- 초안에는 현재 프로젝트·작업 폴더·브랜치, 프로젝트의 Git 변경 파일, 마지막 메모가 표시됩니다. 하위 폴더에서 실행해도 같은 프로젝트와 저장소에 속한 다른 폴더의 변경을 함께 보여 줍니다. 별도로 등록된 하위 폴더는 그 폴더에서 확인하세요. `--test-result`에는 실제로 확인한 결과를 적으세요. 기록이 없는 테스트는 **미확인**으로 표시합니다.
+- `send`를 입력하면 같은 프로젝트와 작업 폴더에서 새 세션이 열리고 화면에서 확인한 내용이 첫 입력으로 전달됩니다. `edit`는 `$VISUAL`, `$EDITOR`, `vi` 순서로 편집기를 선택합니다. 편집 후에는 바뀐 요약을 다시 확인합니다. `cancel` 또는 빈 줄은 취소합니다.
+- `prepare`는 프로젝트·작업 폴더·브랜치별 메모를 교체합니다. 메모는 `$EIN_HOME/memory/state/handoffs/`에 로컬로 보관합니다. 검토 화면에서 편집한 내용은 이번 전달에만 적용됩니다.
+
 ## Slack에서 작업 이어가기
 
 가령 Slack 설정의 `projects.catalog.path`가 위 폴더를 가리킨다면, 소유자가 `ein orchestrate` 실행 중인 봇에 “`project:catalog` 상품 인덱스 작업 이어줘”라고 요청할 수 있습니다. 프로젝트를 배정한 뒤 아인은 에이전트 턴에 프로젝트 ID, 등록 루트, 작업 디렉터리, 사용할 Sniffer 실행 파일과 설정 위치를 함께 넘깁니다. 에이전트는 그 범위에서 이전 결정과 인수인계를 검색하고 필요한 기억을 읽습니다. 공유 라우팅·검토 단계와 프로젝트 미지정 턴에는 프로젝트 기억을 연결하지 않습니다. [Slack 오케스트레이션](../docs/slack-cli.md)

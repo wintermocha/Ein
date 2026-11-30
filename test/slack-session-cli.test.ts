@@ -16,14 +16,14 @@ function readTurn(prompt: string) {
   return { receipt, ...input.parse(JSON.parse(frame.slice("Slack input: ".length))) };
 }
 
-function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.") {
+function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.", agentEnv: NodeJS.ProcessEnv = {}) {
   const folder = realpathSync(mkdtempSync("/tmp/ein-attached-cli-"));
   const bin = join(folder, "bin");
   const env = { PATH: bin, HOME: folder, EIN_HOME: join(folder, ".ein"), EIN_CONFIG: join(folder, "config 'copy'.json"),
     EIN_SNIFFER_DELEGATION: "none" };
   async function run(args: string[], stdin = "") {
     const child = Bun.spawn([process.execPath, "--no-env-file", cli, ...args], {
-      cwd: folder, env, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe", timeout: 4000, killSignal: "SIGKILL",
+      cwd: folder, env: { ...env, ...agentEnv }, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe", timeout: 4000, killSignal: "SIGKILL",
     });
     const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { code, out, err };
@@ -128,17 +128,23 @@ console.log(JSON.stringify({ type: "turn.completed" }));
   }
 }, 24000);
 
-test.each(["checks", "default verifier", "configured verifier"])("delegate frees the lead and delivers after rework: %s", async mode => {
-  const { folder, bin, run, success, connect, configFile } = sessionFixture();
+test.each(["checks", "default verifier", "configured verifier", "Claude main", "OMO main", "detected Claude"])("delegate frees the lead and delivers after rework: %s", async mode => {
+  const detected = mode === "detected Claude";
+  const { folder, bin, run, success, connect, configFile } = sessionFixture(undefined, detected ? { CLAUDE_CODE_SESSION_ID: "lead" } : {});
   const checks = mode === "checks";
+  const main = mode === "Claude main" ? ["claude", "opus[1m]"] : mode === "OMO main" ? ["omo", "provider/active-model"] : [];
+  const expectedRunner = detected ? "claude" : main[0] ?? "codex";
+  const expectedModel = detected ? "sonnet" : main[1] ?? (mode === "configured verifier" ? "custom-verifier" : "gpt-6.2-astra");
   const project = join(folder, "project");
   mkdirSync(project);
   const config = JSON.parse(readFileSync(configFile, "utf8"));
   config.projects = { inventory: { path: project } };
+  config.models = { claude: "sonnet" };
   config.taskVerification = { enabled: true, ...(mode === "configured verifier" ? { verifierModel: "custom-verifier" } : {}) };
   writeFileSync(configFile, JSON.stringify(config));
   const fixture = readFileSync(join(import.meta.dir, "fixtures/verification-codex.ts"), "utf8");
   writeFileSync(join(bin, "codex"), "#!" + process.execPath + "\n" + fixture, { mode: 0o700 });
+  if (expectedRunner !== "codex") writeFileSync(join(bin, expectedRunner), "#!" + process.execPath + "\n" + fixture, { mode: 0o700 });
   const git = (args: string[]) => execFileSync("git", args, { cwd: project, encoding: "utf8" }).trim();
   if (checks) {
     symlinkSync(Bun.which("git")!, join(bin, "git"));
@@ -153,7 +159,7 @@ test.each(["checks", "default verifier", "configured verifier"])("delegate frees
     const first = readTurn(await next());
     const spec = JSON.stringify({ project: "inventory", goal: "Check inventory", ...(checks ?
       { mode: "write", checks: [{ path: "result.txt", contains: "ready" }] } : { criteria: ["Count ready inventory"] }) });
-    const delegate = ["slack", "delegate", first.receipt, "--stdin"];
+    const delegate = ["slack", "delegate", first.receipt, "--stdin", ...(main.length ? ["--main-session", ...main] : [])];
     const id = (await success(delegate, spec)).trim();
     expect(id).toMatch(/^[\da-f-]{36}$/u);
     expect((await success(delegate, spec)).trim()).toBe(id);
@@ -169,10 +175,10 @@ test.each(["checks", "default verifier", "configured verifier"])("delegate frees
     const status = JSON.parse(await success(["slack", "task", "status", id]));
     expect(status.phase).toBe("approved");
     expect(status.attempts.map((a: { outcome: string }) => a.outcome)).toEqual(["rework", "approved"]);
-    expect(status.attempts[1].evidence.verifier?.model ?? null).toBe(checks ? null :
-      mode === "configured verifier" ? "custom-verifier" : "gpt-6.2-sol");
+    expect(status.attempts[1].evidence.verifier?.model ?? null).toBe(checks ? null : expectedModel);
+    expect(status.attempts[1].evidence.verifier?.runner ?? null).toBe(checks ? null : expectedRunner);
     const calls = readFileSync(join(folder, "calls"), "utf8").trim().split("\n").map(line =>
-      z.object({ reviewer: z.boolean(), model: z.string(), attempt: z.number() }).parse(JSON.parse(line)));
+      z.object({ reviewer: z.boolean(), runner: z.string(), model: z.string(), attempt: z.number() }).parse(JSON.parse(line)));
     expect(calls.filter(c => !c.reviewer).map(c => c.attempt)).toEqual([1, 2]);
     if (checks) {
       expect(calls.some(c => c.reviewer)).toBe(false);
@@ -181,8 +187,9 @@ test.each(["checks", "default verifier", "configured verifier"])("delegate frees
       expect(git(["show", "codex/ein-task-" + id + ":result.txt"])).toBe("ready");
       expect(existsSync(join(project, "result.txt"))).toBe(false);
     } else {
-      const model = mode === "configured verifier" ? "custom-verifier" : "gpt-6.2-sol";
-      expect(calls.filter(c => c.reviewer).map(c => c.model)).toEqual([model, model]);
+      const verifierCalls = calls.filter(c => c.reviewer).map(c => [c.runner, c.model]);
+      expect(verifierCalls).toEqual([[expectedRunner, expectedModel], [expectedRunner, expectedModel]]);
+      expect(calls.filter(c => !c.reviewer).every(c => c.runner === "codex")).toBe(true);
       expect(posted.text).toBe("Verified project answer");
     }
   } finally {

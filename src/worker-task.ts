@@ -1,4 +1,5 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -137,28 +138,29 @@ function workerModel(runner: Runner) {
   }
 }
 
-function workerArgs(runner: Runner, executable: string, env: NodeJS.ProcessEnv): string[] {
-  const model = workerModel(runner);
+async function workerArgs(runner: Runner, executable: string, env: NodeJS.ProcessEnv, model: string | undefined,
+  cwd: string, signal: AbortSignal, access?: "read" | "write"): Promise<string[]> {
   const modelArgs = model ? ["--model", model] : [];
   switch (runner) {
     case "codex": {
       const isolation = ["--disable", "plugins", "--disable", "hooks"];
       // Codex merges MCP table overrides, so an empty table would retain inherited servers.
-      const inventory = spawnSync(executable, [...isolation, "mcp", "list", "--json"], {
-        env, encoding: "utf8", timeout: 10_000, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
-      });
       let overrides: string;
       try {
-        if (inventory.status !== 0) throw new Error();
+        const inventory = await promisify(execFile)(executable, [...isolation, "mcp", "list", "--json"], {
+          cwd, env, signal, timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
+        });
         const servers = z.array(z.object({ name: z.string(), enabled: z.boolean() })).parse(JSON.parse(inventory.stdout));
         overrides = servers.filter(s => s.enabled).map(s => JSON.stringify(s.name) + "={enabled=false}").join(",");
       } catch { throw new SetupError("Could not verify the worker's Codex MCP configuration."); }
-      return ["exec", ...modelArgs, ...isolation, "--ephemeral", "--skip-git-repo-check", "--json",
+      const sandbox = access ? ["--sandbox", access === "read" ? "read-only" : "workspace-write"] : [];
+      return ["exec", ...modelArgs, ...isolation, ...sandbox, "--ephemeral", "--skip-git-repo-check", "--json",
         "-c", "mcp_servers={" + overrides + "}", "-c", 'shell_environment_policy.set.EIN_SNIFFER_DELEGATION="none"', "-"];
     }
-    case "claude": return ["--print", ...modelArgs, "--output-format", "text", "--no-session-persistence", "--strict-mcp-config", "--safe-mode"];
+    case "claude": return ["--print", ...modelArgs, ...(access === "read" ? ["--tools", "Read,Grep,Glob"] : []),
+      "--output-format", "text", "--no-session-persistence", "--strict-mcp-config", "--safe-mode"];
     case "omo": return ["--print", ...modelArgs, "--mode", "json", "--no-session", "--no-extensions",
-      "--tools", "read,bash,edit,write,grep,find,ls", "-"];
+      "--tools", access === "read" ? "read,grep,find,ls" : "read,bash,edit,write,grep,find,ls", "-"];
   }
 }
 
@@ -168,6 +170,23 @@ export async function workerTask(args: string[]) {
   if (args.length > 1) throw new SetupError("Usage: ein task 'TEXT' (or pipe text to stdin)");
   const task = args[0] ?? (process.stdin.isTTY ? "" : await Bun.stdin.text());
   if (!task.trim()) throw new SetupError("Provide task text as one argument or on stdin.");
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  process.on("SIGTERM", cancel);
+  process.on("SIGINT", cancel);
+  try {
+    const reply = await runWorker({ runner, cwd: process.cwd(), task, signal: controller.signal, model: workerModel(runner) });
+    process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
+  } finally {
+    process.off("SIGTERM", cancel);
+    process.off("SIGINT", cancel);
+  }
+}
+
+export async function runWorker({ runner, cwd, task, signal, model, access }: {
+  runner: Runner; cwd: string; task: string; signal: AbortSignal; model: string | undefined; access?: "read" | "write";
+}): Promise<string> {
+  signal.throwIfAborted();
   const silenceMs = durationMs("EIN_TASK_SILENCE_MS", 15 * 60_000);
   const timeoutMs = durationMs("EIN_TASK_TIMEOUT_MS", 60 * 60_000);
   const executable = Bun.which(runner);
@@ -175,8 +194,11 @@ export async function workerTask(args: string[]) {
   const inheritedSession = /^(?:EIN_(?:SNIFFER_|AGENT_SESSION$)|SLACK_|CLAUDECODE$|CLAUDE_CODE_(?:SESSION|ENTRYPOINT|PARENT|SSE|REMOTE_SESSION)|CODEX_(?:THREAD|SESSION|PARENT|INTERNAL|APP_TOOLS_PIPE|TOOL_CALL|TASK_WORKSPACE)|(?:OMO|PI|SENPI)_(?:RPC|SESSION|PARENT|TASK|AGENT_ID))/;
   const env = Object.fromEntries(Object.entries(herdrEnvironment()).filter(([key]) => !inheritedSession.test(key)));
   env.EIN_SNIFFER_DELEGATION = "none";
-  const child = spawn(executable, workerArgs(runner, executable, env), {
-    cwd: realpathSync(process.cwd()), env,
+  if (access) delete env.EIN_CONFIG;
+  const argv = await workerArgs(runner, executable, env, model, cwd, signal, access);
+  signal.throwIfAborted();
+  const child = spawn(executable, argv, {
+    cwd: realpathSync(cwd), env,
     stdio: ["pipe", "pipe", "inherit"], detached: true,
   });
   const closed = once(child, "close").catch(() => {
@@ -227,13 +249,13 @@ export async function workerTask(args: string[]) {
     lastEvent = type;
     silence.refresh();
   }
-  process.on("SIGTERM", cancel);
-  process.on("SIGINT", cancel);
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) cancel();
   try {
     const [[code, signal], reply] = await Promise.all([closed, finalReply(runner, child.stdout, progress)]);
     if (stopped || code !== 0) throw new SetupError(`${runner} task failed (${signal ?? code}).`);
     if (!reply.trim()) throw new SetupError(`${runner} returned no final reply.`);
-    process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
+    return reply;
   } catch (error) {
     forceStop();
     await closed;
@@ -243,7 +265,6 @@ export async function workerTask(args: string[]) {
     clearTimeout(timer);
     clearTimeout(deadline);
     clearTimeout(silence);
-    process.off("SIGTERM", cancel);
-    process.off("SIGINT", cancel);
+    signal.removeEventListener("abort", cancel);
   }
 }

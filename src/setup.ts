@@ -27,7 +27,7 @@ const usage = `${command}
   --app <App ID>   Slack 앱 선택
   --tokens         내 터미널에서 토큰 입력 또는 교체
   --pair           DM 연결 코드 발급 및 수신 대기
-  --confirm <ID>   표시된 Slack 사용자를 소유자로 확정하고 DM 답장 전송`;
+  --confirm <ID> [--task-verification on|off]   소유자를 확정하고 DM 답장 전송`;
 
 function selectApp(store: SetupStore, appId: string): void {
   if (!/^A[A-Z0-9]+$/.test(appId)) throw new SetupError("Basic Information의 App ID(A로 시작)를 입력하세요.");
@@ -92,7 +92,17 @@ async function pair(store: SetupStore, appId: string, signal: AbortSignal): Prom
     appTokenHash: createHash("sha256").update(appToken).digest("hex") });
 }
 
-async function confirm(store: SetupStore, user: string, signal: AbortSignal, slackOnly = false): Promise<void> {
+async function chooseVerification(store: SetupStore, signal: AbortSignal, enabled?: boolean): Promise<void> {
+  if (enabled === undefined) {
+    if (store.read().taskVerification !== undefined || !hasSetupTerminal()) return;
+    const choice = (await askSetup("Task Verification을 켤까요? 위임한 작업의 검수와 보완을 자동으로 진행합니다. [y/N]", signal)).toLowerCase();
+    if (!["", "n", "no", "아니오", "아니요", "y", "yes", "예"].includes(choice)) throw new SetupError("y 또는 n을 입력하세요.");
+    enabled = ["y", "yes", "예"].includes(choice);
+  }
+  store.save({ ...store.read(), taskVerification: enabled });
+}
+
+async function confirm(store: SetupStore, user: string, signal: AbortSignal, slackOnly = false, verification?: boolean): Promise<void> {
   const { appId, owner, appTokenHash } = store.read();
   if (!appId || !owner || owner.ownerUser !== user) {
     throw new SetupError(`저장된 DM의 사용자와 일치하지 않습니다. ${command} --status로 확인하세요.`);
@@ -105,6 +115,7 @@ async function confirm(store: SetupStore, user: string, signal: AbortSignal, sla
   if (identity.team !== owner.team || identity.botUser !== owner.botUser) {
     throw new SetupError(`DM 확인 후 봇 계정이 바뀌었습니다. 토큰을 확인하고 ${command} --pair를 다시 실행하세요.`);
   }
+  await chooseVerification(store, signal, verification);
   await confirmSetupReply(store, { botToken, botUser: identity.botUser, ownerDm: owner.ownerDm, signal });
   const workspace = store.finish({ appId, ...owner });
   console.log(`Slack 연결 완료 · ${owner.team} · 소유자 ${user}\nDM에 답장을 보냈습니다. 이제 ${einCommand} listen으로 메시지를 받을 수 있습니다.`);
@@ -131,6 +142,7 @@ async function wizard(store: SetupStore, signal: AbortSignal, slackOnly: boolean
   if (!store.read().owner) await pair(store, appId, signal);
   const { owner, reply } = store.read();
   if (!owner) throw new SetupError("등록할 DM을 먼저 확인하세요.");
+  await chooseVerification(store, signal);
   if (reply && !reply.retryAt) return confirm(store, owner.ownerUser, signal, slackOnly);
   const answer = await askSetup(`워크스페이스 ${owner.team}의 ${owner.ownerUser} 계정을 소유자로 등록하고 DM으로 답장할까요? [y/N]`, signal);
   if (["y", "yes", "예"].includes(answer.toLowerCase())) await confirm(store, owner.ownerUser, signal, slackOnly);
@@ -149,7 +161,9 @@ export async function setup(configPath: string, args: string[]): Promise<void> {
   }
   const memoryOnly = action === "--memory";
   const slackOnly = action === "--slack" && args.length === 1;
-  const allowed = args.length === 0 || memoryOnly || slackOnly || (args.length === 1 && (action === "--pair" || action === "--tokens"))
+  const verificationFlag = action === "--confirm" && args.length === 4 && args[2] === "--task-verification"
+    && (args[3] === "on" || args[3] === "off");
+  const allowed = verificationFlag || args.length === 0 || memoryOnly || slackOnly || (args.length === 1 && (action === "--pair" || action === "--tokens"))
     || (args.length === 2 && (action === "--app" || action === "--confirm"));
   if (!allowed) throw new SetupError(`사용법은 ${command} --help로 확인하세요.`);
   if (!memoryOnly && store.configExists()) { console.log(existing + " " + (slackOnly ? connectGuide : `기억 가져오기는 ${command} --memory로 열 수 있습니다.`)); return; }
@@ -179,7 +193,9 @@ export async function setup(configPath: string, args: string[]): Promise<void> {
       if (!appId) throw new SetupError(status(store));
       if (action === "--pair") await pair(store, appId, controller.signal);
       else if (action === "--tokens") await inputTokens(store, controller.signal, true);
-      else if (action === "--confirm" && value) return await confirm(store, value, controller.signal);
+      else if (action === "--confirm" && value) {
+        return await confirm(store, value, controller.signal, false, verificationFlag ? args[3] === "on" : undefined);
+      }
       else throw new SetupError(usage);
     }
     console.log(status(store));

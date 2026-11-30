@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { z } from "zod";
 import { installFixtureHerdr } from "./fixtures/attached-herdr";
@@ -33,13 +34,14 @@ function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.") {
     return result.out;
   }
 
-  function connect(target = ["--session", "lead"], expectedPosts = 3) {
+  function connect(target = ["--session", "lead"], expectedPosts = 3, parallel = false) {
     const ready = Promise.withResolvers<void>();
     const complete = Promise.withResolvers<void>();
     const posts: unknown[] = [];
     const acks: string[] = [];
     const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", wire, cli, "slack", "connect", ...target], {
-      cwd: folder, env: { ...env, FIXTURE: folder, FIXTURE_ROOT_TEXT: rootText, EIN_APP_TOKEN: "xapp-test", EIN_BOT_TOKEN: "xoxb-test" },
+      cwd: folder, env: { ...env, FIXTURE: folder, FIXTURE_ROOT_TEXT: rootText, FIXTURE_PARALLEL: parallel ? "1" : "",
+        EIN_APP_TOKEN: "xapp-test", EIN_BOT_TOKEN: "xoxb-test" },
       stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 12000, killSignal: "SIGKILL",
       ipc(message: unknown) {
         if (typeof message === "string") {
@@ -61,7 +63,7 @@ function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.") {
   mkdirSync(bin);
   writeFileSync(env.EIN_CONFIG, JSON.stringify({ team: "TTEST", appId: "AEIN", botUser: "UBOT", ownerUser: "UOWNER",
     watchChannels: ["CPROJECT"], otherUserReplyRate: { CPROJECT: 1 }, stateFile: "state.sqlite" }));
-  return { folder, bin, run, success, connect };
+  return { folder, bin, run, success, connect, configFile: env.EIN_CONFIG };
 }
 
 test("an attached lead recovers a Slack turn and delegates a follow-up in the same thread only while enabled", async () => {
@@ -125,6 +127,100 @@ console.log(JSON.stringify({ type: "turn.completed" }));
     rmSync(folder, { recursive: true, force: true });
   }
 }, 24000);
+
+test.each(["checks", "default verifier", "configured verifier"])("delegate frees the lead and delivers after rework: %s", async mode => {
+  const { folder, bin, run, success, connect, configFile } = sessionFixture();
+  const checks = mode === "checks";
+  const project = join(folder, "project");
+  mkdirSync(project);
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  config.projects = { inventory: { path: project } };
+  config.taskVerification = { enabled: true, ...(mode === "configured verifier" ? { verifierModel: "custom-verifier" } : {}) };
+  writeFileSync(configFile, JSON.stringify(config));
+  const fixture = readFileSync(join(import.meta.dir, "fixtures/verification-codex.ts"), "utf8");
+  writeFileSync(join(bin, "codex"), "#!" + process.execPath + "\n" + fixture, { mode: 0o700 });
+  const git = (args: string[]) => execFileSync("git", args, { cwd: project, encoding: "utf8" }).trim();
+  if (checks) {
+    symlinkSync(Bun.which("git")!, join(bin, "git"));
+    git(["init", "--quiet"]);
+    git(["-c", "user.name=Fixture", "-c", "user.email=test@localhost", "-c", "core.hooksPath=/dev/null",
+      "commit", "--no-gpg-sign", "--allow-empty", "-m", "base"]);
+  }
+  const next = () => success(["slack", "next", "--session", "lead"]);
+  const receiver = connect(undefined, 2, true);
+  try {
+    await receiver.ready();
+    const first = readTurn(await next());
+    const spec = JSON.stringify({ project: "inventory", goal: "Check inventory", ...(checks ?
+      { mode: "write", checks: [{ path: "result.txt", contains: "ready" }] } : { criteria: ["Count ready inventory"] }) });
+    const delegate = ["slack", "delegate", first.receipt, "--stdin"];
+    const id = (await success(delegate, spec)).trim();
+    expect(id).toMatch(/^[\da-f-]{36}$/u);
+    expect((await success(delegate, spec)).trim()).toBe(id);
+    expect((await run(["slack", "reply", first.receipt, "stale"])).code).toBe(1);
+    const second = readTurn(await next());
+    expect(second.message).toContain("Independent request");
+    await success(["slack", "reply", second.receipt, "B answered"]);
+    writeFileSync(join(folder, "continue"), "");
+    await receiver.complete();
+    expect(receiver.posts[0]).toEqual({ channel: "CPROJECT", thread: second.thread, text: "B answered" });
+    const posted = z.object({ thread: z.string(), text: z.string() }).parse(receiver.posts[1]);
+    expect(posted.thread).toBe(first.thread);
+    const status = JSON.parse(await success(["slack", "task", "status", id]));
+    expect(status.phase).toBe("approved");
+    expect(status.attempts.map((a: { outcome: string }) => a.outcome)).toEqual(["rework", "approved"]);
+    expect(status.attempts[1].evidence.verifier?.model ?? null).toBe(checks ? null :
+      mode === "configured verifier" ? "custom-verifier" : "gpt-6.2-sol");
+    const calls = readFileSync(join(folder, "calls"), "utf8").trim().split("\n").map(line =>
+      z.object({ reviewer: z.boolean(), model: z.string(), attempt: z.number() }).parse(JSON.parse(line)));
+    expect(calls.filter(c => !c.reviewer).map(c => c.attempt)).toEqual([1, 2]);
+    if (checks) {
+      expect(calls.some(c => c.reviewer)).toBe(false);
+      expect(posted.text).toContain("result.txt · ready 확인");
+      expect(posted.text).not.toContain("Unverified worker claim");
+      expect(git(["show", "codex/ein-task-" + id + ":result.txt"])).toBe("ready");
+      expect(existsSync(join(project, "result.txt"))).toBe(false);
+    } else {
+      const model = mode === "configured verifier" ? "custom-verifier" : "gpt-6.2-sol";
+      expect(calls.filter(c => c.reviewer).map(c => c.model)).toEqual([model, model]);
+      expect(posted.text).toBe("Verified project answer");
+    }
+  } finally {
+    receiver.child.kill("SIGTERM");
+    await receiver.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 20000);
+
+test("invalid verifier verdict retries verification alone and returns the issue to the lead", async () => {
+  const { folder, bin, success, connect, configFile } = sessionFixture();
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  config.taskVerification = { enabled: true, verifierModel: "malformed-verifier" };
+  writeFileSync(configFile, JSON.stringify(config));
+  writeFileSync(join(bin, "codex"), "#!" + process.execPath + "\n" +
+    readFileSync(join(import.meta.dir, "fixtures/verification-codex.ts"), "utf8"), { mode: 0o700 });
+  writeFileSync(join(folder, "continue"), "");
+  const receiver = connect(undefined, 1);
+  try {
+    await receiver.ready();
+    const next = () => success(["slack", "next", "--session", "lead"]);
+    const first = readTurn(await next());
+    await success(["slack", "delegate", first.receipt, "--stdin"], JSON.stringify({ goal: "Check", criteria: ["matched"] }));
+    const escalation = readTurn(await next());
+    expect(escalation.receipt).not.toBe(first.receipt);
+    expect(escalation.message).toContain("유효한 판정");
+    expect(receiver.posts).toEqual([]);
+    const calls = readFileSync(join(folder, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line).reviewer);
+    expect(calls).toEqual([false, true, true]);
+    await success(["slack", "reply", escalation.receipt, "Resolved by lead"]);
+    await receiver.complete();
+    expect(receiver.posts).toEqual([{ channel: first.channel, thread: first.thread, text: "Resolved by lead" }]);
+  } finally {
+    receiver.child.kill("SIGTERM");
+    await receiver.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 16000);
 
 test("an attached pane receives only the local read command and cannot reopen a completed Slack turn", async () => {
   const text = "<@UBOT> triage PANE_PRIVATE_6231\nReview the notes first.";

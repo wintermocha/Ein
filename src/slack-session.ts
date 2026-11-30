@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { EventEmitter, once } from "node:events";
 import type { AttachedMessage } from "./attached-inbox";
 import { resolveAttachedPane, type AttachedPane } from "./attached-pane";
@@ -10,19 +10,30 @@ import { sessionRequest, startSessionSocket, type SessionRequest } from "./slack
 import type { ReceiverState } from "./state";
 import { snifferEnvironment } from "./sniffer";
 import { orchestrationRunner } from "./worker-task";
+import { TaskRunner } from "./task-runner";
+import { taskSpec } from "./task-spec";
 
 export type AttachedTarget = { readonly id: string; readonly pane?: AttachedPane };
 
-function turnPrompt(message: AttachedMessage, push: boolean, command: string): string {
-  const worker = orchestrationRunner();
+function turnPrompt(message: AttachedMessage, push: boolean, command: string, config: Config): string {
+  const verified = config.taskVerification?.enabled;
+  const worker = verified ? undefined : orchestrationRunner();
   const frame = JSON.stringify({ channel: message.channel, thread: message.threadTs, message: message.text })
     .replace(/[\u007f-\u009f\u2028\u2029]/gu, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
   return [
     "Ein received this Slack message from the configured owner for this open agent session.",
     "Answer in the original conversation. Keep unrelated private conversations out of the reply.",
-    worker ? `If this needs delegation, run ${command} task "task description" in the connected directory and use the returned worker result.`
+    message.key.startsWith("task-review:") ? "Task Runner needs a decision. Review the issue and reply using this new receipt."
+      : verified ? [
+        `Delegate project work, including questions about prior decisions, with ${command} slack delegate ${message.receipt} --stdin.`,
+        'Pass JSON with goal, optional project ID, mode ("read" or "write"), and checks [{path, contains?}] or criteria [string].',
+        "Use criteria for qualitative work or any requester-facing prose. Use checks alone only if a generated list of checked facts answers the request.",
+        "For a project memory question include project, memoryQuery, and criteria. Registered projects: " + JSON.stringify(Object.keys(config.projects)),
+        "Once accepted, move on immediately. Task Runner owns rework and delivery. Repeat slack next in pull mode.",
+      ].join("\n")
+      : worker ? `If this needs delegation, run ${command} task "task description" in the connected directory and use the returned worker result.`
       : "Handle this request directly. Ein orchestration is off in the connected directory.",
-    `Send your answer as literal text on stdin to ${command} slack reply ${message.receipt} --stdin in the connected directory.`,
+    `For a direct reply, send literal text on stdin to ${command} slack reply ${message.receipt} --stdin in the connected directory.`,
     ...(push ? [] : ["After replying, repeat your slack next command in this agent session to wait for the next message."]),
     `Slack input: ${frame}`,
   ].join("\n");
@@ -40,7 +51,19 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
   const wake = () => { events.emit("change"); };
   let pulling = false;
   const handle = async (request: SessionRequest, clientSignal: AbortSignal) => {
-    if (request.kind === "read") return turnPrompt(inbox.read(request.receipt), true, command);
+    if (request.kind === "read") return turnPrompt(inbox.read(request.receipt), true, command, config);
+    if (request.kind === "task-status") return JSON.stringify(inbox.tasks.status(request.id), null, 2);
+    if (request.kind === "delegate") {
+      if (!config.taskVerification?.enabled) throw new SetupError("Task Verification이 꺼져 있습니다.");
+      const project = request.spec.project;
+      const path = project ? config.projects[project]?.path : process.cwd();
+      if (!path) throw new SetupError("등록되지 않은 프로젝트입니다.");
+      const cwd = realpathSync(path);
+      if (!statSync(cwd).isDirectory()) throw new SetupError("프로젝트 폴더를 확인하세요.");
+      const id = inbox.tasks.delegate(request.receipt, request.spec, cwd, orchestrationRunner(cwd) ?? config.runner ?? "codex");
+      wake();
+      return id;
+    }
     if (request.kind === "reply") {
       inbox.reply(request.receipt, request.text);
       wake();
@@ -54,12 +77,21 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
       for (;;) {
         waiting.throwIfAborted();
         const message = inbox.claim(true);
-        if (message) return turnPrompt(message, Boolean(target.pane), command);
+        if (message) return turnPrompt(message, Boolean(target.pane), command, config);
         await once(events, "change", { signal: waiting });
       }
     } finally { pulling = false; }
   };
   const ipc = await startSessionSocket(config.stateFile, process.cwd(), handle, active);
+  inbox.tasks.recover(Boolean(config.taskVerification?.enabled));
+  const runner = new TaskRunner(inbox.tasks, config, wake, active);
+  const work = async () => {
+    while (!active.aborted) {
+      const task = inbox.tasks.claim();
+      if (task) await runner.run(task);
+      else await once(events, "change", { signal: active });
+    }
+  };
   const push = async (pane: AttachedPane) => {
     while (!active.aborted) {
       const message = inbox.claim(false);
@@ -76,11 +108,12 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
   const sender = runSender({ queue: state.jobs, botUser: config.botUser, botToken, signal: active,
     onIssue: reason => console.error("Ein: " + reason) }).catch(failed);
   const pushing = target.pane && push(target.pane).catch(failed);
+  const working = config.taskVerification?.enabled && work().catch(failed);
   console.error(target.pane ? "Ein: 열려 있는 에이전트에 Slack을 연결했습니다." :
     "Ein: Slack을 연결했습니다. 같은 에이전트에서 slack next를 실행하세요.");
   return { wake, async stop() {
     lifetime.abort();
-    await Promise.all([ipc.close(), sender, pushing]);
+    await Promise.all([ipc.close(), sender, pushing, working]);
   } };
 }
 
@@ -109,11 +142,26 @@ export async function slackSessionCommand(configPath: string, args: string[], co
       `${einCommand} slack next [--pane PANE_ID | --session NAME]     같은 세션에서 요청 기다리기`,
       `${einCommand} slack read RECEIPT                              에이전트에 도착한 요청 읽기`,
       `${einCommand} slack reply RECEIPT TEXT|--stdin                 원래 DM 또는 스레드에 답장`,
+      `${einCommand} slack delegate RECEIPT --stdin                   Goal과 완료 조건을 JSON으로 위임`,
+      `${einCommand} slack task status ID                             검수 근거와 발송 상태 확인`,
       "connect를 실행한 폴더에서 next와 reply를 사용하세요. herdr pane에는 메시지가 자동 전달됩니다.",
     ].join("\n"));
     return;
   }
   const config = loadConfig(configPath);
+  if (action === "task" && rest.length === 2 && rest[0] === "status" && rest[1]) {
+    console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "task-status", id: rest[1] }, controller.signal));
+    return;
+  }
+  if (action === "delegate" && rest.length === 2 && rest[0] && rest[1] === "--stdin") {
+    let input: unknown;
+    try { input = JSON.parse(await Bun.stdin.text()); }
+    catch { throw new SetupError("위임 명세를 JSON으로 입력하세요."); }
+    const parsed = taskSpec.safeParse(input);
+    if (!parsed.success) throw new SetupError("위임에는 goal과 하나 이상의 유효한 checks 또는 criteria가 필요합니다.");
+    console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "delegate", receipt: rest[0], spec: parsed.data }, controller.signal));
+    return;
+  }
   if (action === "read" && rest.length === 1 && rest[0]) {
     console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "read", receipt: rest[0] }, controller.signal));
     return;

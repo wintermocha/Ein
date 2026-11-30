@@ -13,6 +13,10 @@ import (
 
 const handoffMaxBytes = 48 * 1024
 
+func normalizeHandoffLines(text string) string {
+	return strings.ReplaceAll(text, "\r\n", "\n")
+}
+
 func validateHandoffText(s string, limit int) error {
 	if len(s) > limit {
 		return fmt.Errorf("handoff text exceeds %d bytes", limit)
@@ -27,24 +31,34 @@ func validateHandoffText(s string, limit int) error {
 
 // Read just one line so the interactive host inherits the terminal and any pending input.
 func (a app) handoffChoice(prompt string) (string, error) {
-	if _, err := io.WriteString(a.out, prompt); err != nil {
-		return "", err
-	}
-	var line strings.Builder
-	var ch [1]byte
-	for line.Len() < 64 {
-		if _, err := io.ReadFull(a.in, ch[:]); err != nil {
-			if errors.Is(err, io.EOF) {
-				return "", nil
-			}
+	const maxChoiceBytes = 64
+	for {
+		if _, err := io.WriteString(a.out, prompt); err != nil {
 			return "", err
 		}
-		if ch[0] == '\n' {
+		var line strings.Builder
+		var ch [1]byte
+		for {
+			if _, err := io.ReadFull(a.in, ch[:]); err != nil {
+				if errors.Is(err, io.EOF) {
+					return "", nil
+				}
+				return "", err
+			}
+			if ch[0] == '\n' {
+				break
+			}
+			if line.Len() <= maxChoiceBytes {
+				line.WriteByte(ch[0])
+			}
+		}
+		if line.Len() <= maxChoiceBytes {
 			return strings.TrimSpace(line.String()), nil
 		}
-		line.WriteByte(ch[0])
+		if _, err := fmt.Fprintln(a.out, "입력이 너무 깁니다. 다시 입력하세요."); err != nil {
+			return "", err
+		}
 	}
-	return "", errors.New("handoff choice is too long")
 }
 
 func (a app) reviewHandoff(name, draft string) (string, error) {
@@ -73,7 +87,9 @@ func (a app) reviewHandoff(name, draft string) (string, error) {
 				return "", err
 			}
 		default:
-			return "", errors.New("choose send, edit, or cancel")
+			if _, err := fmt.Fprintln(a.out, "send, edit, cancel 중 하나를 입력하세요."); err != nil {
+				return "", err
+			}
 		}
 	}
 }
@@ -103,6 +119,7 @@ func (a app) editHandoff(draft string) (string, error) {
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("handoff editor: %w", err)
 	}
-	b, err := a.readInput(f.Name(), handoffMaxBytes)
-	return string(b), err
+	// CRLF can take twice as many bytes as the normalized draft checked at review.
+	b, err := a.readInput(f.Name(), 2*handoffMaxBytes)
+	return normalizeHandoffLines(string(b)), err
 }

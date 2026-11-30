@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { z } from "zod";
-import { createRunTurn } from "../src/agent-turn";
-import type { TurnResult } from "../src/turn-contract";
+import { createRunTurn } from "../src/orchestrator/agent-turn";
+import type { TurnResult } from "../src/orchestrator/turn-contract";
 import { createHarness } from "./fixtures/dispatch";
 
 test("the agent prompt follows the assigned memory scope across projects, review and neutral turns", async () => {
@@ -216,8 +216,8 @@ test("restart reuses an interrupted turn's reservation and its saved native runn
 });
 
 test("operator holds identify missing runner and timeout without persisting untrusted error text", async () => {
-  const { RunnerError } = await import("../src/runners");
-  const { SessionLostError, TurnError } = await import("../src/turn-files");
+  const { RunnerError } = await import("../src/herdr/runners");
+  const { SessionLostError, TurnError } = await import("../src/orchestrator/turn-files");
   const issues = [
     new RunnerError("Missing executable on PATH: omo."),
     new TurnError("Turn result timed out; prompt delivery may already have occurred."),

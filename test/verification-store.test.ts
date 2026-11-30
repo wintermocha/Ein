@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { AttachedInbox } from "../src/attached-inbox";
-import { DeliveryStore } from "../src/delivery-store";
-import { taskSpec } from "../src/task-spec";
+import { AttachedInbox } from "../src/slack/attached-inbox";
+import { DeliveryStore } from "../src/slack/delivery-store";
+import { taskSpec } from "../src/orchestrator/task-spec";
 
 const spec = taskSpec.parse({ goal: "Check the report", criteria: ["Supported by the report"] });
 

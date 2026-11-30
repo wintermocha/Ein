@@ -8,7 +8,7 @@ async function exercise(scenario: string) {
   const server = Bun.serve({ unix: join(dir, "herdr.sock"), fetch: () => new Response() });
   try {
     installFixtureHerdr(dir);
-    const source = `import {resolveAttachedPane} from "./src/attached-pane"; const signal = AbortSignal.timeout(6000);
+    const source = `import {resolveAttachedPane} from "./src/herdr/attached-pane"; const signal = AbortSignal.timeout(6000);
       const bound = await resolveAttachedPane(process.env.SCENARIO === "agent-name" ? "existing" : "w2:p7", signal);
       if (process.env.SCENARIO === "reconnect") {
         await Bun.write(process.env.FIXTURE + "/reopened", "yes");

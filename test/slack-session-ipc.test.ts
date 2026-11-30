@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { SetupError } from "../src/config";
-import { sessionRequest, startSessionSocket } from "../src/slack-session-ipc";
+import { sessionRequest, startSessionSocket } from "../src/slack/session-ipc";
 
 let folder: string;
 let state: string;

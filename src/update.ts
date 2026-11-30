@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { einCommand } from "./cli-invocation";
 import { SetupError } from "./config";
-import { snifferEnvironment } from "./sniffer";
+import { snifferEnvironment } from "./memory/sniffer";
 
 const releases = "https://github.com/wintermocha/Ein/releases";
 const releaseTag = /^main-([1-9][0-9]*)-[0-9a-f]{7}$/;

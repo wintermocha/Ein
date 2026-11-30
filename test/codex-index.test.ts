@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findCodexSession } from "../src/herdr-codex-index";
+import { findCodexSession } from "../src/herdr/herdr-codex-index";
 
 const label = "ein-owned-session";
 let folder: string;

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkVoiceShortcut, setVoiceShortcut } from "../src/voice-shortcut";
+import { checkVoiceShortcut, setVoiceShortcut } from "../src/cue/shortcut";
 
 let directory: string;
 let path: string;

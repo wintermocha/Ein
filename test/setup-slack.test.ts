@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { setupIdentity } from "../src/setup-slack";
+import { setupIdentity } from "../src/setup/slack";
 import { startPeerTLS, waitFor } from "./fixtures/sdk-peer";
 
 const setup = {
@@ -12,7 +12,7 @@ const callback = {
 };
 function runSocket(peer: ReturnType<typeof startPeerTLS>, stop: "abort" | "deadline" | "match" = "match") {
   return Bun.spawn([process.execPath, "--no-env-file", "--preload", "./test/fixtures/sdk-slack-redirect.ts", "-e",
-    `import { waitForSetupDm } from "./src/setup-slack";
+    `import { waitForSetupDm } from "./src/setup/slack";
     const stop = new AbortController();
     if (${stop === "deadline"}) {
       const timeout = AbortSignal.timeout.bind(AbortSignal);

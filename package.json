@@ -7,10 +7,10 @@
     "package": "sh scripts/package.sh",
     "test": "bun test",
     "test:sniffer": "cd sniffer && go test -mod=vendor -race ./... && node --test adapters/claude-mod/hooks/register.test.mjs",
-    "test:voice": "bun --cwd examples/herdr-voice test",
+    "test:voice": "bun test ./test/cue",
     "typecheck": "tsc --noEmit",
-    "typecheck:voice": "bun --cwd examples/herdr-voice run typecheck",
-    "verify": "bun run typecheck && bun test && bun run typecheck:voice && bun run test:voice && bun run test:sniffer"
+    "typecheck:voice": "bun run typecheck",
+    "verify": "bun run typecheck && bun test && bun run test:sniffer"
   },
   "dependencies": {
     "@slack/socket-mode": "3.2.0",

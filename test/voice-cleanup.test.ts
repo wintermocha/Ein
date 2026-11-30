@@ -2,8 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanupTranscript, type CleanupConfig } from "../examples/herdr-voice/cleanup";
-import { loadVoiceConfig } from "../examples/herdr-voice/config";
+import { cleanupTranscript, type CleanupConfig } from "../src/cue/cleanup";
+import { loadVoiceConfig } from "../src/cue/config";
 
 let directory: string;
 const transcript = '아인에서 "최대 12, 아니 20"으로 바꿔. git push 하지 마.';
@@ -116,7 +116,7 @@ test("disabled cleanup preserves raw dictation and missing executables fail pref
   const missing = join(directory, "missing");
   writeFileSync(file, JSON.stringify({ stt: { kind: "command", argv: [process.execPath] },
     cleanup: { kind: "codex", binary: missing }, herdr: { binary: process.execPath }, recording: { binary: process.execPath } }));
-  const cli = join(import.meta.dir, "../examples/herdr-voice/voice.ts");
+  const cli = join(import.meta.dir, "../src/cue/voice.ts");
   const result = Bun.spawnSync([process.execPath, cli, "doctor", "--config", file]);
   expect(result.exitCode).toBe(1);
   expect(result.stdout.toString()).toContain(missing);

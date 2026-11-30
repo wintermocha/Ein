@@ -9,4 +9,4 @@ platforms = ["macos", "linux"]
 id = "dictate"
 title = "Ein Cue"
 placement = "popup"
-command = ["bun", "voice.ts", "record", "--config", "voice.local.json", "--plugin-target"]
+command = ["bun", "../../src/cue/voice.ts", "record", "--config", "voice.local.json", "--plugin-target"]

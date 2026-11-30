@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type Policy, route } from "../src/routing";
+import { type Policy, route } from "../src/slack/routing";
 
 const policy: Policy = {
   botUser: "UBOT",

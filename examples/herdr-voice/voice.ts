@@ -6,10 +6,11 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { cleanupTranscript, resolveCleanupConfig } from "./cleanup";
 import { expandPath, loadVoiceConfig, useEinModel, type VoiceConfig } from "./config";
-import { captureHerdrTarget, deliverHerdrText, pickHerdrTarget, prepareHerdrText } from "./herdr";
+import { captureHerdrTarget, createHerdrPaneEditor, deliverHerdrText, pickHerdrTarget, prepareHerdrText, type HerdrPaneEditor } from "./herdr";
+import { recordWithLiveTranscription } from "./live-transcription";
 import { recordAudio } from "./record";
 import { createPrompt } from "./prompt";
-import { transcribe } from "./stt";
+import { transcribe, type SttConfig } from "./stt";
 
 const HELP = `Ein Cue · Herdr TUI 음성 입력 샘플
 
@@ -23,9 +24,9 @@ const HELP = `Ein Cue · Herdr TUI 음성 입력 샘플
   --target PANE_ID        시작 시 고정한 interactive agent pane으로 전달
   --pick                  현재 세션에서 받을 에이전트를 번호로 선택
   --plugin-target         Herdr popup을 연 시점의 focused_pane_id를 고정
-  --active-pane           Herdr 단축키를 누른 pane으로 전달
-  --delivery METHOD       agent-prompt (기본) 또는 pane-send-text
-  --review                전송 전 검토·수정 창 표시 (기본은 바로 전송)
+  --active-pane           Herdr 단축키를 누른 pane에서 받아쓰기
+  --delivery METHOD       pane-send-text (F8 녹음 기본) 또는 agent-prompt (일반 전달 기본)
+  --review                전달할 문장을 팝업에서 검토·수정
   --submit                이전 옵션 호환: --delivery agent-prompt와 같음
   --max-seconds N          녹음 최대 길이 1~120초; Enter로 조기 종료
   --seconds N             이전 옵션 호환: --max-seconds N과 같음
@@ -33,7 +34,7 @@ const HELP = `Ein Cue · Herdr TUI 음성 입력 샘플
   --write-draft PATH      표시한 초안을 새 파일에 저장 (기존 파일 덮어쓰기 금지)
   --help                  도움말
 
-대상을 지정하면 기본은 agent prompt로 바로 제출합니다. 대상이 없으면 미리보기입니다.
+F8과 플러그인 녹음은 정리된 문장을 입력창에 남깁니다. 일반 --target과 --pick은 기본으로 제출합니다.
 demo는 준비된 예시이며 녹음·모델·Herdr를 호출하지 않습니다.
 `;
 
@@ -97,6 +98,14 @@ async function checkDependencies(config: VoiceConfig, mode: "doctor" | "record")
   console.log("이 점검은 실행 파일/설정만 확인합니다. 로그인, 모델 권한, 실제 마이크 동작은 호출하지 않습니다.");
 }
 
+async function localPreviewModel(stt: SttConfig): Promise<Extract<SttConfig, { kind: "whisper" }> | undefined> {
+  if (stt.kind === "whisper") return stt;
+  const modelPath = expandPath("~/models/whisper/ggml-small.bin");
+  if (Bun.which("whisper-cli") && await Bun.file(modelPath).exists()) {
+    return { kind: "whisper", modelPath, language: "auto" };
+  }
+}
+
 export async function main(argv = process.argv.slice(2), einInvocation?: string): Promise<void> {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, strict: true, options: {
     config: { type: "string" }, audio: { type: "string" }, "text-file": { type: "string" },
@@ -125,7 +134,9 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
   if (!values.config && !einInvocation) throw new Error("--config voice.local.json을 지정하세요. config.example.json을 복사해 시작할 수 있습니다.");
   if (values.config === "" || values.target === "") throw new Error("설정 경로와 대상은 빈 문자열일 수 없습니다.");
   const source = !einInvocation ? "sample" : values.config === undefined ? "ein-default" : "ein-file";
-  let config = await loadVoiceConfig(values.config ?? "~/.config/ein/voice.json", source);
+  const paneRecording = command === "record" && Boolean(values["active-pane"] || values["plugin-target"]);
+  let config = await loadVoiceConfig(values.config ?? "~/.config/ein/voice.json", source,
+    paneRecording ? "pane-send-text" : "agent-prompt");
   if ([values.target, values.pick, values["plugin-target"], values["active-pane"]].filter(Boolean).length > 1)
     throw new Error("--target, --pick, --plugin-target, --active-pane 중 하나만 사용하세요.");
   let requestedTarget = values.target;
@@ -154,6 +165,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
   let work: string | undefined;
+  let paneEditor: HerdrPaneEditor | undefined;
   try {
     const signal = controller.signal;
     // Capture BEFORE recording or provider calls, never use focus at completion.
@@ -174,9 +186,10 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
     }
     if (command === "doctor" || command === "record") await checkDependencies(config, command);
     if (command === "doctor") return;
+    if (paneRecording && target) paneEditor = await createHerdrPaneEditor(target, signal);
     const pipedPreview = Boolean(einInvocation && !target && !process.stdout.isTTY);
     const status = pipedPreview ? console.error : console.log;
-    if (target) status(`고정 대상: ${target.paneId} (${target.agent}) / ${delivery}${reviewEnabled ? " / 검토 후 전송" : " / 정리 후 바로 전송"}`);
+    if (target) status(`고정 대상: ${target.paneId} (${target.agent}) / ${delivery}${reviewEnabled ? " / 검토" : ""}`);
     let transcript: string;
     if (command === "text") {
       const file = Bun.file(expandPath(values["text-file"]!));
@@ -199,7 +212,17 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
           () => { if (recordingActive) controller.abort(); },
         );
         try {
-          await recordAudio(audio, maxSeconds, { binary: config.recording.binary, signal, stopSignal: stop.signal });
+          const recorder = { binary: config.recording.binary, signal, stopSignal: stop.signal };
+          const editor = paneEditor;
+          const previewModel = editor && await localPreviewModel(config.stt);
+          if (editor && previewModel) {
+            await recordWithLiveTranscription(audio, maxSeconds, recorder, previewModel,
+              { hints: config.hints, timeoutMs: config.timeoutMs, signal }, async partial => {
+                const text = validateTranscript(partial);
+                showLivePreview("듣는 중 · Enter로 마치기 · Ctrl+C로 취소", text);
+                await editor.update(text, signal);
+              });
+          } else await recordAudio(audio, maxSeconds, recorder);
         } finally {
           recordingActive = false;
           recordingPrompt?.close();
@@ -211,17 +234,28 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
     }
     transcript = validateTranscript(transcript);
     status(`문장 정리: ${config.cleanup.kind}${"model" in config.cleanup && config.cleanup.model ? ` / ${config.cleanup.model}` : ""}`);
-    let draft = validateTranscript(await cleanupTranscript(transcript, config.cleanup, { hints: config.hints, timeoutMs: config.timeoutMs, signal }));
+    if (paneEditor) {
+      showLivePreview("문장 정리 중", transcript);
+      await paneEditor.update(transcript, signal);
+    }
+    let draft = validateTranscript(await cleanupTranscript(transcript, config.cleanup, {
+      hints: config.hints, timeoutMs: config.timeoutMs, signal, ...(paneEditor?.context ? { paneContext: paneEditor.context } : {}),
+    }));
     const mode = delivery === "agent-prompt" ? "submit" : "draft";
     const show = () => {
       const prepared = target ? prepareHerdrText(draft, mode) : { text: draft, normalized: false };
       draft = prepared.text;
       if (pipedPreview) return;
+      if (paneEditor && process.stdout.isTTY) {
+        showLivePreview("정리된 문장", draft);
+        return;
+      }
       console.log("\n── 전사 원문 ──\n" + transcript);
       console.log(`\n── ${target ? "전송할 초안" : "초안 미리보기"} ──\n` + draft);
       if (prepared.normalized) console.log("(안전한 pane 입력을 위해 줄바꿈·탭 등을 정규화했습니다.)");
       if (target) console.log(`\n고정 대상: ${target.paneId} (${target.agent}) / ${mode === "submit" ? "제출 후 실행" : "한 줄 삽입, Enter는 직접 입력"}`);
     };
+    if (reviewEnabled && paneEditor) await paneEditor.update(draft, signal);
     show();
     const finish = async () => {
       signal.throwIfAborted();
@@ -231,7 +265,10 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
         else console.log("\n미리보기 완료. pane 삽입은 --target PANE_ID를 지정해 실행하세요.");
         return;
       }
-      await deliverHerdrText(target, draft, mode, signal);
+      if (paneEditor) {
+        await paneEditor.commit(draft, mode, signal);
+        paneEditor = undefined;
+      } else await deliverHerdrText(target, draft, mode, signal);
       console.log(mode === "submit" ? "지정 pane에 프롬프트를 넣고 제출했습니다." : "지정 pane에 초안을 삽입했습니다. 해당 pane에서 Enter를 누르면 제출됩니다.");
     };
     if (!reviewEnabled || (!target && !einInvocation)) { await finish(); return; }
@@ -249,7 +286,10 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
             lines.push(line);
             if (Buffer.byteLength(lines.join("\n"), "utf8") > 64 * 1024) throw new Error("초안이 64 KiB 제한을 넘었습니다.");
           }
-          if (lines.join("\n").trim()) draft = validateTranscript(lines.join("\n"));
+          if (lines.join("\n").trim()) {
+            draft = validateTranscript(lines.join("\n"));
+            if (paneEditor) await paneEditor.update(draft, signal);
+          }
           show();
           continue;
         }
@@ -262,10 +302,17 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
     if (controller.signal.aborted) throw new DOMException("음성 입력을 취소했습니다.", "AbortError");
     throw error;
   } finally {
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", interrupt);
-    if (work) await rm(work, { recursive: true, force: true });
+    try { await paneEditor?.cancel(); }
+    finally {
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", interrupt);
+      if (work) await rm(work, { recursive: true, force: true });
+    }
   }
+}
+
+function showLivePreview(label: string, text: string): void {
+  if (process.stdout.isTTY) process.stdout.write(`\x1b[2J\x1b[HEin Cue · ${label}\n\n${text}\n`);
 }
 
 async function saveDraft(path: string, draft: string): Promise<void> {

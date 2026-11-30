@@ -17,6 +17,7 @@ const owner = z.strictObject({
   ownerDm: z.string().regex(/^D[A-Z0-9]+$/),
 });
 const progress = z.strictObject({
+  taskVerification: z.boolean().optional(),
   appId: appId.optional(), owner: owner.optional(), appTokenHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
   reply: z.strictObject({
     id: z.uuid(), createdAt: z.number().int().nonnegative(), cursor: z.string().min(1).optional(),
@@ -154,6 +155,7 @@ export class SetupStore {
     const herdrWorkspace = `Ein-${parsed.data.appId}`;
     this.publish(this.path, JSON.stringify({
       ...parsed.data, herdrWorkspace, watchChannels: [],
+      taskVerification: { enabled: this.read().taskVerification ?? false },
       appTokenFile: join(this.directory, "app-token"), botTokenFile: join(this.directory, "bot-token"),
     }, null, 2) + "\n", true);
     rmSync(join(this.directory, "progress.json"), { force: true });

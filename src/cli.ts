@@ -18,6 +18,8 @@ const help = `Ein (아인) — Slack orchestration and project memory
   ${einCommand} slack next [--pane PANE_ID | --session NAME]
   ${einCommand} slack read RECEIPT
   ${einCommand} slack reply RECEIPT TEXT|--stdin
+  ${einCommand} slack delegate RECEIPT --stdin
+  ${einCommand} slack task status ID
   ${einCommand} orchestration enable [codex|claude|omo] | disable | status
   ${einCommand} task "task description"
   ${einCommand} orchestrate

@@ -13,6 +13,7 @@ const reactedMessage = z.object({
   message: z.object({ ts: slackTs, thread_ts: slackTs.optional(), user: z.string().optional(),
     bot_profile: z.object({ user_id: z.string().optional() }).optional(), text: z.string() }),
 });
+const rateLimited = z.object({ ok: z.literal(false), error: z.enum(["ratelimited", "rate_limited"]) });
 const segmenter = new Intl.Segmenter("ko", { granularity: "sentence" });
 const label = /^(?:결정(?:\s*사항)?|결론|합의(?:\s*사항)?|decision)\s*[:：]\s*/iu;
 const decisionVerb = /하기로|(?:결정|합의|채택|확정|통일|사용|유지|적용|도입)(?:했|한|합|하겠)|\b(?:agreed|decided|will use|we will|we'll)\b/iu;
@@ -22,11 +23,12 @@ function decisionSentence(text: string) {
   const candidates: { sentence: string; rank: number }[] = [];
   let marked = false;
   for (const line of lines) {
-    const plain = line.trim().replace(/^(?:#{1,6}\s+|[-•*]\s+|\d+[.)]\s+)/u, "")
+    const unquoted = line.trim().replace(/^(?:(?:>|&gt;)\s*)+/u, "");
+    const plain = unquoted.replace(/^(?:#{1,6}\s+|[-•*]\s+|\d+[.)]\s+)/u, "")
       .replace(/^\*{1,2}(결정(?:\s*사항)?|결론|합의(?:\s*사항)?|decision)([:：]?)\*{1,2}/iu, "$1$2").trim();
     if (!plain) continue;
     if (/^(?:결정(?:\s*사항)?|결론|합의(?:\s*사항)?|decision)[:：]?$/iu.test(plain)) { marked = true; continue; }
-    if (line.trimStart().startsWith("#") && !label.test(plain)) continue;
+    if (unquoted.startsWith("#") && !label.test(plain)) continue;
     const explicit = marked || label.test(plain);
     marked = false;
     for (const { segment } of segmenter.segment(plain.replace(label, ""))) {
@@ -44,7 +46,7 @@ type Saving = Extract<BookmarkWork, { phase: "saving" }>;
 
 async function saveDecision(work: Saving, config: Config, signal: AbortSignal) {
   const selected = Object.hasOwn(config.projects, work.project) && config.projects[work.project];
-  if (!selected) return false;
+  if (!selected) return "project no longer registered";
   const digest = createHash("sha256").update(JSON.stringify([
     config.team, work.channel, work.itemTs, work.project, work.decision,
   ])).digest("hex").slice(0, 32);
@@ -53,14 +55,24 @@ async function saveDecision(work: Saving, config: Config, signal: AbortSignal) {
   const markdown = ["---", "schema_version: 1", "id: " + id,
     "scope_id: project:" + work.project, "description: " + JSON.stringify(description), "---", work.decision].join("\n");
   const paths = snifferEnvironment();
-  const child = Bun.spawn([join(paths.EIN_HOME, "bin", "sniffer"), "memory", "save", "--input", "-",
-    "--if-revision", "new", "--request-id", id], {
-    cwd: selected.path, env: { HOME: process.env.HOME, PATH: process.env.PATH, ...paths,
-      EIN_SNIFFER_EXPECT_PROJECT: work.project, EIN_SNIFFER_DELEGATION: "assigned" },
-    stdin: new Blob([markdown]), stdout: "ignore", stderr: "ignore",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-  });
-  return await child.exited === 0;
+  const timeout = AbortSignal.timeout(30_000);
+  try {
+    const child = Bun.spawn([join(paths.EIN_HOME, "bin", "sniffer"), "memory", "save", "--input", "-",
+      "--if-revision", "new", "--request-id", id], {
+      cwd: selected.path, env: { HOME: process.env.HOME, PATH: process.env.PATH, ...paths,
+        EIN_SNIFFER_EXPECT_PROJECT: work.project, EIN_SNIFFER_DELEGATION: "assigned" },
+      stdin: new Blob([markdown]), stdout: "ignore", stderr: "ignore", signal: AbortSignal.any([signal, timeout]),
+    });
+    const code = await child.exited;
+    if (timeout.aborted) return "Sniffer timed out";
+    return code === 0 ? undefined : `Sniffer exited with code ${code}`;
+  } catch (error) {
+    if (error instanceof Error && "code" in error) {
+      if (error.code === "ENOENT") return "Sniffer executable or project directory missing (ENOENT)";
+      if (error.code === "EACCES" || error.code === "EPERM") return "permission denied running Sniffer";
+    }
+    return "could not run Sniffer";
+  }
 }
 
 type Connection = { botToken: string; signal: AbortSignal; http?: KyInstance };
@@ -72,16 +84,23 @@ export async function processBookmarks(store: BookmarkStore, config: Config, con
     const work = store.next(config.ownerUser);
     if (!work) return;
     if (work.phase === "saving") {
-      const saved = await saveDecision(work, config, signal).catch(() => false);
+      const failure = await saveDecision(work, config, signal);
       if (signal.aborted) return;
-      if (saved) store.finish(work, `${work.project} 프로젝트 기억에 결정을 저장했습니다.`);
-      else store.retry(work);
+      if (failure) {
+        console.error(`Ein: bookmark ${work.id} memory save failed (${failure})`);
+        store.retry(work);
+      } else store.finish(work, `${work.project} 프로젝트 기억에 결정을 저장했습니다.`);
       continue;
     }
     const response = await (connection.http ?? ky).get("https://slack.com/api/reactions.get", {
       searchParams: { channel: work.channel, timestamp: work.itemTs },
       headers: { Authorization: "Bearer " + connection.botToken }, redirect: "error",
       timeout: 10_000, retry: { limit: 2, maxRetryAfter: 15_000 }, signal,
+      hooks: { afterResponse: [async (_request, _options, response) => {
+        if (response.ok && rateLimited.safeParse(await response.json()).success) {
+          return new Response(null, { status: 429, headers: response.headers });
+        }
+      }] },
     }).json<unknown>().catch(() => null);
     if (signal.aborted) return;
     const result = reactedMessage.safeParse(response);
@@ -92,7 +111,7 @@ export async function processBookmarks(store: BookmarkStore, config: Config, con
     }
     const threadTs = message.thread_ts ?? message.ts;
     const sentence = decisionSentence(message.text);
-    if (sentence) store.propose(work, threadTs, sentence);
+    if (sentence) store.propose({ ...work, threadTs, decision: sentence }, config.projects);
     else store.finish({ ...work, threadTs }, "이 답변에서 저장할 결정 문장을 찾지 못했습니다.");
   }
 }

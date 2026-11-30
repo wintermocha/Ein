@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { taskSpec } from "../src/task-spec";
+import { inspectChecks } from "../src/task-workspace";
 
 test("require verifiable criteria and confine file checks and memory queries to the assigned project", () => {
   const goal = "Summarize the files";
@@ -9,4 +13,16 @@ test("require verifiable criteria and confine file checks and memory queries to 
   expect(taskSpec.safeParse({ goal }).success).toBe(false);
   expect(taskSpec.safeParse({ goal, memoryQuery: "deploy", criteria: ["Name the choice"] }).success).toBe(false);
   expect(taskSpec.safeParse({ goal, checks: [{ path: "docs/결정.md", contains: "배포" }] }).success).toBe(true);
+});
+
+test("a workspace alias supports regular artifacts but a linked artifact cannot supply evidence", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ein-check-"));
+  try {
+    await writeFile(join(root, "valid"), "verified");
+    await symlink(root, join(root, "alias"));
+    await symlink(join(root, "valid"), join(root, "linked"));
+    const checks = await inspectChecks(join(root, "alias"), [{ path: "valid", contains: "verified" }]);
+    expect(checks[0]?.matched).toBe(true);
+    await expect(inspectChecks(root, [{ path: "linked" }])).rejects.toThrow("심볼릭 링크");
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

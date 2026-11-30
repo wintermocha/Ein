@@ -31,7 +31,7 @@ try {
       mobile: { path: project, channels: [channel] }, server: { path: other },
     } }));
   const config = loadConfig(process.env.EIN_CONFIG);
-  const open = (path: string) => new ReceiverState(path, config.team, config.botUser, "orchestrate", config.projects);
+  const open = (path: string) => new ReceiverState(path, config.team, config.botUser, "orchestrate");
   const drain = async (state: ReceiverState) => {
     assert.ok(state.bookmarks);
     await processBookmarks(state.bookmarks, config, { http, signal: AbortSignal.timeout(30_000), botToken: "fixture" });

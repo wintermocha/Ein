@@ -75,7 +75,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
   const { appToken, botToken } = credentials(config);
   const { signal } = controller;
   const state = new ReceiverState(config.stateFile, config.team, config.botUser, typeof mode === "string" ? mode :
-    { session: JSON.stringify([config.ownerUser, process.cwd(), mode.id]) }, config.projects);
+    { session: JSON.stringify([config.ownerUser, process.cwd(), mode.id]) });
   const bookmarkLifetime = new AbortController();
   const bookmarkSignal = AbortSignal.any([signal, bookmarkLifetime.signal]);
   let bookmarkWork: Promise<void> | undefined;

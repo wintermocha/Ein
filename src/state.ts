@@ -3,8 +3,7 @@ import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { JobQueue } from "./job-queue";
 import { AttachedInbox } from "./attached-inbox";
-import { BookmarkStore } from "./bookmark-store";
-import type { Config } from "./config";
+import { BookmarkStore, type BookmarkPolicy } from "./bookmark-store";
 import { route, type Policy, type RoutedEvent } from "./routing";
 
 type Thread = { readonly channel: string; readonly threadTs: string };
@@ -53,8 +52,7 @@ export class ReceiverState {
   #closed = false;
 
   constructor(path: string, private readonly team: string, botUser: string,
-    private readonly mode: "listen" | "orchestrate" | { readonly session: string } = "listen",
-    projects: Config["projects"] = {}) {
+    private readonly mode: "listen" | "orchestrate" | { readonly session: string } = "listen") {
     if (path !== ":memory:") prepareFile(path);
     this.#db = new Database(path, { strict: true });
     try {
@@ -76,7 +74,7 @@ export class ReceiverState {
         }
       }).immediate();
       this.jobs = new JobQueue(this.#db);
-      if (mode !== "listen") this.bookmarks = new BookmarkStore(this.#db, this.jobs, projects);
+      if (mode !== "listen") this.bookmarks = new BookmarkStore(this.#db, this.jobs);
       if (typeof mode === "object") this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session);
       // A confirmed Slack post is authoritative even if the corresponding Socket Mode echo is lost.
       this.#db.exec(`CREATE TRIGGER IF NOT EXISTS track_confirmed_delivery AFTER UPDATE OF status ON slack_deliveries
@@ -95,7 +93,7 @@ export class ReceiverState {
     }
   }
 
-  consume(event: unknown, policy: Policy): RoutedEvent["track"] {
+  consume(event: unknown, policy: Policy & BookmarkPolicy): RoutedEvent["track"] {
     const ownsThread = (channel: string, threadTs: string) => {
       if (this.#db.query("SELECT 1 FROM threads WHERE channel = ? AND threadTs = ? AND owned = 1")
         .get(channel, threadTs)) return true;
@@ -128,7 +126,7 @@ export class ReceiverState {
         const { key, channel, source, user, text, ts } = inbound;
         const marker = this.#db.query("INSERT OR IGNORE INTO outbox (key, line) VALUES (?, ?)")
           .run(key, this.mode === "listen" ? inbound.line : null);
-        if (marker.changes && user === policy.ownerUser && this.bookmarks?.consume(inbound)) return track;
+        if (marker.changes && user === policy.ownerUser && this.bookmarks?.consume(inbound, policy)) return track;
         if (marker.changes && this.inbox && source !== "reaction" && user === policy.ownerUser) {
           this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, text });
         }

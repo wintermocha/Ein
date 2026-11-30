@@ -10,7 +10,8 @@ type Row = {
 };
 export type VerificationTask = Omit<Row, "spec"> & { spec: TaskSpec; request: string };
 export type VerificationEvidence = {
-  revision: string;
+  revision: string | null;
+  memoryHash?: string;
   checks: { path: string; matched: boolean; hash: string }[];
   verifier?: { model: string; decision: string; findings: { criterion: number; met: boolean; evidence: string }[] };
 };
@@ -75,7 +76,7 @@ export class VerificationStore {
     })();
   }
 
-  approve(task: VerificationTask, answer: string, revision: string, evidence?: VerificationEvidence) {
+  approve(task: VerificationTask, answer: string, revision: string | null, evidence?: VerificationEvidence) {
     this.db.transaction(() => {
       const digest = createHash("sha256").update(answer).digest("hex");
       const updated = this.db.query(`UPDATE verified_tasks SET phase = 'approved', revision = ?, answerHash = ?, feedback = ''
@@ -122,8 +123,8 @@ export class VerificationStore {
   }
 
   status(id: string) {
-    const task = this.db.query<{id: string; phase: string; attempt: number; revision: string | null;
-      delivery: string | null}, [string, string]>(`SELECT t.id, t.phase, t.attempt, t.revision, d.status AS delivery
+    const task = this.db.query<{id: string; phase: string; attempt: number; revision: string | null; answerHash: string | null;
+      delivery: string | null}, [string, string]>(`SELECT t.id, t.phase, t.attempt, t.revision, t.answerHash, d.status AS delivery
       FROM verified_tasks t LEFT JOIN slack_deliveries d ON d.id = 'attached:' || t.receipt
       WHERE t.session = ? AND t.id = ?`).get(this.session, id);
     if (!task) throw new SetupError("이 세션에서 위임한 작업을 찾을 수 없습니다.");

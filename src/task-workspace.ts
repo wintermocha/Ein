@@ -67,9 +67,10 @@ export async function reviewWorkspace(workspace: string, revision: string, signa
 }
 
 export async function inspectChecks(cwd: string, checks: TaskSpec["checks"]) {
+  const root = await realpath(cwd);
   const evidence = [];
   for (const check of checks) {
-    const file = join(cwd, check.path);
+    const file = join(root, check.path);
     let matched = false, hash = "";
     try {
       if (await realpath(file) !== file) throw new SetupError("심볼릭 링크는 자동 검사할 수 없습니다.");

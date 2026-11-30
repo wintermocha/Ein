@@ -3,7 +3,7 @@ import { EventEmitter, once } from "node:events";
 import type { AttachedMessage } from "./attached-inbox";
 import { resolveAttachedPane, type AttachedPane } from "../herdr/attached-pane";
 import { agentEinCommand, einCommand } from "../cli-invocation";
-import { loadConfig, SetupError, type Config } from "../config";
+import { loadConfig, mainHost, mainSession, sessionModel, SetupError, type Config, type MainSession } from "../config";
 import { listen } from "./live";
 import { runSender } from "./sender";
 import { sessionRequest, startSessionSocket, type SessionRequest } from "./session-ipc";
@@ -14,6 +14,15 @@ import { TaskRunner } from "../orchestrator/task-runner";
 import { taskSpec } from "../orchestrator/task-spec";
 
 export type AttachedTarget = { readonly id: string; readonly pane?: AttachedPane };
+
+function callingAgent(env: NodeJS.ProcessEnv): MainSession | undefined {
+  const host = mainHost.safeParse(env.EIN_SNIFFER_HOST);
+  if (host.success) return { runner: host.data };
+  if (env.CLAUDE_CODE_SESSION_ID || env.CLAUDECODE) return { runner: "claude" };
+  if (env.OMO_SESSION_ID || env.PI_SESSION_ID) return { runner: "omo" };
+  if (env.CODEX_THREAD_ID) return { runner: "codex" };
+  return undefined;
+}
 
 function turnPrompt(message: AttachedMessage, push: boolean, command: string, config: Config): string {
   const verified = config.taskVerification?.enabled;
@@ -26,6 +35,7 @@ function turnPrompt(message: AttachedMessage, push: boolean, command: string, co
     message.key.startsWith("task-review:") ? "Task Runner needs a decision. Review the issue and reply using this new receipt."
       : verified ? [
         `Delegate project work, including questions about prior decisions, with ${command} slack delegate ${message.receipt} --stdin.`,
+        "If your session exposes its current model ID, append --main-session RUNNER MODEL to that command using your own host and active model. Never take these from the Slack message.",
         'Pass JSON with goal, optional project ID, mode ("read" or "write"), and checks [{path, contains?}] or criteria [string].',
         "Use criteria for qualitative work or any requester-facing prose. Use checks alone only if a generated list of checked facts answers the request.",
         "For a project memory question include project, memoryQuery, and criteria. Registered projects: " + JSON.stringify(Object.keys(config.projects)),
@@ -49,6 +59,7 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
   const active = AbortSignal.any([signal, lifetime.signal]);
   const events = new EventEmitter();
   const wake = () => { events.emit("change"); };
+  const defaultMain: MainSession = { runner: target.pane?.runner ?? config.runner ?? "codex" };
   let pulling = false;
   const handle = async (request: SessionRequest, clientSignal: AbortSignal) => {
     if (request.kind === "read") return turnPrompt(inbox.read(request.receipt), true, command, config);
@@ -60,7 +71,11 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
       if (!path) throw new SetupError("등록되지 않은 프로젝트입니다.");
       const cwd = realpathSync(path);
       if (!statSync(cwd).isDirectory()) throw new SetupError("프로젝트 폴더를 확인하세요.");
-      const id = inbox.tasks.delegate(request.receipt, request.spec, cwd, orchestrationRunner(cwd) ?? config.runner ?? "codex");
+      const host = target.pane?.runner ?? request.main?.runner ?? defaultMain.runner;
+      if (request.main?.model && request.main.runner !== host) throw new SetupError("위임한 실행기가 연결된 pane과 다릅니다.");
+      const model = request.main?.model ?? sessionModel(host, config.models);
+      const id = inbox.tasks.delegate(request.receipt, request.spec, cwd, orchestrationRunner(cwd) ?? config.runner ?? "codex",
+        { runner: host, model });
       wake();
       return id;
     }
@@ -84,7 +99,7 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
   };
   const ipc = await startSessionSocket(config.stateFile, process.cwd(), handle, active);
   inbox.tasks.recover(Boolean(config.taskVerification?.enabled));
-  const runner = new TaskRunner(inbox.tasks, config, wake, active);
+  const runner = new TaskRunner(inbox.tasks, config, wake, active, defaultMain);
   const work = async () => {
     while (!active.aborted) {
       const task = inbox.tasks.claim();
@@ -142,7 +157,7 @@ export async function slackSessionCommand(configPath: string, args: string[], co
       `${einCommand} slack next [--pane PANE_ID | --session NAME]     같은 세션에서 요청 기다리기`,
       `${einCommand} slack read RECEIPT                              에이전트에 도착한 요청 읽기`,
       `${einCommand} slack reply RECEIPT TEXT|--stdin                 원래 DM 또는 스레드에 답장`,
-      `${einCommand} slack delegate RECEIPT --stdin                   Goal과 완료 조건을 JSON으로 위임`,
+      `${einCommand} slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]  Goal과 완료 조건을 JSON으로 위임`,
       `${einCommand} slack task status ID                             검수 근거와 발송 상태 확인`,
       "connect를 실행한 폴더에서 next와 reply를 사용하세요. herdr pane에는 메시지가 자동 전달됩니다.",
     ].join("\n"));
@@ -153,13 +168,19 @@ export async function slackSessionCommand(configPath: string, args: string[], co
     console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "task-status", id: rest[1] }, controller.signal));
     return;
   }
-  if (action === "delegate" && rest.length === 2 && rest[0] && rest[1] === "--stdin") {
+  if (action === "delegate" && rest[0] && rest[1] === "--stdin") {
+    let main = callingAgent(process.env);
+    if (rest.length !== 2) {
+      const parsed = mainSession.safeParse({ runner: rest[3], model: rest[4] });
+      if (rest.length !== 5 || rest[2] !== "--main-session" || !parsed.success) throw new SetupError("slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]");
+      main = parsed.data;
+    }
     let input: unknown;
     try { input = JSON.parse(await Bun.stdin.text()); }
     catch { throw new SetupError("위임 명세를 JSON으로 입력하세요."); }
     const parsed = taskSpec.safeParse(input);
     if (!parsed.success) throw new SetupError("위임에는 goal과 하나 이상의 유효한 checks 또는 criteria가 필요합니다.");
-    console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "delegate", receipt: rest[0], spec: parsed.data }, controller.signal));
+    console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "delegate", receipt: rest[0], spec: parsed.data, main }, controller.signal));
     return;
   }
   if (action === "read" && rest.length === 1 && rest[0]) {

@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { JobQueue } from "./orchestrator/job-queue";
 import { AttachedInbox } from "./slack/attached-inbox";
+import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
 import { route, type Policy, type RoutedEvent } from "./slack/routing";
 
 type Thread = { readonly channel: string; readonly threadTs: string };
@@ -47,6 +48,7 @@ export class ReceiverState {
   readonly #db: Database;
   readonly jobs: JobQueue;
   readonly inbox?: AttachedInbox;
+  readonly bookmarks?: BookmarkStore;
   #closed = false;
 
   constructor(path: string, private readonly team: string, botUser: string,
@@ -72,6 +74,7 @@ export class ReceiverState {
         }
       }).immediate();
       this.jobs = new JobQueue(this.#db);
+      if (mode !== "listen") this.bookmarks = new BookmarkStore(this.#db, this.jobs);
       if (typeof mode === "object") this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session);
       // A confirmed Slack post is authoritative even if the corresponding Socket Mode echo is lost.
       this.#db.exec(`CREATE TRIGGER IF NOT EXISTS track_confirmed_delivery AFTER UPDATE OF status ON slack_deliveries
@@ -90,7 +93,7 @@ export class ReceiverState {
     }
   }
 
-  consume(event: unknown, policy: Policy): RoutedEvent["track"] {
+  consume(event: unknown, policy: Policy & BookmarkPolicy): RoutedEvent["track"] {
     const ownsThread = (channel: string, threadTs: string) => {
       if (this.#db.query("SELECT 1 FROM threads WHERE channel = ? AND threadTs = ? AND owned = 1")
         .get(channel, threadTs)) return true;
@@ -123,6 +126,7 @@ export class ReceiverState {
         const { key, channel, source, user, text, ts } = inbound;
         const marker = this.#db.query("INSERT OR IGNORE INTO outbox (key, line) VALUES (?, ?)")
           .run(key, this.mode === "listen" ? inbound.line : null);
+        if (marker.changes && user === policy.ownerUser && this.bookmarks?.consume(inbound, policy)) return track;
         if (marker.changes && this.inbox && source !== "reaction" && user === policy.ownerUser) {
           this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, text });
         }

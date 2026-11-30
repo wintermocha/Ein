@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import ky from "ky";
 import { z } from "zod";
 import { Checkpoints } from "./checkpoints";
+import { processBookmarks } from "./bookmark-worker";
 import { credentials, requireOrchestration, type Config, SetupError } from "../config";
 import { writeRecord } from "./input";
 import type { Orchestration } from "../orchestrator/orchestrator";
@@ -75,6 +76,20 @@ export async function listen(config: Config, controller: AbortController, mode: 
   const { signal } = controller;
   const state = new ReceiverState(config.stateFile, config.team, config.botUser, typeof mode === "string" ? mode :
     { session: JSON.stringify([config.ownerUser, process.cwd(), mode.id]) });
+  const bookmarkLifetime = new AbortController();
+  const bookmarkSignal = AbortSignal.any([signal, bookmarkLifetime.signal]);
+  let bookmarkWork: Promise<void> | undefined;
+  let bookmarkWakePending = false;
+  function wakeBookmarks() {
+    if (!state.bookmarks || bookmarkSignal.aborted) return;
+    if (bookmarkWork) { bookmarkWakePending = true; return; }
+    bookmarkWakePending = false;
+    bookmarkWork = processBookmarks(state.bookmarks, config, { botToken, signal: bookmarkSignal })
+      .catch(failLocal).finally(() => {
+        bookmarkWork = undefined;
+        if (bookmarkWakePending) wakeBookmarks();
+      });
+  }
   const connection = new Outage();
   const history = new Outage();
   let delivery: ReturnType<typeof setImmediate> | undefined;
@@ -89,6 +104,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
   }
   function receive(event: unknown) {
     const tracked = state.consume(event, config);
+    wakeBookmarks();
     attached?.wake();
     if (orchestration) {
       orchestration.wake();
@@ -134,6 +150,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
   try {
     if (mode === "listen") state.drain(writeRecord);
     await verifyIdentity(config, botToken, signal);
+    wakeBookmarks();
     if (typeof mode !== "string" && !signal.aborted) {
       const { serveAttached } = await import("./session");
       attached = await serveAttached(mode, state, config, botToken, signal, error => {
@@ -160,8 +177,9 @@ export async function listen(config: Config, controller: AbortController, mode: 
       onIssue: reason => connection.fail(reason),
     });
   } finally {
+    bookmarkLifetime.abort();
     try {
-      await Promise.all([checkpoints.stop().catch(failLocal), orchestration?.stop(), attached?.stop()]);
+      await Promise.all([checkpoints.stop().catch(failLocal), orchestration?.stop(), attached?.stop(), bookmarkWork]);
     } finally {
       if (delivery) clearImmediate(delivery);
       connection.clear();

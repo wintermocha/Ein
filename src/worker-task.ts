@@ -74,10 +74,18 @@ const codexItem = z.object({ type: z.literal("item.completed"),
 const omoMessage = z.object({ type: z.literal("message_end"), message: z.object({
   role: z.literal("assistant"), stopReason: z.string(), content: z.array(z.unknown()),
 }) });
+const progressTypes = {
+  codex: new Set(["thread.started", "turn.started", "item.started", "item.updated", "item.completed", "turn.completed"]),
+  omo: new Set(["agent_start", "turn_start", "message_start", "message_update", "message_end",
+    "tool_execution_start", "tool_execution_update", "tool_execution_end", "turn_end", "agent_end"]),
+};
+const typedEvent = z.object({ type: z.string() });
 
-async function finalReply(runner: Runner, stream: Readable) {
+async function finalReply(runner: Runner, stream: Readable, onProgress: (type: string) => void) {
   if (runner === "claude") return text(stream);
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  // Destroying the worker pipe after SIGKILL can emit close without end.
+  stream.once("close", () => lines.close());
   let reply = "";
   let completed = false;
   for await (const line of lines) {
@@ -85,8 +93,14 @@ async function finalReply(runner: Runner, stream: Readable) {
     let event: unknown;
     try { event = JSON.parse(line); }
     catch { throw new SetupError(`Invalid ${runner} task output.`); }
+    const parsed = typedEvent.safeParse(event);
+    if (!parsed.success) {
+      if (runner === "codex") throw new SetupError("Invalid codex task output.");
+      continue;
+    }
+    const { type } = parsed.data;
+    if (progressTypes[runner].has(type)) onProgress(type);
     if (runner === "codex") {
-      const type = z.object({ type: z.string() }).parse(event).type;
       if (type === "turn.failed") throw new SetupError("Codex task failed before completion.");
       if (type === "turn.completed") completed = true;
       const result = codexItem.safeParse(event);
@@ -102,6 +116,15 @@ async function finalReply(runner: Runner, stream: Readable) {
     }
   }
   return runner === "codex" && !completed ? "" : reply;
+}
+
+function durationMs(key: string, fallback: number): number {
+  const raw = process.env[key];
+  if (raw === undefined) return fallback;
+  const ms = Number(raw);
+  if (!Number.isInteger(ms) || ms <= 0 || ms > 2_147_483_647)
+    throw new SetupError(`${key} must be a positive integer in milliseconds, at most 2147483647.`);
+  return ms;
 }
 
 function workerModel(runner: Runner) {
@@ -145,6 +168,8 @@ export async function workerTask(args: string[]) {
   if (args.length > 1) throw new SetupError("Usage: ein task 'TEXT' (or pipe text to stdin)");
   const task = args[0] ?? (process.stdin.isTTY ? "" : await Bun.stdin.text());
   if (!task.trim()) throw new SetupError("Provide task text as one argument or on stdin.");
+  const silenceMs = durationMs("EIN_TASK_SILENCE_MS", 15 * 60_000);
+  const timeoutMs = durationMs("EIN_TASK_TIMEOUT_MS", 60 * 60_000);
   const executable = Bun.which(runner);
   if (!executable) throw new SetupError(`Missing executable on PATH: ${runner}.`);
   const inheritedSession = /^(?:EIN_(?:SNIFFER_|AGENT_SESSION$)|SLACK_|CLAUDECODE$|CLAUDE_CODE_(?:SESSION|ENTRYPOINT|PARENT|SSE|REMOTE_SESSION)|CODEX_(?:THREAD|SESSION|PARENT|INTERNAL|APP_TOOLS_PIPE|TOOL_CALL|TASK_WORKSPACE)|(?:OMO|PI|SENPI)_(?:RPC|SESSION|PARENT|TASK|AGENT_ID))/;
@@ -160,7 +185,8 @@ export async function workerTask(args: string[]) {
   // A CLI may exit before reading stdin, for example if it rejects an option.
   child.stdin.on("error", () => {});
   child.stdin.end(task);
-  let cancelled = false;
+  let stopped: "cancelled" | "timeout" | undefined;
+  let killed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   function kill(signal: NodeJS.Signals) {
     if (child.pid === undefined) return;
@@ -169,24 +195,54 @@ export async function workerTask(args: string[]) {
       if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
     }
   }
-  function cancel() {
-    cancelled = true;
+  function forceStop() {
+    if (killed) return;
+    kill("SIGKILL");
+    killed = true;
+    child.stdout.destroy();
+    child.stdin.destroy();
+  }
+  function stop(reason: "cancelled" | "timeout") {
+    if (stopped) return;
+    stopped = reason;
     kill("SIGTERM");
-    timer ??= setTimeout(() => kill("SIGKILL"), 1500);
+    timer = setTimeout(forceStop, 1500);
+  }
+  const cancel = () => stop("cancelled");
+  const started = performance.now();
+  let lastActivity = started;
+  let lastEvent = "worker start";
+  const warn = () => {
+    if (stopped) return;
+    const elapsed = Math.floor((performance.now() - started) / 1000);
+    const quiet = Math.floor((performance.now() - lastActivity) / 1000);
+    const detail = runner === "claude" ? "intermediate progress unavailable"
+      : `no progress event for ${quiet}s (last: ${lastEvent})`;
+    console.error(`Ein: ${runner} task running for ${elapsed}s; ${detail}.`);
+  };
+  const silence = setTimeout(warn, silenceMs);
+  const deadline = setTimeout(() => stop("timeout"), timeoutMs);
+  function progress(type: string) {
+    lastActivity = performance.now();
+    lastEvent = type;
+    silence.refresh();
   }
   process.on("SIGTERM", cancel);
   process.on("SIGINT", cancel);
   try {
-    const [[code, signal], reply] = await Promise.all([closed, finalReply(runner, child.stdout)]);
-    if (cancelled || code !== 0) throw new SetupError(`${runner} task failed (${signal ?? code}).`);
+    const [[code, signal], reply] = await Promise.all([closed, finalReply(runner, child.stdout, progress)]);
+    if (stopped || code !== 0) throw new SetupError(`${runner} task failed (${signal ?? code}).`);
     if (!reply.trim()) throw new SetupError(`${runner} returned no final reply.`);
     process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
   } catch (error) {
-    kill("SIGKILL");
+    forceStop();
     await closed;
+    if (stopped === "timeout") throw new SetupError(`${runner} task exceeded EIN_TASK_TIMEOUT_MS (${timeoutMs} ms).`);
     throw error;
   } finally {
     clearTimeout(timer);
+    clearTimeout(deadline);
+    clearTimeout(silence);
     process.off("SIGTERM", cancel);
     process.off("SIGINT", cancel);
   }

@@ -79,28 +79,77 @@ switch (${JSON.stringify(runner)}) {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("interrupting Ein terminates its running worker", async () => {
+test.each([["interrupt", "claude"], ["deadline", "claude"], ["deadline", "omo"]] as const)(
+  "%s terminates the %s worker and discards partial output", async (mode, runner) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ein-task-cancel-")));
-  const env = { PATH: root, HOME: root, EIN_HOME: join(root, "ein"), EIN_CONFIG: join(root, "absent") };
+  const env = { PATH: root, HOME: root, EIN_HOME: join(root, "ein"), EIN_CONFIG: join(root, "absent"),
+    ...(mode === "deadline" ? { EIN_TASK_TIMEOUT_MS: "800", EIN_TASK_SILENCE_MS: "100" } : {}) };
   try {
-    writeFileSync(join(root, "claude"), `#!${process.execPath}
-process.on("SIGTERM", () => process.exit(42));
+    writeFileSync(join(root, runner), `#!${process.execPath}
+process.on("SIGTERM", () => { if (${mode === "interrupt"}) process.exit(42); });
 console.error("READY",process.pid);
+const partial = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "unfinished work" }] };
+console.log(${runner === "claude"} ? "unfinished work" : JSON.stringify({ type: "message_end", message: partial }));
 setInterval(() => {}, 1000);
 `, { mode: 0o700 });
-    const setup = Bun.spawnSync([process.execPath, cli, "orchestration", "enable", "claude"], { cwd: root, env });
+    const setup = Bun.spawnSync([process.execPath, cli, "orchestration", "enable", runner], { cwd: root, env });
     expect(setup.exitCode).toBe(0);
     const proc = Bun.spawn([process.execPath, cli, "task", "wait"], {
       cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 4000,
     });
-    const reader = proc.stderr.getReader();
-    const chunk = await reader.read();
-    const match = /READY (\d+)/.exec(new TextDecoder().decode(chunk.value));
-    expect(match).toBeTruthy();
-    const pid = Number(match?.[1]);
-    proc.kill("SIGINT");
+    let err = "";
+    let interrupted = false;
+    const reader = proc.stderr.pipeThrough(new TextDecoderStream()).getReader();
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      err += chunk.value;
+      if (mode === "interrupt" && !interrupted && /READY \d+\n/.test(err)) {
+        interrupted = true;
+        proc.kill("SIGINT");
+      }
+    }
     expect(await proc.exited).toBe(1);
+    const pid = Number(/READY (\d+)/.exec(err)?.[1]);
+    expect(pid).toBeGreaterThan(0);
     expect(await new Response(proc.stdout).text()).toBe("");
     expect(() => process.kill(pid, 0)).toThrow();
+    if (mode === "deadline") {
+      if (runner === "claude") expect(err.match(/intermediate progress unavailable/g)).toHaveLength(1);
+      expect(err).toContain("EIN_TASK_TIMEOUT_MS");
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test.each(["codex", "omo"] as const)("%s reports each silent period once and returns a late final answer", async runner => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ein-task-progress-")));
+  const env = { PATH: root, HOME: root, EIN_HOME: join(root, "ein"), EIN_CONFIG: join(root, "absent"),
+    EIN_TASK_SILENCE_MS: "100", EIN_TASK_TIMEOUT_MS: "5000" };
+  try {
+    const event = runner === "codex" ? "item.updated" : "message_update";
+    writeFileSync(join(root, runner), `#!${process.execPath}
+if (process.argv.includes("mcp")) { console.log("[]"); process.exit(0); }
+await Bun.stdin.text();
+const emit = value => console.log(JSON.stringify(value));
+for (let i = 0; i < 2; i++) {
+  emit({ type: ${JSON.stringify(event)} });
+  await Bun.sleep(350);
+}
+if (${runner === "codex"}) {
+  emit({ type: "item.completed", item: { type: "agent_message", text: "finished" } });
+  emit({ type: "turn.completed" });
+} else {
+  emit({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "finished" }] } });
+}
+`, { mode: 0o700 });
+    const setup = Bun.spawnSync([process.execPath, cli, "orchestration", "enable", runner], { cwd: root, env });
+    expect(setup.exitCode).toBe(0);
+    const proc = Bun.spawn([process.execPath, cli, "task", "finish after a pause"], {
+      cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 6000,
+    });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    expect(code).toBe(0);
+    expect(out).toBe("finished\n");
+    expect(err.split("\n").filter(line => line.includes(event))).toHaveLength(2);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

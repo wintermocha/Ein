@@ -217,12 +217,13 @@ test("restart reuses an interrupted turn's reservation and its saved native runn
 
 test("operator holds identify missing runner and timeout without persisting untrusted error text", async () => {
   const { RunnerError } = await import("../src/runners");
-  const { TurnError } = await import("../src/turn-files");
+  const { SessionLostError, TurnError } = await import("../src/turn-files");
   const issues = [
     new RunnerError("Missing executable on PATH: omo."),
     new TurnError("Turn result timed out; prompt delivery may already have occurred."),
     new Error("caller pasted SECRET-BEARER-DATA"),
     new RunnerError("private history SECRET-BEARER-DATA"),
+    new SessionLostError(),
   ];
   const h = createHarness(async req => { throw issues[req.jobId - 1]; });
   try {
@@ -232,6 +233,7 @@ test("operator holds identify missing runner and timeout without persisting untr
     expect(reasons[0]).toContain("omo");
     expect(reasons[0]).toContain("PATH");
     expect(reasons[1]).toContain("timed out");
+    expect(reasons.at(-1)).toContain("disappeared");
     expect(reasons.every(reason => reason && !reason.includes("SECRET"))).toBe(true);
     expect(h.settle()).toHaveLength(0);
   } finally {

@@ -2,10 +2,10 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { captureHerdrTarget, deliverHerdrText, prepareHerdrText } from "./herdr";
+import { captureHerdrTarget, createHerdrPaneEditor, deliverHerdrText, prepareHerdrText } from "./herdr";
 
 const fixtureProgram = `#!${process.execPath}
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const cfg = JSON.parse(readFileSync(process.env.VOICE_HERDR_FIXTURE, "utf8"));
 appendFileSync(process.env.VOICE_HERDR_LOG, JSON.stringify({args, socket: process.env.HERDR_SOCKET_PATH,
@@ -13,6 +13,34 @@ appendFileSync(process.env.VOICE_HERDR_LOG, JSON.stringify({args, socket: proces
   inheritedMemory: process.env.EIN_SNIFFER_RUN_ID, token: process.env.EIN_APP_TOKEN}) + "\\n");
 const offset = args[0] === "--session" ? 2 : 0;
 const cmd = args.slice(offset);
+const stateFile = process.env.VOICE_PANE_STATE;
+if (stateFile) {
+  const state = JSON.parse(readFileSync(stateFile, "utf8"));
+  const save = () => writeFileSync(stateFile, JSON.stringify(state));
+  const row = "› " + state.left + state.right;
+  if (cmd[0] === "terminal" && cmd[2] === "observe") {
+    const cols = 3 + Bun.stringWidth(state.left);
+    const ansi = "\\x1b[2;1H" + row + "\\x1b[2;" + cols + "H\\x1b[?25h\\x1b[?2026l";
+    console.log(JSON.stringify({type:"terminal.frame",full:true,encoding:"ansi",width:100,height:4,bytes:Buffer.from(ansi).toString("base64")}));
+    process.exit(0);
+  }
+  if (cmd[1] === "read") {
+    console.log("private shell history\\nOpenAI Codex\\nUser requested QuartzRiver\\n"+row);
+    process.exit(0);
+  }
+  if (cmd[1] === "send-text") {
+    const edit = cmd[3];
+    const count = edit.match(/^\\x7f*/u)[0].length;
+    state.left = Array.from(state.left).slice(0, Math.max(0, Array.from(state.left).length-count)).join("")
+      + edit.slice(count).replace(/^\\x1b\\[200~/u,"").replace(/\\x1b\\[201~$/u,"");
+    save();
+    process.exit(cfg.failWrite ? 4 : 0);
+  }
+  if (cmd[1] === "prompt") {
+    state.submitted = state.left + cmd[3] + state.right;
+    save(); process.exit(0);
+  }
+}
 if (cfg.error) { console.log(JSON.stringify({error: {code: "agent_not_found", message: "private prompt"}})); process.exit(0); }
 if (cmd[0] === "agent" && cmd[1] === "get" && cmd.length === 3) {
   console.log(JSON.stringify({result: {agent: cfg.agent}}));
@@ -245,4 +273,58 @@ test("reports a bounded Herdr error code without including server message", asyn
   await expect(captureHerdrTarget({ target: "ein", env })).rejects.toThrow("agent_not_found");
   try { await captureHerdrTarget({ target: "ein", env }); }
   catch (error) { expect(String(error)).not.toContain("private prompt"); }
+});
+
+function paneState() {
+  const path = join(folder, "pane.json");
+  env.VOICE_PANE_STATE = path;
+  const save = (left: string, right: string) => writeFileSync(path, JSON.stringify({ left, right }));
+  save("앞 ", " 뒤");
+  return { save, read: () => JSON.parse(readFileSync(path, "utf8")) };
+}
+
+test("replaces, cancels and submits only the dictated span in an existing composer", async () => {
+  const pane = paneState();
+  const open = async () => createHerdrPaneEditor(await captureHerdrTarget({ target: "ein", env }));
+  const first = await open();
+  expect(first.context).toContain("QuartzRiver");
+  expect(first.context).not.toContain("private shell history");
+  await first.update("기초");
+  expect(pane.read()).toEqual({ left: "앞 기초", right: " 뒤" });
+  await first.update("기본");
+  expect(pane.read()).toEqual({ left: "앞 기본", right: " 뒤" });
+  await first.cancel();
+  await first.cancel();
+  expect(pane.read()).toEqual({ left: "앞 ", right: " 뒤" });
+  const second = await open();
+  await second.update("기본");
+  await second.commit("최종\n내용", "submit");
+  expect(pane.read().submitted).toBe("앞 최종\n내용 뒤");
+});
+
+test("a cursor move or uncertain write seals the editor, including cleanup", async () => {
+  const pane = paneState();
+  const open = async () => createHerdrPaneEditor(await captureHerdrTarget({ target: "ein", env }));
+  const editor = await open();
+  await editor.update("임시");
+  pane.save("앞 임", "시 뒤");
+  await expect(editor.commit("수정", "draft")).rejects.toThrow();
+  await editor.cancel();
+  expect(pane.read()).toEqual({ left: "앞 임", right: "시 뒤" });
+  const next = await open();
+  config.failWrite = true; configure();
+  await expect(next.update("한번")).rejects.toThrow();
+  await next.cancel();
+  expect(pane.read()).toEqual({ left: "앞 임한번", right: "시 뒤" });
+});
+
+test("a replacement agent never receives a later edit or cancellation", async () => {
+  const pane = paneState();
+  const editor = await createHerdrPaneEditor(await captureHerdrTarget({ target: "ein", env }));
+  await editor.update("현재");
+  config.agent.terminal_id = "replacement-terminal";
+  configure();
+  await expect(editor.update("다른 단어")).rejects.toThrow();
+  await editor.cancel();
+  expect(pane.read()).toEqual({ left: "앞 현재", right: " 뒤" });
 });

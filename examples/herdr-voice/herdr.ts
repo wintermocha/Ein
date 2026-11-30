@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { graphemes, readPaneFrame, type PaneFrame } from "./pane-frame";
 import { basename } from "node:path";
 import { childEnvironment, runCommand } from "./process";
 import { createPrompt } from "./prompt";
@@ -308,4 +310,188 @@ export async function deliverHerdrText(
   const output = await call(binding.route, [...command, target.paneId, prepared.text], signal);
   if (output.trim()) responseResult(output);
   return prepared;
+}
+
+export interface HerdrPaneEditor {
+  readonly context: string;
+  update(text: string, signal?: AbortSignal): Promise<void>;
+  commit(text: string, mode: HerdrDeliveryMode, signal?: AbortSignal): Promise<void>;
+  cancel(signal?: AbortSignal): Promise<void>;
+}
+
+function sameComposer(before: PaneFrame, after: PaneFrame, firstRow: number, lastRow: number): boolean {
+  return before.width === after.width && before.height === after.height
+    && before.x === after.x && before.y === after.y && before.left === after.left && before.right === after.right
+    && before.rows.slice(firstRow, lastRow + 1).every((row, index) => row === after.rows[firstRow + index]);
+}
+
+// Match the insertion ending at the observed cursor. TUI soft wraps can add
+// indentation and drop the separating space at a word boundary. Record every
+// matched row verbatim for the next pre-write check.
+function insertedAtCursor(frame: PaneFrame, prefix: string, text: string): number | undefined {
+  const expected = prefix + text;
+  if (frame.left === expected) return frame.y;
+  if (!text || !frame.y) return;
+  let rendered = frame.left.trimStart();
+  for (let y = frame.y - 1; y >= 0; y--) {
+    const row = frame.rows[y] ?? "";
+    const first = row + rendered;
+    const spaced = row + " " + rendered;
+    if (first === expected || spaced === expected) return y;
+    if (expected.endsWith(first.trimStart())) rendered = first.trimStart();
+    else if (expected.endsWith(spaced.trimStart())) rendered = spaced.trimStart();
+    else return;
+  }
+}
+
+function suffixEndRow(frame: PaneFrame, suffix: string): number | undefined {
+  let remaining = suffix;
+  for (let y = frame.y; y < frame.height; y++) {
+    const row = y === frame.y ? frame.right : (frame.rows[y] ?? "").trimStart();
+    if (row.startsWith(remaining)) return y;
+    if (!remaining.startsWith(row)) return;
+    remaining = remaining.slice(row.length).trimStart();
+  }
+}
+
+function paneContext(recent: string, visible: string, frame: PaneFrame | undefined, agent: HerdrAgentKind): string {
+  const banner = {
+    codex: /^(?:OpenAI Codex\s*$|[^\n]*>_ OpenAI Codex \(v[\d.]+\))/gmu,
+    claude: /^.*Claude Code v\d[^\n]*$/gm,
+    agy: /^\s*Antigravity(?: CLI)?(?: v[\d.]+)?\s*$/gim,
+    opencode: /^\s*OpenCode(?: v[\d.]+)?\s*$/gim,
+  }[agent];
+  // A long-running conversation may have scrolled its banner outside the read window.
+  const turn = agent === "codex" ? /^› \S/mu : agent === "claude" ? /^❯ \S/mu : undefined;
+  const start = [...recent.matchAll(banner)].at(-1)?.index ?? turn?.exec(recent)?.index;
+  const visibleStart = [...visible.matchAll(banner)].at(-1)?.index;
+  const viewport = visible.slice(visibleStart ?? 0).trimEnd();
+  const history = start === undefined ? "" : recent.slice(start).trimEnd();
+  const transcript = history.endsWith(viewport) ? history : [history, viewport].filter(Boolean).join("\n");
+  const tail = Array.from(transcript).slice(-4096).join("");
+  const input = frame?.rows[frame.y]?.trimEnd();
+  if (!input || tail.includes(input)) return tail;
+  return Array.from(tail + "\n" + input).slice(-4096).join("");
+}
+
+const changedComposer = () => new Error("입력창 내용 또는 커서가 바뀌어 음성 입력을 멈췄습니다. 현재 초안을 확인하세요.");
+
+export async function createHerdrPaneEditor(target: HerdrTarget, signal?: AbortSignal): Promise<HerdrPaneEditor> {
+  const binding = bindings.get(target);
+  if (!binding || binding.attempted) throw new Error("새로 고정한 Herdr 대상이 필요합니다.");
+  const { route, snapshot } = binding;
+  const verify = async (stop?: AbortSignal) => {
+    if (JSON.stringify(await inspect(route, target.paneId, stop)) !== JSON.stringify(snapshot)) throw changedComposer();
+  };
+  await verify(signal);
+  if (binding.attempted) throw changedComposer();
+  binding.attempted = true;
+  const observe = (stop?: AbortSignal) => readPaneFrame(
+    [route.executable, ...route.prefix, "terminal", "session", "observe", target.terminalId], route.env, stop);
+  const visible = (stop?: AbortSignal) => call(route, ["pane", "read", target.paneId, "--source", "visible"], stop);
+  // Ask for native scrollback only once, before binding the editor to the restored viewport.
+  let recent = "";
+  try { recent = await call(route, ["pane", "read", target.paneId, "--source", "recent-unwrapped", "--lines", "64"], signal); }
+  catch { signal?.throwIfAborted(); }
+  let frame = await observe(signal);
+  const screen = frame ? frame.rows.join("\n").trimEnd() : await visible(signal);
+  await verify(signal);
+  const context = paneContext(recent, screen, frame, target.agent);
+  const placeholder = frame?.dimRight && /^\s*[›❯>]\s*$/u.test(frame.left);
+  const suffix = placeholder ? "" : frame?.right ?? "";
+  const prefix = frame?.left ?? "";
+  let firstRow = frame?.y ?? 0;
+  let lastRow = firstRow;
+  let owned = "";
+  let closed = false;
+  let busy = false;
+
+  async function exclusive(work: () => Promise<void>) {
+    if (closed || busy) throw new Error("이 음성 입력이 종료되었거나 갱신 중입니다.");
+    busy = true;
+    try { await work(); } finally { busy = false; }
+  }
+
+  async function guard(stop?: AbortSignal) {
+    try {
+      await verify(stop);
+      if (frame) {
+        const now = await observe(stop);
+        if (!now || !sameComposer(frame, now, firstRow, lastRow)) throw changedComposer();
+      } else if (await visible(stop) !== screen) throw changedComposer();
+    } catch (error) {
+      if (!stop?.aborted) closed = true;
+      throw error;
+    }
+    stop?.throwIfAborted();
+  }
+
+  async function replace(next: string, stop?: AbortSignal) {
+    await guard(stop);
+    if (next === owned) return;
+    const previous = graphemes(owned), following = graphemes(next);
+    let keep = 0;
+    while (keep < previous.length && previous[keep] === following[keep]) keep++;
+    const remove = previous.length - keep;
+    const insert = following.slice(keep).join("");
+    // A combining mark on the left edge could make one Backspace consume
+    // pre-existing input. Confirm the boundary using the original text.
+    if (next && (graphemes(prefix + next).length !== graphemes(prefix).length + following.length
+        || graphemes(next + suffix).length !== following.length + graphemes(suffix).length)) {
+      throw changedComposer();
+    }
+    const payload = "\x7f".repeat(remove) + (insert ? "\x1b[200~" + insert + "\x1b[201~" : "");
+    // When a write may have reached the PTY, seal the editor until an echo
+    // confirms its new span. Never replay a failed write, including on cancel.
+    closed = true;
+    const output = await call(route, ["pane", "send-text", target.paneId, payload]);
+    if (output.trim()) responseResult(output);
+    const deadline = Date.now() + 1800;
+    do {
+      const now = await observe();
+      const start = now && insertedAtCursor(now, prefix, next);
+      const end = now && suffixEndRow(now, suffix);
+      if (now && start !== undefined && end !== undefined) {
+        frame = now;
+        firstRow = start;
+        lastRow = end;
+        owned = next;
+        closed = false;
+        return;
+      }
+      await delay(35);
+    } while (Date.now() < deadline);
+    throw changedComposer();
+  }
+
+  return {
+    context,
+    update(text, stop) {
+      return exclusive(async () => {
+        if (frame) await replace(text.trim() ? prepareHerdrText(text).text : "", stop);
+      });
+    },
+    commit(text, mode, stop) {
+      return exclusive(async () => {
+        const prepared = prepareHerdrText(text, mode);
+        if (frame && mode === "draft") await replace(prepared.text, stop);
+        else {
+          if (owned) await replace("", stop);
+          await guard(stop);
+          closed = true;
+          const command = mode === "submit" ? ["agent", "prompt"] : ["pane", "send-text"];
+          const output = await call(route, [...command, target.paneId, prepared.text]);
+          if (output.trim()) responseResult(output);
+        }
+        closed = true;
+      });
+    },
+    cancel(stop) {
+      if (closed) return Promise.resolve();
+      return exclusive(async () => {
+        if (owned) await replace("", stop);
+        closed = true;
+      });
+    },
+  };
 }

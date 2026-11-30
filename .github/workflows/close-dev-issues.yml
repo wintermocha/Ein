@@ -1,0 +1,132 @@
+name: Close linked issues on dev merge
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [dev]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: close-dev-issues-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  close-linked-issues:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close issues linked to merged PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          owner="${GH_REPO%%/*}"
+          name="${GH_REPO#*/}"
+
+          pr_json="$(gh api graphql \
+            -f owner="$owner" \
+            -f name="$name" \
+            -F number="$PR_NUMBER" \
+            -f query='query($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  body
+                  closingIssuesReferences(first: 50) {
+                    nodes {
+                      number
+                      state
+                      repository {
+                        nameWithOwner
+                      }
+                    }
+                  }
+                }
+              }
+            }')"
+
+          issue_numbers="$(printf '%s' "$pr_json" | GH_REPO="$GH_REPO" node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+            const repo = (process.env.GH_REPO || "").trim();
+            const pr = data?.data?.repository?.pullRequest;
+            if (!pr) process.exit(0);
+
+            const issues = new Set();
+            const refs = pr.closingIssuesReferences?.nodes ?? [];
+            for (const node of refs) {
+              if (
+                node?.number &&
+                typeof node?.repository?.nameWithOwner === "string" &&
+                node.repository.nameWithOwner.toLowerCase() === repo.toLowerCase()
+              ) {
+                issues.add(Number(node.number));
+              }
+            }
+
+            const rawBody = typeof pr.body === "string" ? pr.body : "";
+            const stripped = rawBody
+              .replace(/<!--[\s\S]*?-->/g, " ")
+              .replace(/```[\s\S]*?```/g, " ")
+              .replace(/~~~[\s\S]*?~~~/g, " ")
+              .replace(/`[^`\n]*`/g, " ");
+
+            const escapedRepo = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const pattern = new RegExp(
+              `(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+(?:(?:https:\\/\\/github\\.com\\/${escapedRepo}\\/issues\\/)|(?:${escapedRepo}#)|#)(\\d+)(?![0-9A-Za-z_])`,
+              "gi",
+            );
+
+            for (const match of stripped.matchAll(pattern)) {
+              const num = Number(match[1]);
+              if (Number.isInteger(num) && num > 0) issues.add(num);
+            }
+
+            const sorted = [...issues].sort((a, b) => a - b);
+            if (sorted.length) console.log(sorted.join("\n"));
+          ')"
+
+          if [[ -z "$issue_numbers" ]]; then
+            echo "No linked issues found for PR #${PR_NUMBER}."
+            exit 0
+          fi
+
+          while IFS= read -r num; do
+            [[ -z "$num" ]] && continue
+            if ! issue_json="$(gh api "repos/${GH_REPO}/issues/${num}" 2>/dev/null)"; then
+              echo "::warning::Could not fetch issue #${num} in ${GH_REPO}; skipping."
+              continue
+            fi
+
+            kind_and_state="$(printf '%s' "$issue_json" | node -e '
+              const fs = require("node:fs");
+              const issue = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+              if (issue.pull_request) {
+                console.log("pr");
+              } else {
+                console.log(issue.state || "unknown");
+              }
+            ')"
+
+            if [[ "$kind_and_state" == "pr" ]]; then
+              echo "Skipping #${num}: it is a pull request, not an issue."
+              continue
+            fi
+
+            if [[ "$kind_and_state" != "open" ]]; then
+              echo "Skipping #${num}: state is ${kind_and_state}."
+              continue
+            fi
+
+            echo "Closing issue #${num} linked from PR #${PR_NUMBER}..."
+            gh issue close "$num" \
+              --repo "$GH_REPO" \
+              --reason completed \
+              --comment "Merged into \`dev\` via #${PR_NUMBER}."
+          done <<< "$issue_numbers"

@@ -40,6 +40,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
   const dispatcher = new Dispatcher({
     config, queue, runner, neutralDirectory, onFatal, onIssue,
     runTurn: createRunTurn(new HerdrRunner({ stateDir, installationId, workspaceLabel: config.herdrWorkspace, models: config.models }), turnDir, {
+      onIssue,
       readThread: (window, signal) => fetchThreadHistory({
         ...window, botToken: options.botToken, blockedUsers: config.blockedUsers, signal,
       }),

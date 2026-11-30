@@ -15,11 +15,12 @@ beforeEach(() => {
   ref = { runner: "omo", id: crypto.randomUUID(), cwd: folder };
   writeFileSync(join(folder, "omo"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   writeFileSync(join(folder, "herdr"), `#!${process.execPath}
-import {existsSync,writeFileSync} from "node:fs";
+import {existsSync,readFileSync,writeFileSync} from "node:fs";
 const [,,first,second,...args]=process.argv.slice(2);
 const f=process.env.QA_DIR;
 let result;
-if(first==="api")result={snapshot:{workspaces:[{workspace_id:"w1",label:"Ein"}],tabs:[],panes:[],agents:[]}};
+if(first==="api")result={snapshot:{workspaces:[{workspace_id:"w1",label:"Ein"}],tabs:[],
+  panes:existsSync(f+"/visible-pane")?[{pane_id:readFileSync(f+"/visible-pane","utf8"),tab_id:"tab"}]:[],agents:[]}};
 else if(first==="tab"){writeFileSync(f+"/label",args[args.indexOf("--label")+1]);result={root_pane:{pane_id:existsSync(f+"/launches")?"w1:p3":"w1:p2"}}}
 else if(second==="process-info")result={process_info:{pane_id:args[args.indexOf("--pane")+1],shell_pid:7,foreground_process_group_id:7,foreground_processes:[{pid:7,name:process.env.QA_OCCUPANT}]}};
 else if(first==="pane" && second==="run" && process.env.QA_LAUNCH) {
@@ -51,7 +52,7 @@ appendFileSync("launches", JSON.stringify({ pid: process.pid, args }) + "\\n");
 if (!existsSync(args[3])) writeFileSync(args[3], JSON.stringify({ type: "session", id: "${nativeId}", cwd: process.cwd() }));
 for await (const line of createInterface({ input: process.stdin })) {
   const { id } = JSON.parse(line);
-  const data = { sessionFile: args[3], sessionId: "${nativeId}", isStreaming: false, isCompacting: false };
+  const data = { sessionFile: args[3], sessionId: "${nativeId}", paused: existsSync("paused"), isStreaming: false, isCompacting: false };
   console.log(JSON.stringify({ type: "response", id, success: true, data }));
 }
 `, { mode: 0o700 });
@@ -61,6 +62,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   try {
     const started = await runner("zsh", true, model).ensure(ref, signal(), () => {});
     expect(started.nativeId).toBe(nativeId);
+    if (!started.paneId) throw new Error("missing launched pane");
+    writeFileSync(join(folder, "visible-pane"), started.paneId);
+    expect(await runner("zsh").probe(started, signal())).toBe("present");
+    writeFileSync(join(folder, "paused"), "");
+    expect(await runner("zsh").probe(started, signal())).toBe("blocked");
+    expect(await runner("zsh").probe({ ...started, nativeId: crypto.randomUUID() }, signal())).toBe("gone");
+    rmSync(join(folder, "visible-pane"));
+    rmSync(join(folder, "paused"));
     const resumed = await runner("zsh", true, "fixture/changed-model").ensure(started, signal(), () => {});
     expect(resumed.nativeId).toBe(nativeId);
     expect(resumed.paneId).not.toBe(started.paneId);

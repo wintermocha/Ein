@@ -29,7 +29,7 @@ afterEach(() => rmSync(home, { recursive: true, force: true }));
 
 function run(source: string) {
   const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", `
-    import { addVoiceHomebrewPath, prepareVoiceDependencies, installWhisperModel } from "./src/voice-dependencies";
+    import { addVoiceHomebrewPath, prepareVoiceDependencies, installWhisperModel } from "./src/cue/dependencies";
     const pinned = ${JSON.stringify(pinned)};
     try { ${source} } catch (error) { console.error(error.name, error.message); process.exitCode = 1; }
   `], { env: { HOME: home, PATH: bin, FIXTURE_BIN: bin, MODEL: model }, timeout: 8000, killSignal: "SIGKILL" });

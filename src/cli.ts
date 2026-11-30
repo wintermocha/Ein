@@ -1,10 +1,10 @@
 import { loadConfig, SetupError } from "./config";
-import { replay } from "./input";
-import { listen } from "./live";
-import { SocketFailure } from "./socket";
+import { replay } from "./slack/input";
+import { listen } from "./slack/live";
+import { SocketFailure } from "./slack/socket";
 import { StateError } from "./state";
 import { cueInvocation, einCommand } from "./cli-invocation";
-import { runSniffer } from "./sniffer";
+import { runSniffer } from "./memory/sniffer";
 
 const help = `Ein (아인) — Slack orchestration and project memory
   ${einCommand} update
@@ -60,7 +60,7 @@ async function main(args: string[]) {
   }
   const configPath = process.env["EIN_CONFIG"] ?? "~/.config/ein/config.json";
   if (command === "cue" || command === "voice") {
-    const { cueCommand } = await import("./voice");
+    const { cueCommand } = await import("./cue/command");
     return cueCommand(args.slice(1));
   }
   if (command === "update") {
@@ -68,15 +68,15 @@ async function main(args: string[]) {
     return update(args.slice(1));
   }
   if (command === "slack") {
-    const { slackSessionCommand } = await import("./slack-session");
+    const { slackSessionCommand } = await import("./slack/session");
     return withShutdown(controller => slackSessionCommand(configPath, args.slice(1), controller));
   }
   if (command === "orchestration" || command === "task") {
-    const { orchestrationCommand, workerTask } = await import("./worker-task");
+    const { orchestrationCommand, workerTask } = await import("./orchestrator/worker-task");
     return command === "task" ? workerTask(args.slice(1)) : orchestrationCommand(args.slice(1));
   }
   if (command === "__omo-bridge") {
-    const { runOmoBridge } = await import("./herdr-omo");
+    const { runOmoBridge } = await import("./herdr/herdr-omo");
     return runOmoBridge(args.slice(1));
   }
   if (command === "sniffer") return runSniffer(args.slice(1));
@@ -84,13 +84,13 @@ async function main(args: string[]) {
     if (((command === "run" && ["claude", "codex", "agy"].includes(args[1] ?? "")) ||
         (command === "memory" && args[1] === "save" && !args.some(arg => arg === "--project" || arg.startsWith("--project=") || arg === "--global"))) &&
         process.stdin.isTTY && process.stderr.isTTY && !process.env.EIN_SNIFFER_EXPECT_PROJECT && !process.env.EIN_SNIFFER_ROLE && !process.env.EIN_SNIFFER_DELEGATION) {
-      const { hasMemoryEngine, connectFirstFolder } = await import("./setup-folders");
+      const { hasMemoryEngine, connectFirstFolder } = await import("./setup/folders");
       if (hasMemoryEngine()) await connectFirstFolder();
     }
     return runSniffer(args);
   }
   if (command === "setup") {
-    const { setup } = await import("./setup");
+    const { setup } = await import("./setup/setup");
     return setup(configPath, args.slice(1));
   }
   if (args.length !== 1 || !["check", "listen", "replay", "orchestrate"].includes(command)) {

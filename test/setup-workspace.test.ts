@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const prepare = 'import {prepareSetupWorkspace} from "./src/setup-workspace"; console.log(await prepareSetupWorkspace("Ein-ATEST", new AbortController().signal));';
+const prepare = 'import {prepareSetupWorkspace} from "./src/setup/workspace"; console.log(await prepareSetupWorkspace("Ein-ATEST", new AbortController().signal));';
 
 async function provision(env: NodeJS.ProcessEnv) {
   const child = Bun.spawn([process.execPath, "--no-env-file", "-e", prepare], { env, stdout: "pipe", stderr: "inherit" });

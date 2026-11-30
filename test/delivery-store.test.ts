@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DeliveryStore } from "../src/delivery-store";
+import { DeliveryStore } from "../src/slack/delivery-store";
 
 let directory: string;
 let db: Database;

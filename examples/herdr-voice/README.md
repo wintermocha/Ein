@@ -1,8 +1,8 @@
-# Ein Cue · Herdr TUI 음성 입력 샘플 v0.2
+# Ein Cue · Herdr 음성 입력 설정 예제
 
-**최대 2분 녹음 → 선택한 STT → 같은 제공업체의 가벼운 CLI 모델로 문장 정리 → Herdr에 프롬프트 제출**을 실행하는 Bun/TypeScript 예제입니다. Enter로 녹음을 일찍 끝낼 수 있습니다. 기본 전송은 `herdr agent prompt`이며, config에서 `herdr pane send-text`와 검토창 사용 여부를 선택합니다.
+Ein Cue는 최대 2분간 녹음한 음성을 선택한 STT로 전사하고, CLI 모델로 문장을 정리해 Herdr에 전달합니다. Enter로 녹음을 일찍 끝낼 수 있습니다. 설정에서 전송 방식과 검토창 사용 여부를 선택할 수 있습니다.
 
-원본 ZIP의 Ein 기준 커밋은 `77380ac0924a8d7e7bf214dd08defda4568bb4c4`입니다. Ein에는 전체 패치를 적용한 뒤 이 폴더의 실행 코드를 `ein cue`에 연결했습니다. 음성 입력은 Sniffer worker를 실행하거나 메모리를 수정하지 않습니다.
+Cue의 구현은 저장소의 `src/cue/`에 있습니다. 음성 입력은 Sniffer worker를 실행하거나 메모리를 수정하지 않습니다.
 
 ## Ein에서 바로 사용하기
 
@@ -12,14 +12,14 @@ Ein 설치 또는 업데이트 시 Ein Cue를 켜면 사용 중인 Herdr 에이�
 ein cue enable
 ```
 
-설치본의 예제 설정과 플러그인은 `${EIN_HOME:-$HOME/.ein}/share/herdr-voice`에 있습니다. 이 폴더를 `herdr plugin link`에 넘기면 팝업에서 설치된 Ein을 실행합니다. 아래 독립 샘플 명령은 소스의 `examples/herdr-voice` 폴더에서 실행하세요.
+아래 명령은 예제 설정이 있는 폴더에서 실행하세요. 설치본에서는 `${EIN_HOME:-$HOME/.ein}/share/herdr-voice`, 소스 체크아웃에서는 `examples/herdr-voice`입니다. 소스에서 실행할 때는 저장소 루트에서 `bun install --frozen-lockfile`을 실행한 뒤, 예제 폴더에서 `ein cue` 대신 `bun ../../src/cli.ts cue`를 사용하세요.
 
 ## 1. API 크레딧 없이 시작하기
 
 API·마이크·Herdr가 필요 없는 데모:
 
 ```sh
-bun voice.ts demo
+ein cue demo
 ```
 
 demo는 미리 작성한 전사·정리 예시입니다. 실제 품질 측정이나 모델 호출은 수행하지 않습니다.
@@ -28,7 +28,7 @@ Codex 사용자 설정 시작:
 
 ```sh
 cp config.codex.example.json voice.local.json
-bun voice.ts doctor --config voice.local.json
+ein cue doctor --config voice.local.json
 ```
 
 Claude는 `config.example.json`, Antigravity는 `config.agy.example.json`을 복사하세요. 세 기본 예제 모두 **로컬 Whisper 전사 + 해당 CLI로 텍스트 정리**입니다. 공개 STT API 키·크레딧을 요구하지 않습니다. 텍스트 정리는 CLI의 기존 인증 방식을 따릅니다. 제품 계정 로그인이라면 해당 계정 한도가, API 키 인증이라면 해당 API의 과금·한도가 적용됩니다.
@@ -56,7 +56,7 @@ Claude는 `config.example.json`, Antigravity는 `config.agy.example.json`을 복
 ## 2. 녹음: 최대 120초, Enter로 종료
 
 ```sh
-bun voice.ts record --config voice.local.json
+ein cue record --config voice.local.json
 ```
 
 - **Enter:** 녹음을 마무리하고 전사·정리로 진행합니다.
@@ -66,9 +66,9 @@ bun voice.ts record --config voice.local.json
 이전 v0.1의 8초는 고정 녹음 시간이었습니다. v0.2의 `recording.maxSeconds`는 **상한**이므로 2분 내내 기다릴 필요가 없습니다. 1~120초로 조정할 수 있습니다.
 
 ```sh
-bun voice.ts record --config voice.local.json --max-seconds 120
-bun voice.ts file --config voice.local.json --audio /absolute/path/recording.wav
-bun voice.ts text --config voice.local.json --text-file /absolute/path/transcript.txt
+ein cue record --config voice.local.json --max-seconds 120
+ein cue file --config voice.local.json --audio /absolute/path/recording.wav
+ein cue text --config voice.local.json --text-file /absolute/path/transcript.txt
 ```
 
 `text`는 STT를 생략합니다. `cleanup.kind: "none"`이면 정리 모델도 호출하지 않습니다. 이전 `recording.seconds`/`--seconds`는 최대 길이를 지정하는 별칭으로 지원합니다. 새 이름과 동시에 지정하면 오류입니다. 비대화형 실행에는 Enter 조기 종료가 없어 설정 상한까지 녹음합니다. `timeoutMs`는 전사·정리 단계의 실행 상한으로, 녹음 길이와 별개입니다.
@@ -88,7 +88,7 @@ F8과 플러그인 녹음은 전달 방식을 생략하면 `pane-send-text`로 �
 
 ```sh
 herdr agent list
-bun voice.ts record --config voice.local.json --target YOUR_PANE_ID
+ein cue record --config voice.local.json --target YOUR_PANE_ID
 ```
 
 검토하려면 `herdr.review: true` 또는 `--review`를 지정하세요. 선택한 delivery에 따라 `s`(제출) 또는 `p`(삽입)가 표시됩니다. `e`는 수정, `q`/빈 응답은 취소입니다. 수정 시 여러 줄을 입력하고 마지막 줄에 `.` 하나를 넣습니다. 검토 모드는 대화형 터미널이 필요합니다.
@@ -97,7 +97,7 @@ bun voice.ts record --config voice.local.json --target YOUR_PANE_ID
 
 ### Herdr popup
 
-이 폴더에 `voice.local.json`을 준비한 뒤:
+소스 체크아웃에서 플러그인을 시험하려면 이 폴더에 `voice.local.json`을 준비하세요. 설치본의 플러그인은 `ein cue`의 기본 설정인 `~/.config/ein/voice.json`을 사용합니다.
 
 ```sh
 herdr plugin link /absolute/path/to/herdr-voice
@@ -114,7 +114,7 @@ manifest가 들어 있는 폴더를 link합니다. popup을 열 때 대상 agent
 | `codex` | `gpt-6-luna` | `low` | `fast` |
 | `agy` | `gemini-4-hydrogen-low` | 모델명에 low 포함 | 제품 기본값 |
 
-실제 메모리 에이전트 코드와 대조한 **현재 기본값의 복사본**을 `memory-profiles.ts`가 관리합니다. Ein 소스에서 실행하는 테스트는 원본과의 일치를 확인합니다. 실행 중인 메모리 세션을 읽거나 메모리 에이전트에게 정리를 맡기지 않습니다. 향후 메모리 기본값 변경 시 이 복사본도 갱신해야 합니다.
+실제 메모리 에이전트 코드와 대조한 **현재 기본값의 복사본**을 `src/cue/memory-profiles.ts`가 관리합니다. Ein 소스에서 실행하는 테스트는 원본과의 일치를 확인합니다. 실행 중인 메모리 세션을 읽거나 메모리 에이전트에게 정리를 맡기지 않습니다. 향후 메모리 기본값 변경 시 이 복사본도 갱신해야 합니다.
 
 ```json
 "cleanup": {
@@ -205,17 +205,7 @@ Gemini CLI JSON의 response를 읽으려면 `output: "gemini-json"`을 선택합
 
 ## 8. 적용·검증·한계
 
-ZIP을 푼 폴더에서 독립 실행할 수 있습니다. 현재 Ein에는 이미 전체 패치가 반영되어 있습니다. 아래는 원본 ZIP을 당시의 Ein 소스에 적용하는 절차입니다. **패치 하나만** 선택하세요.
-
-- 처음 적용: `ein-herdr-voice.patch` (기준 Ein 커밋에서 적용).
-- 앞서 받은 v0.1을 적용한 상태: `update-from-v0.1.patch`.
-
-```sh
-git apply --check /absolute/path/ein-herdr-voice-sample/ein-herdr-voice.patch
-git apply /absolute/path/ein-herdr-voice-sample/ein-herdr-voice.patch
-```
-
-기존 `voice.local.json`은 덮어쓰지 않습니다. 이전 모델/8초를 명시했다면 override로 남으므로 새 기본값을 쓰려면 설정을 갱신하세요. 패치는 ZIP에 포함되며 저장소 예제 폴더에 중복 저장하지 않습니다.
+원본 ZIP의 구현은 Ein에 통합됐습니다. 소스 체크아웃에서는 저장소 루트에서 다음 명령으로 Cue를 포함한 전체 타입 검사와 테스트를 실행하세요.
 
 ```sh
 bun install --frozen-lockfile

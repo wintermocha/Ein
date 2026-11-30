@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { setImmediate } from "node:timers/promises";
-import { Checkpoints } from "../src/checkpoints";
+import { Checkpoints } from "../src/slack/checkpoints";
 
 function setup(cursor?: string, limitEnd?: number) {
   const attempts: {

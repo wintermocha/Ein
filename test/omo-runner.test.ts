@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HerdrRunner, type SessionRef } from "../src/runners";
+import { HerdrRunner, type SessionRef } from "../src/herdr/runners";
 
 let folder: string;
 let stateDir: string;

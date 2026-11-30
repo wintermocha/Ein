@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { JobQueue } from "./job-queue";
-import { AttachedInbox } from "./attached-inbox";
-import { route, type Policy, type RoutedEvent } from "./routing";
+import { JobQueue } from "./orchestrator/job-queue";
+import { AttachedInbox } from "./slack/attached-inbox";
+import { route, type Policy, type RoutedEvent } from "./slack/routing";
 
 type Thread = { readonly channel: string; readonly threadTs: string };
 type Identity = { readonly team: string; readonly botUser: string };

@@ -24,6 +24,30 @@
 
 ## 에이전트 실행 흐름
 
+### 열려 있는 아인에 연결하기 · `ein slack connect`
+
+Task Verification을 켜면 아인(메인 세션)은 목표와 완료 조건을 정해 업무를 위임합니다. 수신기가 작업을 접수하는 순간 아인은 다음 요청을 받을 수 있습니다. 프로젝트 워커가 답변을 작성하고 Task Runner가 검수를 마치면 Slack 발송기가 원래 대화에 답합니다.
+
+```mermaid
+flowchart TD
+    S["요청자 · Slack DM 또는 스레드"] --> R["Slack 수신기"]
+    R --> M["아인 · 메인 세션"]
+    M -->|"목표와 완료 조건 위임"| Q["수신기 · 작업과 답장 목적지 저장"]
+    Q -->|"접수 완료"| B["아인 · 다음 요청 수신 가능"]
+    Q --> T["Task Runner · 작업 실행과 검수"]
+    T -->|"프로젝트 기억을 요청한 작업만 조회"| G[("Sniffer · 프로젝트 기억")]
+    T --> W["프로젝트 워커 · 작업 수행과 답변 작성"]
+    W -->|"결과 제출"| T
+    T -->|"판단이 필요할 때"| V["별도 Verifier Session · 기본은 메인과 같은 모델"]
+    V -->|"판정과 근거"| T
+    T -->|"승인된 답변"| D["Slack 발송기"]
+    D -->|"원래 DM 또는 스레드"| S
+```
+
+[위임 전후 비교와 검수·재작업 상세 흐름](docs/task-verification/README.md) · [활성화와 모델 설정](docs/slack-cli.md#task-verification)
+
+### 프로젝트별 세션에 배정하기 · `ein orchestrate`
+
 ![소유자의 Slack 요청은 대화 담당 세션으로 전달됩니다. 프로젝트가 모호하면 메인 세션이 배정을 돕고, 담당 세션은 필요에 따라 Sniffer 기억을 조회하거나 다른 프로젝트 세션에 작업을 맡깁니다. 결과는 원래 DM이나 스레드로 돌아옵니다.](docs/assets/agent-flow.png)
 
 ## Mac에 설치하기
@@ -94,9 +118,9 @@ Codex에서 이 저장소를 열고 **“`$ein-setup`으로 Slack 연결해 줘�
 
 herdr 밖에서도 연결할 수 있습니다. 같은 작업 폴더에서 `ein slack connect --session my-agent`를 실행해 둔 뒤, 열려 있는 에이전트에 “`ein slack next --session my-agent`로 메시지를 기다리고 답한 뒤 다시 기다려 줘”라고 요청하세요. 폴더의 위임 설정은 `ein orchestration status`로 확인하고 `ein orchestration disable`로 끕니다. [세션 연결 및 재시작 방법](docs/slack-cli.md#열어-둔-에이전트와-slack-대화하기)
 
-### Slack에서 프로젝트 작업 맡기기
+위임한 작업이 끝날 때까지 메인 에이전트가 기다리지 않고 바로 다음 Slack 요청을 받으려면 온보딩이나 설정에서 **Task Verification**을 켜세요. 연결된 에이전트가 `ein slack delegate`로 목표와 완료 조건을 넘기면, 백그라운드의 Task Runner가 작업 실행·완료 조건 검수·필요 시 보완 재작업을 마친 뒤 원래 DM이나 스레드에 대신 답장합니다. [Task Verification 상세 가이드](docs/task-verification/README.md) · [활성화와 모델 설정](docs/slack-cli.md#task-verification)
 
-열려 있는 아인이 작업을 위임한 직후 다음 Slack 요청을 받으려면 온보딩에서 **Task Verification**을 켠다. Task Runner가 완료 조건을 확인하고 필요한 보완 작업을 맡긴 뒤 원래 대화에 답한다. [활성화와 검수 모델 설정](docs/slack-cli.md#task-verification)
+### Slack에서 프로젝트 작업 맡기기
 
 1. Mac에 `herdr`와 사용할 실행기 하나(`claude`, `codex`, `omo`)를 설치해 터미널의 `PATH`에 둡니다.
 2. 온보딩으로 만든 `~/.config/ein/config.json`(별도 지정 시 `EIN_CONFIG`)에 아래 두 필드를 추가합니다. 이 예제는 `codex`로 `ein` 프로젝트를 여는 설정입니다. `path`를 실제 프로젝트 폴더의 절대 경로로 바꾸세요.

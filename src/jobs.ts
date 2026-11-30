@@ -26,7 +26,9 @@ function readJobs(config: Config, id?: number): InspectedJob[] {
   if (!hasPrivateStateFile(config.stateFile)) return [];
   using db = new Database(config.stateFile, { readonly: true, strict: true });
   try {
+    db.exec("PRAGMA busy_timeout = 200");
     return db.transaction(() => {
+      if (!db.query("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return [];
       checkReceiverIdentity(db, config.team, config.botUser);
       if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jobs'").get()) return [];
       const select = `SELECT j.id, j.project, j.status, j.stage, j.attempt, j.reason, j.sessionId,
@@ -44,7 +46,7 @@ function readJobs(config: Config, id?: number): InspectedJob[] {
     }).deferred();
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
-      throw new StateError("상태 파일이 잠겨 있습니다. 수신기가 최신 버전인지 확인한 뒤 다시 조회하세요.");
+      throw new StateError("상태 파일이 잠겨 있습니다. 잠시 후 다시 조회하세요. 문제가 계속되면 수신기 버전을 확인하세요.");
     }
     throw error;
   }
@@ -76,7 +78,8 @@ function details(job: InspectedJob): string {
   if (job.hasAnswer) lines.push("결과: 답장 작성 완료");
   if (job.sessionId) lines.push(`세션: ${job.sessionId}${job.paneId ? ` (pane ${job.paneId})` : ""}`);
   const purpose = job.questionDelivery ? "질문" : "답장";
-  const destination = job.threadTs ? `채널 ${job.channel} / 스레드 ${job.threadTs}` : `DM ${job.channel}`;
+  const channel = `${job.channel.startsWith("D") ? "DM" : "채널"} ${job.channel}`;
+  const destination = job.threadTs ? `${channel} / 스레드 ${job.threadTs}` : channel;
   lines.push(`Slack 전송: ${delivery ? purpose + " " + deliveryLabels[delivery.status] : "전송 기록 없음"}`,
     `Slack 대화: ${destination}`);
   if (job.status === "held") {
@@ -110,7 +113,7 @@ export function jobsCommand(configPath: string, args: string[]): void {
   const jobs = readJobs(loadConfig(configPath), id);
   if (id !== undefined) {
     const [job] = jobs;
-    if (!job) throw new SetupError(`작업 #${id}을 찾을 수 없습니다.`);
+    if (!job) throw new SetupError(`작업 #${id} 정보를 찾을 수 없습니다.`);
     console.log(details(job));
   } else if (jobs.length) {
     console.log("번호\t프로젝트\t상태");

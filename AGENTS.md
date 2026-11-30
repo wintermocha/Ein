@@ -8,7 +8,7 @@
 | Antigravity | `agy/` | `agy/improve-memory-search` |
 | Codex | `codex/` | `codex/improve-memory-search` |
 
-변경 사항은 작업 브랜치에 커밋한다. 관련 테스트와 diff를 확인한 뒤 GitHub에서 `dev`를 대상으로 PR을 연다. PR 본문에 관련 이슈 번호, 변경 내용, 검증 결과를 적고 PR을 통해 `dev`에 병합한다.
+변경 사항은 작업 브랜치에 커밋한다. 관련 테스트와 diff를 확인한 뒤 GitHub에서 `dev`를 대상으로 PR을 연다. PR 본문에 관련 이슈 번호, 변경 내용, 검증 결과를 적는다. Codex는 열린 PR 링크와 검증 결과를 사용자에게 보고하고 작업을 마친다. 병합은 사용자가 진행한다.
 
 ## 하위 에이전트에 작업 맡기기
 

@@ -55,9 +55,12 @@ Codex에서 이 저장소를 열고 `$ein-setup`으로 연결을 요청하면 �
 
 ### Task Verification
 
-[위임 전후 비교와 검수·재작업 흐름도](task-verification/README.md)
+`ein slack connect` 세션이 요청을 비동기로 위임한 뒤 바로 다음 Slack 메시지를 받을 수 있게 하는 기능이다. 백그라운드의 **Task Runner**가 워커 실행, 자동 검사·독립 검수, 최대 2회 재작업을 거쳐 원래 DM이나 스레드에 대신 회신한다. 위임 전후 비교, 명세 전체 필드, 모드별 예시, 검수·이관 규칙과 제약 사항은 [Task Verification 상세 가이드](task-verification/README.md)에서 확인한다.
 
-`ein setup`과 `ein setup --slack`에서 Task Verification을 켤지 선택한다. 기존 설치에서는 `EIN_CONFIG` 파일(기본 `~/.config/ein/config.json`)에 다음 속성을 추가하고 같은 폴더와 세션 이름으로 `ein slack connect`를 다시 시작한다.
+#### 활성화와 설정
+
+- **새로 연결할 때:** `ein setup` 또는 `ein setup --slack` 진행 중 활성화 여부를 선택한다. 비대화형으로 확정할 때는 `ein setup --confirm <사용자 ID> --task-verification on|off`를 사용한다.
+- **기존 설치에서 켤 때:** `EIN_CONFIG` 파일(기본 `~/.config/ein/config.json`)에 아래 설정을 추가한 뒤, 같은 폴더와 세션 이름으로 `ein slack connect`를 다시 시작한다.
 
 ```json
 {
@@ -67,7 +70,22 @@ Codex에서 이 저장소를 열고 `$ein-setup`으로 연결을 요청하면 �
 }
 ```
 
-`enabled`의 기본값은 `false`다. 켜면 아인이 `ein slack delegate RECEIPT --stdin`에 작업 명세를 보내고 다음 요청을 받을 수 있다. 명령은 접수한 작업 ID를 반환한다. 같은 접수 번호와 명세로 다시 호출하면 같은 ID를 돌려준다.
+`enabled`의 기본값은 `false`다.
+
+#### 검수 실행기와 모델 선택
+
+- **기본 동작(메인 세션 상속):** `verifierRunner`와 `verifierModel`을 생략하면 업무를 위임한 메인 세션과 같은 실행기·모델로 별도의 읽기 전용 Verifier Session을 연다. 아인이 현재 모델 ID를 알면 `ein slack delegate` 호출에 `--main-session claude 'opus[1m]'`처럼 전달하고, 모델 ID를 알 수 없으면 `models.claude`·`models.codex`·`models.omo` 설정과 해당 실행기의 기본값을 차례로 사용한다.
+- **메인 실행기 식별 순서:** 연결된 `herdr pane` → 위임 명령을 실행한 에이전트 환경 → `config.runner` → `codex` 순으로 식별하며, 위임 시점의 메인 설정을 저장해 재작업에도 그대로 유지한다.
+- **고정 설정:** 특정 검수기를 고정하려면 `taskVerification`에 예를 들어 `"verifierRunner": "claude", "verifierModel": "sonnet"`을 지정한다. `verifierModel`만 단독 지정하면 기존 설정과의 호환을 위해 `codex` 모델 ID로 해석한다. 읽기 전용 검수기는 `codex`, `claude`, `omo`를 지원하며, **Antigravity가 메인 세션이면 `verifierRunner`를 직접 지정해야 한다.**
+
+#### 주요 명령
+
+| 명령 | 용도 |
+| --- | --- |
+| `ein slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]` | 목표(`goal`)와 완료 조건(`checks`·`criteria`) JSON을 제출하고 작업 ID를 받은 뒤 즉시 다음 요청을 기다린다. 같은 접수 번호와 명세로 다시 호출하면 같은 작업 ID를 돌려준다. |
+| `ein slack task status ID` | 시도별 자동 검사·검수 모델의 판정 근거와 Slack 발송 상태(`delivery`)를 조회한다. |
+
+아래는 프로젝트 기억을 조회해 정성 검수까지 요청하는 위임 명세 예시다. `project`를 생략하면 연결한 폴더를 사용한다.
 
 ```json
 {
@@ -78,17 +96,12 @@ Codex에서 이 저장소를 열고 `$ein-setup`으로 연결을 요청하면 �
 }
 ```
 
-`project`는 설정에 등록된 ID이며 생략하면 연결한 폴더를 사용한다. `memoryQuery`는 등록 프로젝트의 Sniffer에서 검색한 근거를 작업 세션과 검수 세션에 제공한다. 작업 실행기는 대상 폴더의 위임 설정, config의 `runner`, `codex` 순으로 선택한다. `mode`의 기본값은 `read`다. `write`는 Git 루트에서 작업별 브랜치와 worktree를 만들고 검수한 커밋을 답장에 포함한다. 원본 브랜치에 반영할 때 이 커밋을 사용한다.
+#### 동작 요약
 
-파일 존재나 특정 문구만 확인하면 되는 요청에는 `"checks": [{"path":"CHANGELOG.md","contains":"Task Verification"}]`처럼 완료 조건을 지정한다. Task Runner가 직접 확인한 사실로 회신한다. 설명이나 정성 판단이 필요한 요청에는 `criteria`를 지정한다. 자동 검사를 통과하면 별도의 읽기 전용 Verifier Session이 기준별 근거와 요청자용 답변을 검수한다.
-
-기본 검수 모델은 업무를 위임한 메인 세션을 따른다. 아인이 현재 모델 ID를 알면 위임 명령에 `--main-session claude 'opus[1m]'`처럼 실행기와 모델을 전달한다. 모델 ID를 알 수 없으면 메인 실행기의 Ein 설정(`models.claude`, `models.codex`, `models.omo`)과 해당 실행기의 기본값을 차례로 사용한다. 실행기는 연결한 herdr pane 또는 위임 명령을 실행한 에이전트 환경으로 식별한다. 이름만 있는 세션에서 실행기도 알 수 없으면 config의 `runner`를 사용하며, 이 값도 없으면 Codex를 사용한다. Task Runner는 위임할 때의 메인 설정을 저장해 재작업에도 사용한다.
-
-검수기를 고정하려면 `taskVerification`에 예를 들어 `"verifierRunner": "claude", "verifierModel": "sonnet"`을 추가한다. 예전 설정처럼 `verifierModel`만 지정하면 Codex의 모델 ID로 해석한다. 메인 모델을 따라가려면 이 두 속성을 생략한다. 읽기 전용 검수 실행기는 Codex, Claude, OMO를 지원한다. Antigravity가 메인이면 `verifierRunner`로 검수 실행기를 지정한다.
-
-Task Runner는 한 번에 한 작업을 실행한다. 보완할 수 있으면 실패한 기준을 담아 최대 두 번 재작업을 맡긴다. 같은 실패가 반복되거나 추가 판단이 필요하면 새 접수 번호로 아인의 수신함에 돌려보낸다. 검수기 실행 오류는 워커를 다시 실행하지 않고 검수만 한 번 더 시도한다. 승인된 답변은 최초 DM 또는 스레드의 기존 발송 대기열로 들어간다. 수신기가 중단되면 같은 세션으로 재연결한다. 실행 중이던 작업은 아인이 확인하고, 아직 시작하지 않은 작업은 설정이 켜져 있으면 이어서 처리한다.
-
-`ein slack task status ID`로 시도별 자동 검사와 검수 모델의 판정 근거를 확인한다. `phase: approved`는 검수 통과, `delivery: sent`는 Slack 게시 확인을 뜻한다. 발송 결과가 불확실하면 기존 발송기가 대화 기록과 대조하며, 확인할 수 없으면 `held`로 남긴다.
+- **실행기와 작업 모드:** 작업 실행기는 대상 폴더의 위임 설정(`ein orchestration`), config의 `runner`, `codex` 순으로 선택한다. `mode`의 기본값은 `read`이며, `write`는 Git 루트에서 작업별 브랜치와 worktree를 만들고 검수한 커밋 해시를 답장에 포함한다.
+- **2단계 검수:** 파일 존재·문구 확인(`checks`)만 있으면 검수 모델 호출 없이 Task Runner가 직접 확인한 사실로 회신한다. 설명이나 정성 판단(`criteria`)이 있으면 자동 검사를 통과한 뒤 읽기 전용 Verifier Session이 근거와 답변을 검수한다.
+- **재작업과 이관:** Task Runner는 한 번에 한 작업을 처리한다. 보완할 수 있으면 실패한 기준을 담아 최대 두 번(총 3회 시도) 재작업을 맡기고, 같은 실패가 반복되거나 상위 판단이 필요하면 새 접수 번호로 에이전트 수신함에 돌려보낸다. 검수기 실행 오류는 워커를 다시 실행하지 않고 검수만 한 번 더 시도한다.
+- **발송과 재시작 복구:** 승인된 답변은 원래 DM 또는 스레드의 발송 대기열로 들어가며, `ein slack task status ID`에서 `phase: approved`와 `delivery: sent`로 완료 여부를 확인한다. 수신기가 중단됐다면 같은 폴더와 세션으로 `ein slack connect`를 재시작한다. 실행 중이던 작업은 에이전트가 직접 확인하도록 돌려보내고, 대기 중이던 작업은 설정이 켜져 있으면 이어서 처리한다.
 
 ## 수동 설정과 기존 설치 업그레이드
 

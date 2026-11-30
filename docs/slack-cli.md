@@ -53,6 +53,38 @@ Codex에서 이 저장소를 열고 `$ein-setup`으로 연결을 요청하면 �
 
 `ein task`는 Codex·OMO에서 진행 이벤트가 15분간 끊기면 경과 시간과 마지막 이벤트를 표준 오류로 한 번 알린다. 새 이벤트가 오면 다음 무응답 구간을 다시 잰다. Claude는 중간 이벤트를 제공하지 않아 15분 뒤 경과 시간만 알린다. 경고 후에도 작업은 계속된다. 기본 최대 실행 시간은 60분이며, 기한을 넘기면 워커 프로세스 그룹을 종료하고 실패를 반환한다. 두 값은 밀리초 단위의 환경변수 `EIN_TASK_SILENCE_MS`와 `EIN_TASK_TIMEOUT_MS`로 조정한다. 예를 들어 최대 두 시간을 허용하려면 `EIN_TASK_TIMEOUT_MS=7200000 ein task "전체 테스트를 실행해 줘"`를 사용한다.
 
+### Task Verification
+
+`ein setup`과 `ein setup --slack`에서 Task Verification을 켤지 선택한다. 기존 설치에서는 `EIN_CONFIG` 파일(기본 `~/.config/ein/config.json`)에 다음 속성을 추가하고 같은 폴더와 세션 이름으로 `ein slack connect`를 다시 시작한다.
+
+```json
+{
+  "taskVerification": {
+    "enabled": true,
+    "verifierModel": "gpt-6.2-sol"
+  }
+}
+```
+
+`enabled`의 기본값은 `false`다. 켜면 아인이 `ein slack delegate RECEIPT --stdin`에 작업 명세를 보내고 다음 요청을 받을 수 있다. 명령은 접수한 작업 ID를 반환한다. 같은 접수 번호와 명세로 다시 호출하면 같은 ID를 돌려준다.
+
+```json
+{
+  "project": "ein",
+  "goal": "지난번에 결정한 배포 방식을 알려줘",
+  "memoryQuery": "배포 방식",
+  "criteria": ["선택한 배포 방식과 결정 근거가 프로젝트 기억에 부합한다"]
+}
+```
+
+`project`는 설정에 등록된 ID이며 생략하면 연결한 폴더를 사용한다. `memoryQuery`는 등록 프로젝트의 Sniffer에서 검색한 근거를 작업 세션과 검수 세션에 제공한다. 작업 실행기는 대상 폴더의 위임 설정, config의 `runner`, `codex` 순으로 선택한다. `mode`의 기본값은 `read`다. `write`는 Git 루트에서 작업별 브랜치와 worktree를 만들고 검수한 커밋을 답장에 포함한다. 원본 브랜치에 반영할 때 이 커밋을 사용한다.
+
+파일 존재나 특정 문구만 확인하면 되는 요청에는 `"checks": [{"path":"CHANGELOG.md","contains":"Task Verification"}]`처럼 완료 조건을 지정한다. Task Runner가 직접 확인한 사실로 회신한다. 설명이나 정성 판단이 필요한 요청에는 `criteria`를 지정한다. 자동 검사를 통과하면 별도의 읽기 전용 Codex Verifier Session이 기준별 근거와 요청자용 답변을 검수한다. `verifierModel`을 생략하면 `gpt-6.2-sol`을 사용한다. 다른 모델을 쓰려면 해당 Codex CLI 계정에서 사용할 수 있는 모델 ID를 입력한다.
+
+Task Runner는 한 번에 한 작업을 실행한다. 보완할 수 있으면 실패한 기준을 담아 최대 두 번 재작업을 맡긴다. 같은 실패가 반복되거나 추가 판단이 필요하면 새 접수 번호로 아인의 수신함에 돌려보낸다. 검수기 실행 오류는 워커를 다시 실행하지 않고 검수만 한 번 더 시도한다. 승인된 답변은 최초 DM 또는 스레드의 기존 발송 대기열로 들어간다. 수신기가 중단되면 같은 세션으로 재연결한다. 실행 중이던 작업은 아인이 확인하고, 아직 시작하지 않은 작업은 설정이 켜져 있으면 이어서 처리한다.
+
+`ein slack task status ID`로 시도별 자동 검사와 검수 모델의 판정 근거를 확인한다. `phase: approved`는 검수 통과, `delivery: sent`는 Slack 게시 확인을 뜻한다. 발송 결과가 불확실하면 기존 발송기가 대화 기록과 대조하며, 확인할 수 없으면 `held`로 남긴다.
+
 ## 수동 설정과 기존 설치 업그레이드
 
 기존 설치에서 업그레이드할 때는 수신기를 종료한 뒤 `EIN_CONFIG`로 기존 설정 파일을 지정한다. 설정에서 `stateFile`을 생략했다면 기존 SQLite 파일의 절대 경로를 명시한다. 같은 스레드에서 작업을 이어가려면 DB와 그 옆의 `<stateFile>.orchestration/` 디렉터리, 등록한 프로젝트 ID와 작업 경로를 유지한다. 셸이나 서비스에 토큰을 등록했다면 환경변수 이름을 `EIN_APP_TOKEN`, `EIN_BOT_TOKEN`으로 바꾼다.

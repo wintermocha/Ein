@@ -6,11 +6,14 @@ import { z } from "zod";
 import { einCommand } from "./cli-invocation";
 import { SetupError } from "./config";
 import { ensurePrivateDirectory } from "./private-directory";
+import { taskSpec } from "./task-spec";
 
 const requestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("next"), client: z.string().min(1) }),
   z.strictObject({ kind: z.literal("read"), receipt: z.uuid() }),
   z.strictObject({ kind: z.literal("reply"), receipt: z.string().min(1), text: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("delegate"), receipt: z.uuid(), spec: taskSpec }),
+  z.strictObject({ kind: z.literal("task-status"), id: z.uuid() }),
 ]);
 export type SessionRequest = z.infer<typeof requestSchema>;
 type Handler = (request: SessionRequest, signal: AbortSignal) => Promise<string>;

@@ -28,6 +28,7 @@ const projectsSchema = z.unknown().refine(value => value !== null && typeof valu
   .pipe(z.record(projectId, projectSchema));
 export type Runner = z.infer<typeof runnerSchema>;
 export type Project = z.infer<typeof projectSchema>;
+export const defaultVerifierModel = "gpt-6.2-sol";
 
 const configSchema = z.strictObject({
   team: z.string().regex(/^T[A-Z0-9]+$/),
@@ -44,6 +45,7 @@ const configSchema = z.strictObject({
   herdrWorkspace: z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f]+$/u).optional(),
   runner: runnerSchema.optional(),
   models: sessionModels.optional(),
+  taskVerification: z.strictObject({ enabled: z.boolean(), verifierModel: modelId.optional() }).optional(),
   projects: projectsSchema.default({}),
 });
 

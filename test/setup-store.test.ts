@@ -37,6 +37,12 @@ test("fresh inspection leaves the config parent absent", () => {
   expect(existsSync(join(folder, "nested"))).toBe(false);
 });
 
+test.each([true, false])("persist the onboarding Task Verification choice %s across a restart", enabled => {
+  store.save({ appId: "AEIN", taskVerification: enabled });
+  new SetupStore(path).finish(install);
+  expect(loadConfig(path).taskVerification?.enabled).toBe(enabled);
+});
+
 test("resuming publishes a loadable config with private credentials and clears progress", () => {
   store.putToken("bot", "xoxb-fixture");
   const progress = { appId: "AEIN", owner, appTokenHash: "abcd0123".repeat(8) };

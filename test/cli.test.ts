@@ -141,6 +141,28 @@ test("jobs reports an empty installation and invalid or missing job numbers with
   expect(readdirSync(dir)).toEqual(["config.json"]);
 });
 
+test("jobs reads an empty private state file without initializing it", async () => {
+  const path = join(dir, "state.sqlite");
+  writeFileSync(path, "", { mode: 0o600 });
+  expect(await cli(["jobs"])).toEqual({ code: 0, out: "기록된 작업이 없습니다.\n", err: "" });
+  expect((await cli(["jobs", "show", "42"])).err).toContain("#42");
+  expect(await Bun.file(path).text()).toBe("");
+});
+
+test("jobs show identifies the original DM or channel for a threaded message", async () => {
+  const state = new ReceiverState(join(dir, "state.sqlite"), config.team, config.botUser, "orchestrate");
+  const policy = { ...config, blockedUsers: [], otherUserReplyRate: {} };
+  const message = { ts: "1732123456.123456", thread_ts: "1732123000.000001", user: config.ownerUser, text: "<@UBOT> status" };
+  try {
+    state.consume({ ...message, type: "message", channel_type: "im", channel: "DDM" }, policy);
+    state.consume({ ...message, type: "app_mention", channel_type: "channel", channel: "CROOM" }, policy);
+    expect((await cli(["jobs", "show", "1"])).out).toContain(`DM DDM / 스레드 ${message.thread_ts}`);
+    expect((await cli(["jobs", "show", "2"])).out).toContain(`채널 CROOM / 스레드 ${message.thread_ts}`);
+  } finally {
+    state.close();
+  }
+});
+
 test("jobs refuses to display a different Slack identity or a non-private state file", async () => {
   const path = join(dir, "state.sqlite");
   const state = new ReceiverState(path, config.team, "UOTHER");

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadVoiceConfig } from "../src/cue/config";
-import { transcribe } from "../src/cue/stt";
+import { loadVoiceConfig } from "../../src/cue/config";
+import { transcribe } from "../../src/cue/stt";
 
 const fixtureKey = "EIN_VOICE_INTEGRATION_TEST_KEY";
 const wav = Buffer.from("UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAABAA==", "base64");

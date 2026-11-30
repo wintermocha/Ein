@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const cli = join(import.meta.dir, "../src/cli.ts");
+const cli = join(import.meta.dir, "../../src/cli.ts");
 let root: string;
 let config: string;
 let keymap: string;

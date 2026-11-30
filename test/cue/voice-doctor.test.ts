@@ -17,7 +17,7 @@ afterEach(() => rmSync(directory, { recursive: true, force: true }));
 function invoke(command: "doctor" | "record", stt: object, cleanup: object, herdr = process.execPath) {
   const file = join(directory, "voice.json");
   writeFileSync(file, JSON.stringify({ recording: { binary: recorder }, stt, cleanup, herdr: { binary: herdr } }));
-  const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/cli.ts"), "cue", command, "--config", file], {
+  const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "../../src/cli.ts"), "cue", command, "--config", file], {
     env: { ...process.env, EIN_VOICE_TEST_MARKER: marker, EIN_VOICE_DOCTOR_TEST_KEY: "" },
   });
   return { code: run.exitCode, output: run.stdout.toString() + run.stderr.toString() };

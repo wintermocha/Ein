@@ -1,26 +1,26 @@
-# Claude Code native memory mod
+# Claude Code 네이티브 메모리 mod
 
-Ein / Sniffer v0.4.0의 Claude 연결은 **Claude Code가 관리하는 별도 native agent 대화**를 사용한다. TS mod가 주 세션의 관찰과 결과 전달을 조정하고, Go `sniffer bridge`가 프로젝트 범위·기억 파일·검색·Git 저장·중복 전달 이력을 처리한다. Claude 경로에 상주 Go HTTP worker나 `claude -p` 판단 프로세스는 없다.
+Ein / Sniffer v0.4.0의 Claude Code 연동은 **Claude Code가 직접 관리하는 별도 네이티브 에이전트 대화**를 사용합니다. TypeScript mod가 주 세션의 관찰 내용 전달과 기억 주입을 조정하고, Go `sniffer bridge`가 프로젝트 범위 확인, 기억 검색, Git 저장, 중복 전달 방지를 맡습니다. Claude 경로에는 상주 Go HTTP 워커나 `claude -p` 판단 프로세스를 따로 띄우지 않습니다.
 
 ## 먼저 알아둘 지원 범위
 
-이 어댑터는 일반적인 shell hook만으로 동작하는 플러그인이 아니다. 설치한 Claude Code의 **function hook/mod API**에 다음 기능이 있어야 한다.
+이 어댑터는 일반 shell hook만으로 동작하는 플러그인이 아닙니다. 설치된 Claude Code의 **function hook / mod API**에 아래 기능이 모두 들어 있어야 합니다.
 
 | 필요한 API | 사용하는 이유 |
-|---|---|
-| `$.agent.register`, `$.agent.spawn`, `$.agent.list` | 전용 agent 정의, 시작, 실제 host 소유권 확인 |
-| `$.session.send({to:{agentId},text})` | 같은 child 대화에 후속 관찰 추가 |
-| `agent.report` 및 `{consumed: ...}` | raw 보고서를 parent에 전달하기 전에 소비 |
+| --- | --- |
+| `$.agent.register`, `$.agent.spawn`, `$.agent.list` | 전용 에이전트 정의, 시작, 실제 호스트 소유권 확인 |
+| `$.session.send({to:{agentId},text})` | 같은 자식 대화에 후속 관찰 내용 추가 |
+| `agent.report` 및 `{consumed: ...}` | 원시 보고서를 부모에게 넘기기 전에 소비 |
 | `prompt.submit`, `turn.start`, `turn.step`, `tool.call`, `tool.run` | 현재 요청 식별, 모델 확인, 도구 권한과 주입 경계 처리 |
-| `session.compact`, `session.stop`, `turn.complete`, `session.end` | 취소, 압축, 세션 전환과 종료 처리 |
-| `$.tool.register`, `$.tool.call` | reader/writer 도구 등록 및 소유한 background task 중지 |
-| `$.process.run`, `$.session.messages`, `$.clock`, `$.env`, `$.fs.exists` | JSON bridge, 관찰, 시간 제한과 실행 파일 탐색 |
+| `session.compact`, `session.stop`, `turn.complete`, `session.end` | 취소, 압축, 세션 전환, 종료 처리 |
+| `$.tool.register`, `$.tool.call` | reader/writer 도구 등록 및 소유한 백그라운드 작업 중지 |
+| `$.process.run`, `$.session.messages`, `$.clock`, `$.env`, `$.fs.exists` | JSON bridge 호출, 대화 관찰, 시간 제한, 실행 파일 탐색 |
 
-mod API는 early access다. 이 패키지는 확인하지 않은 최소 Claude 버전을 선언하지 않는다. 아래의 `claude plugin validate`와 **설치본이 생성한 타입 정의** 확인이 실제 연결의 전제다. 이 환경에서는 Claude CLI 로그인 세션을 실행하지 못했으므로 native host의 실동작 검증은 완료했다고 주장하지 않는다.
+mod API는 early access 단계라 특정 최소 Claude 버전을 고정해 두지 않았습니다. 실제 연결 전에는 아래 `claude plugin validate` 검사와 설치본이 생성하는 TypeScript 타입 정의 확인이 필요합니다. 자동 테스트 환경에서는 실제 Claude 로그인 세션을 띄워 보지 못했으므로, 네이티브 호스트 실동작은 로그인된 Mac 환경에서 직접 확인해야 합니다.
 
 ## 설치와 실행
 
-Ein 통합 패키지가 mod를 함께 설치한다. [설치와 프로젝트 등록](../README.md)
+Ein 통합 설치 스크립트가 mod 파일도 함께 설치합니다. [설치와 프로젝트 등록](../README.md)
 
 ```text
 ~/.ein/bin/sniffer
@@ -28,7 +28,7 @@ Ein 통합 패키지가 mod를 함께 설치한다. [설치와 프로젝트 등�
 ~/.ein/memory/store/
 ```
 
-등록된 실제 프로젝트 디렉터리에서 실행한다.
+등록된 프로젝트 디렉터리로 이동해 아래 순서로 확인하고 실행하세요.
 
 ```sh
 export PATH="$HOME/.ein/bin:$PATH"
@@ -36,18 +36,18 @@ claude plugin validate "$HOME/.ein/adapters/claude-mod"
 claude --plugin-dir "$HOME/.ein/adapters/claude-mod"
 ```
 
-직접 빌드한 파일을 사용할 때는 경로만 지정할 수 있다.
+직접 빌드한 `sniffer` 바이너리를 쓸 때는 실행 파일 경로를 환경변수로 지정할 수 있습니다.
 
 ```sh
 export EIN_SNIFFER_BIN="/absolute/path/to/sniffer"
 claude --plugin-dir "/absolute/path/to/ein-sniffer/adapters/claude-mod"
 ```
 
-기본 설치 루트를 옮겼다면 `EIN_HOME`을 절대 경로로 설정한다. 실행 파일은 `EIN_SNIFFER_BIN`, `${EIN_HOME}/bin/sniffer` 또는 기본 `~/.ein/bin/sniffer`, 마지막으로 PATH의 `sniffer` 순으로 찾는다. 주 세션과 Go bridge가 같은 `EIN_HOME`을 상속해야 한다. launcher token·HTTP endpoint·run ID 환경 변수는 Claude mod에 필요하지 않다.
+기본 설치 경로를 바꿨다면 `EIN_HOME`을 절대 경로로 지정하세요. 실행 파일은 `EIN_SNIFFER_BIN`, `${EIN_HOME}/bin/sniffer`(기본 `~/.ein/bin/sniffer`), `PATH`의 `sniffer` 순서로 찾습니다. 주 세션과 Go bridge는 같은 `EIN_HOME`을 써야 합니다. Codex나 `agy`에서 쓰는 런처 토큰, HTTP 엔드포인트, run ID 환경변수는 Claude mod에서 필요하지 않습니다.
 
-기존 로그인은 Claude Code native agent가 그대로 사용한다. mod가 자격 증명 파일을 열거나 복사하는 방식은 아니다. 별도 API key나 별도 모델 제공자 설정을 요구하지 않는다. 모델 사용 자체에는 해당 계정의 이용 조건과 한도가 적용된다.
+인증은 Claude Code 네이티브 에이전트가 주 세션의 로그인 상태를 그대로 공유합니다. mod가 인증 파일을 읽거나 복사하지 않으며 별도 API 키 설정도 필요 없습니다. 모델 호출에는 해당 계정의 이용 조건과 한도가 적용됩니다.
 
-## 한 세션 안에서 일어나는 일
+## 세션 안에서 동작하는 순서
 
 ```mermaid
 flowchart TD
@@ -61,41 +61,41 @@ flowchart TD
   Mod --> Check["현재 요청 · revision 검증"]
   Check --> Bridge
   Check --> Main
-  Main --> Writer["명시적 저장 · 상향"]
+  Main --> Writer["명시적 저장 · 승격"]
   Writer --> Bridge
 ```
 
-1. 세션이 시작되면 mod는 reader 3개와 writer 2개, private agent type을 등록한다. 이 agent type은 주 모델의 일반 위임 목록에서 숨긴다.
-2. 사용자의 실제 프롬프트가 들어오면 Go `bridge begin`이 프로젝트와 요청 ID를 확정한다. mod는 현재 질문과 최근 주 대화·도구 결과의 제한된 관찰을 전달한다.
-3. 첫 요청은 `$.agent.spawn`으로 시작한다. 정상적으로 응답을 마친 agent는 이후 `$.session.send`로 재사용한다. 따라서 같은 child ID와 그 child의 대화 이력이 이어진다.
-4. child는 한국어·영어 검색어를 직접 정하고 필요하면 다시 검색한다. 검색 결과가 부족하면 다른 표현으로 검색할 수 있으며, `memory_read`의 `offset`/`limit`으로 본문 뒷부분도 읽을 수 있다. Go가 먼저 고정 후보 몇 개를 골라 그 안에서만 LLM을 판단시키는 방식은 아니다.
-5. child는 `inject` 또는 `none`과 기억 ID·revision만 보고한다. mod는 `agent.report`의 host 검토를 거친 뒤 보고서를 소비한다. raw JSON이나 child가 생성한 임의 문장은 주 세션으로 자동 전달하지 않는다.
-6. 다음 안전한 주입 지점에서 `bridge complete`가 프로젝트·요청·epoch·기억 revision을 다시 검사한다. 통과한 기억의 **저장된 본문**만 추가 context로 전달한다.
-7. 전달된 context가 실제 hook 결과에 남아 있으면 `ack emitted`, 제거·취소·오류로 전달 여부를 확신할 수 없으면 `ack uncertain`을 기록한다. 이 ACK는 모델이 읽고 이해했다는 증명은 아니다.
+1. 세션이 시작되면 mod가 reader 도구 3개, writer 도구 2개, 그리고 비공개 에이전트 타입을 등록합니다. 이 에이전트 타입은 주 모델의 일반 위임 목록에는 보이지 않습니다.
+2. 사용자가 프롬프트를 보내면 Go `bridge begin`이 프로젝트와 요청 ID를 확정합니다. mod는 현재 질문과 함께 최근 주 대화와 도구 결과를 크기에 맞게 추려 전달합니다.
+3. 첫 요청은 `$.agent.spawn`으로 시작합니다. 정상적으로 보고를 마친 에이전트는 이후 요청에서 `$.session.send`로 재사용하므로 같은 자식 ID와 대화 이력이 이어집니다.
+4. 자식 에이전트는 한국어·영어 검색어를 직접 정해 검색하고, 결과가 부족하면 다른 표현으로 다시 검색하거나 `memory_read`의 `offset`/`limit`으로 긴 본문을 나눠 읽습니다. Go가 먼저 몇 개 후보를 고정해 그 안에서만 고르게 하는 방식은 아닙니다.
+5. 자식 에이전트는 `inject` 또는 `none` 결정과 기억 ID·`revision`만 보고합니다. mod는 호스트의 `agent.report` 검토를 거친 뒤 보고서를 소비하므로, 원시 JSON이나 에이전트가 임의로 지어낸 문장이 주 세션에 그대로 들어가지는 않습니다.
+6. 다음 안전한 주입 시점에서 `bridge complete`가 프로젝트, 요청, epoch, 기억 `revision`을 다시 검증하고, 통과한 기억의 **저장소에 커밋된 본문**만 추가 컨텍스트로 전달합니다.
+7. 전달한 컨텍스트가 실제 hook 결과에 남아 있으면 `ack emitted`, 제거되거나 취소·오류로 전달 여부를 확인할 수 없으면 `ack uncertain`을 기록합니다(이는 전달 시도 기록이지 모델이 읽고 이해했다는 뜻은 아닙니다).
 
-주 세션이 Codex인지 Claude인지에 따라 서로 다른 제품의 인증을 섞지 않는다. 여기서는 `claude-haiku-5-5`, effort `medium`이 고정이다. 시작 결과와 각 child model step의 모델·effort를 검사하며 다른 모델로 조용히 바꾸지 않는다. 계정 또는 host 정책이 이를 지원하지 않으면 해당 회상을 사용하지 않고 주 세션을 계속 진행한다.
+주 세션이 Codex인지 Claude인지에 따라 서로 다른 제품의 인증을 섞지 않습니다. Claude 기억 에이전트는 `claude-haiku-5-5`, effort `medium`을 고정으로 사용합니다. 시작 결과와 매 step의 모델·effort를 검사해 다른 모델로 조용히 바뀌지 않도록 막으며, 계정이나 호스트 정책상 이 모델을 쓸 수 없으면 회상을 건너뛰고 주 세션만 계속 진행합니다.
 
-## 실제 주입 시점과 지연
+## 주입 시점과 대기 시간
 
-`prompt.submit`에서 보고서가 준비될 기회를 기본 **1,000ms** 둔다. `EIN_SNIFFER_PROMPT_WAIT_MS`를 0~5,000의 정수로 지정하면 이 대기 예산을 바꿀 수 있다. 잘못된 값은 기본 1,000ms를 사용하고 0은 초기 대기를 생략한다. 이 시간 내에 준비되지 않은 결과는 다음 실제 **주 세션의 `tool.run` 결과 경계**를 기다린다. Go bridge의 각 로컬 작업에는 별도로 2.5초 실행 제한이 있다. 설정·디스크 작업과 host scheduling의 지연 때문에 전체 훅 시간이 정확히 이 대기 예산으로 고정된다는 의미는 아니다.
+`prompt.submit` 단계에서는 보고서가 준비되기를 기본 **1,000ms**까지 기다립니다. `EIN_SNIFFER_PROMPT_WAIT_MS`에 0~5,000 사이의 정수를 넣으면 이 대기 시간을 바꿀 수 있습니다(잘못된 값은 기본 1,000ms 적용, 0은 초기 대기 생략). 이 시간 안에 준비되지 않으면 다음 **주 세션의 `tool.run` 결과 경계**에서 주입합니다. Go bridge 호출마다 별도로 2.5초 실행 제한이 걸려 있으며, 디스크 I/O나 호스트 스케줄링에 따라 실제 hook 소요 시간은 대기 예산보다 조금 더 걸릴 수 있습니다.
 
-이 정책에는 명확한 한계가 있다. 도구 없이 바로 답변을 마치는 턴은 늦게 도착한 기억을 이용하지 못할 수 있다. 종료된 답변에 기억을 넣기 위해 가짜 user message나 새 답변 턴을 만들지 않는다. 턴이 끝났다면 진행 중인 회상을 취소하고, 다음 사용자 요청에서 다시 검색한다.
+도구 호출 없이 답변이 바로 끝나는 턴은 늦게 도착한 기억을 반영하지 못할 수 있습니다. 이미 끝난 턴에 기억을 밀어 넣으려고 가짜 사용자 메시지를 보내거나 새 턴을 만들지는 않으며, 턴이 끝나면 진행 중인 회상을 취소하고 다음 사용자 요청 때 다시 검색합니다.
 
-새 프롬프트가 기존 턴 뒤에 대기 중일 때는 그 새 프롬프트의 기억을 기존 턴의 도구 결과에 넣지 않는다. 실제 `turn.start`와 연결된 owner turn이 맞아야 도구 경계에서 주입한다.
+새 프롬프트가 기존 턴 뒤에서 대기 중일 때, 새 프롬프트용 기억이 이전 턴의 도구 결과에 잘못 들어가지 않도록 실제 `turn.start`와 연결된 소유 턴이 일치할 때만 도구 경계에서 주입합니다.
 
-## 읽기와 저장의 역할 분리
+## 읽기와 저장 역할 분리
 
-| 실행 주체 | 허용하는 Sniffer 도구 | 금지하거나 위임하지 않는 동작 |
-|---|---|---|
-| 전용 memory agent | `memory_search`, `memory_read`, `memory_context` | Bash, 일반 파일 읽기, 웹 검색, 다른 agent 생성, 저장, 상향 |
-| 주 Claude 모델 | `memory_save`, `memory_promote` | memory-agent의 바인딩을 가장한 reader 호출 |
-| 다른 child agent | 없음 | 주 모델 전용 writer 호출 |
+| 실행 주체 | 허용하는 Sniffer 도구 | 제한되는 동작 |
+| --- | --- | --- |
+| 전용 기억 에이전트 | `memory_search`, `memory_read`, `memory_context` | Bash, 일반 파일 읽기, 웹 검색, 다른 에이전트 생성, 저장, 승격 |
+| 주 Claude 모델 | `memory_save`, `memory_promote` | 기억 에이전트 바인딩을 대신한 reader 호출 |
+| 다른 자식 에이전트 | 없음 | 주 모델 전용 writer 호출 |
 
-reader 도구는 실제 agent ID와 현재 request ID에 묶인다. 이름이 비슷한 일반 subagent를 전용 agent라고 신뢰하지 않는다. 첫 child 이벤트가 spawn의 반환보다 먼저 도착하는 경우에도 Claude가 제공하는 `type`, `spawnedBy`, 고유 launch name을 확인한다.
+reader 도구는 실제 에이전트 ID와 현재 요청 ID에 묶이므로, 이름이 비슷한 일반 서브에이전트가 기억 에이전트인 척 호출할 수 없습니다. 첫 자식 이벤트가 `spawn` 반환보다 먼저 들어오더라도 Claude가 제공하는 `type`, `spawnedBy`, 고유 launch name을 확인합니다.
 
-writer는 **`tool.run` 단계**에서 구현했다. `tool.call`에서 writer를 바로 실행하면 host의 permission check를 건너뛸 수 있으므로 그렇게 하지 않는다. `isReadOnly` 표시만을 권한 검사로 간주하지도 않는다. TS가 모든 child의 writer 호출을 차단하고 Go bridge가 `role:main`, agent ID 부재와 프로젝트 바인딩을 다시 확인한다.
+writer 도구는 `tool.call`이 아니라 **`tool.run` 단계**에서 실행합니다. `tool.call`에서 바로 실행하면 호스트의 권한 확인 절차를 건너뛸 수 있기 때문이며, `isReadOnly` 표시만 믿고 권한 검사를 생략하지도 않습니다. 또한 TS가 모든 자식 에이전트의 writer 호출을 막고, Go bridge에서도 `role:main`, 빈 `agent_id`, 프로젝트 바인딩을 한 번 더 확인합니다.
 
-저장 도구의 입력은 다음과 같다. 저장 내용과 범위 결정은 주 모델의 명시적 요청으로 처리하며 회상 agent가 자동 저장하지 않는다.
+저장 도구 입력 형식은 아래와 같습니다. 무엇을 어느 범위에 저장할지는 주 모델이 명시적으로 요청하며, 회상 에이전트가 자동으로 저장하지는 않습니다.
 
 ```json
 {
@@ -105,46 +105,44 @@ writer는 **`tool.run` 단계**에서 구현했다. `tool.call`에서 writer를 
 }
 ```
 
-위 Markdown은 필드 관계만 보이는 설명용 축약이다. 실제 유효 frontmatter는 샘플 기억과 [STORAGE.md](STORAGE.md)를 따른다. `memory_promote`는 `id`, `to`, `if_revision`, `request_id`, `apply`를 받는다. `apply:false`는 preview, `apply:true`는 전체 기억의 상향 적용이다. 부분 내용의 상향은 별도 CLI 절차를 사용한다.
+위 Markdown은 필드 관계만 보여 주는 축약 예시이며, 실제 유효한 frontmatter 형식은 샘플 기억과 [STORAGE.md](STORAGE.md)를 따릅니다. `memory_promote`는 `id`, `to`, `if_revision`, `request_id`, `apply`를 받습니다. `apply:false`는 미리보기, `apply:true`는 기억 전체를 상위 범위로 승격해 적용하는 옵션이며, 본문 일부만 떼어 승격할 때는 별도 CLI 절차를 사용합니다.
 
-## 관찰과 생명주기
+## 관찰 범위와 세션 생명주기
 
-주 세션 전체 기록을 매번 복사하지 않는다. 최근 메시지 최대 12개를 참고하고, 대화 내용에는 16,000 UTF-8 byte, 최근 도구 관찰에는 7,500 byte 예산을 둔다. 현재 질문은 8,192 byte로 제한하며, 잘린 입력에는 표시를 남긴다. 최근 내용을 먼저 보존한다. child의 native 대화에는 이전 요청의 관찰과 검색 경험이 쌓이지만, 새로운 요청에서 선택할 기억의 revision은 다시 읽도록 지시한다.
+주 세션의 전체 대화 기록을 매번 복사하지는 않습니다. 최근 메시지 최대 12개를 참고하며 대화 내용 16,000 UTF-8 바이트, 최근 도구 관찰 7,500 바이트, 현재 질문 8,192 바이트로 크기를 제한하고 잘린 부분에는 표시를 남깁니다(최신 내용을 우선 보존). 자식 에이전트의 네이티브 대화에는 이전 요청의 관찰과 검색 맥락이 쌓이지만, 새 요청에서 고를 기억의 `revision`은 매번 다시 읽도록 지시합니다.
 
-| 상황 | 처리 |
-|---|---|
-| 정상 report 완료 후 다음 질문 | 같은 native child에 새 관찰을 send |
-| 아직 검색 중인데 새 질문 도착 | 이전 요청 취소, 이전 child 은퇴, 새 child 시작 |
-| main turn 완료 또는 Stop | 아직 실행 중인 child 취소; 이미 응답한 child는 다음 질문에서 재사용 가능 |
-| 성공한 main compaction | epoch 초기화, 이전 child 은퇴, 다음 질문에서 새 child |
-| `/clear`, resume/branch 전환, 세션 종료 | 기존 바인딩과 큐 무효화, 해당 child 정리 |
-| mod reload | 이전 child를 새 요청에 임의 재연결하지 않고 은퇴 처리 |
-| 한 회상이 45초 초과 | 해당 child 은퇴와 요청 취소 |
-| TaskStop 실패 또는 늦은 report | 은퇴 ID를 계속 보관하여 도구 차단·report 소비 |
+| 상황 | 처리 방식 |
+| --- | --- |
+| 정상 보고 완료 후 다음 질문 | 같은 네이티브 자식 대화에 새 관찰 내용을 `session.send`로 전달 |
+| 아직 검색 중인데 새 질문 도착 | 이전 요청을 취소하고 이전 자식을 비활성화한 뒤 새 자식 시작 |
+| 메인 턴 완료 또는 Stop | 실행 중인 자식 취소(이미 응답을 마친 자식은 다음 질문에서 재사용) |
+| 메인 대화 압축(`session.compact`) 성공 | epoch 초기화, 이전 자식 비활성화, 다음 질문에서 새 자식 시작 |
+| `/clear`, resume/branch 전환, 세션 종료 | 기존 바인딩과 대기열 무효화, 해당 자식 정리 |
+| mod reload | 이전 자식을 임의로 재연결하지 않고 비활성화 처리 |
+| 단일 회상이 45초 초과 | 해당 자식 비활성화 및 요청 취소 |
+| `TaskStop` 실패 또는 늦은 보고 도착 | 종료된 에이전트 ID를 계속 기록해 두고 도구 차단 및 보고 소비 유지 |
 
-TaskStop은 mod가 시작한 agent ID만 대상으로 한다. 다른 subagent나 주 세션 전체를 중지하지 않는다. CLI 프로세스 종료에 따른 native child의 최종 정리는 Claude host의 생명주기에도 의존한다. Go bridge 프로세스는 각 JSON 작업이 끝나면 종료된다.
+`TaskStop`은 mod가 시작한 에이전트 ID만 대상으로 하므로 다른 서브에이전트나 주 세션 전체를 멈추지 않습니다. CLI 프로세스가 끝날 때 네이티브 자식을 최종 정리하는 과정은 Claude 호스트의 생명주기에도 의존하며, Go bridge 프로세스는 각 JSON 작업을 마칠 때마다 곧바로 종료됩니다.
 
-## 검증 결과와 직접 확인할 항목
+## 테스트 현황과 실환경 확인 순서
 
-2026-11-26 기준, `register.test.mjs`의 **21개 Node 계약 테스트**가 통과했다. 전용 모델·도구 제한, native 대화 재사용, 한국어/영어 재검색과 본문 paging, main-only writer와 host permission 순서, raw report 소비, safe handoff 및 uncertain ACK, 오래된 결과·새 프롬프트·압축·종료·timeout·잘못된 모델·UTF-8 예산·대기 설정·실패한 bridge 등을 검증한다.
+2026-11-26 기준 `register.test.mjs`의 **21개 Node 계약 테스트**가 모두 통과했습니다. 이 테스트는 전용 모델·도구 제한, 네이티브 대화 재사용, 한영 재검색과 본문 페이지 조회, 메인 전용 writer와 호스트 권한 순서, 원시 보고 소비, 안전한 주입과 `uncertain` ACK, 지난 요청·새 프롬프트·압축·종료·시간 초과·잘못된 모델·UTF-8 예산·대기 설정·bridge 실패 처리를 검증합니다.
 
 ```sh
 node --test adapters/claude-mod/hooks/register.test.mjs
 ```
 
-개발용 Node는 TypeScript type stripping을 지원해야 한다. 실제 mod runtime에는 Node나 npm 라이브러리를 로드하지 않는다. 테스트 파일의 `node:test`와 타이머는 테스트 harness 전용이다.
+개발 환경의 Node는 TypeScript type stripping을 지원해야 합니다. 실제 mod 런타임에서는 Node나 npm 라이브러리를 로드하지 않으며, 테스트 파일의 `node:test`와 타이머는 테스트 하네스에서만 사용합니다.
 
-공식 저장소의 현재 `claude-code.d.ts`를 대상으로 TypeScript의 `strict`, `noUncheckedIndexedAccess`, `lib:ES2023` 설정으로 검사했다. vendor API 선언을 제품에 복제해 넣지는 않는다. 이 검사는 실제 로그인된 Claude 세션, 설치본 mod validator, Haiku 5.5의 계정별 사용 가능 여부 또는 실제 응답 품질을 검증한 결과와 구분해야 한다.
+타입 검사는 공식 저장소의 현재 `claude-code.d.ts`를 대상으로 TypeScript `strict`, `noUncheckedIndexedAccess`, `lib:ES2023` 옵션을 적용해 통과했습니다(vendor API 선언을 제품 코드에 복사해 넣지는 않습니다). 이 계약 테스트와 타입 검사는 실제 로그인 세션에서의 동작이나 Haiku 5.5 계정 권한, 실제 회상 품질까지 대신 확인해 주지는 않으므로, 설치된 Claude CLI에서는 아래 순서로 직접 확인해 보세요.
 
-설치한 CLI에서 확인할 순서는 다음과 같다.
+1. `claude plugin validate` 명령이 mod의 문법과 API 호출을 통과시키는지 확인합니다.
+2. Claude가 생성하는 `.claude-plugin/types/` 타입 선언과 현재 TypeScript 코드를 대조합니다. 특히 `agent.report`와 `consumed`가 빠져 있으면 설치를 진행하지 마세요.
+3. 샘플 기억이 들어 있는 등록 프로젝트에서 회상을 실행해 보고, 같은 세션의 다음 질문이 기존 자식 에이전트 ID를 이어 쓰는지 확인합니다.
+4. 기억 저장을 직접 요청해 메인 writer가 호스트의 권한 확인 절차를 따르는지 확인합니다.
+5. Stop, 새 프롬프트 입력, 대화 압축 직후에 이전 요청의 늦은 기억이 뒤늦게 주입되지 않는지 확인합니다.
 
-1. `claude plugin validate`가 mod의 API 호출과 문법을 허용하는지 확인한다.
-2. Claude가 생성하는 `.claude-plugin/types/`의 선언과 현재 TypeScript를 대조한다. 특히 `agent.report`와 `consumed`가 없으면 설치를 진행하지 않는다.
-3. 가상 기억이 있는 등록 프로젝트에서 회상하고, 같은 세션의 다음 질문이 기존 child ID를 사용하는지 확인한다.
-4. 저장을 직접 요청하여 main writer가 host permission 절차를 따르는지 확인한다.
-5. Stop·새 프롬프트·압축 뒤 늦은 기억이 추가되지 않는지 확인한다.
-
-## 공식 API 근거
+## 공식 API 참고
 
 - [Claude Code mods API](https://code.claude.com/docs/en/plugins/mods/api)
 - [Mod 작성과 runtime 제약](https://code.claude.com/docs/en/plugins/mods/create)
@@ -152,4 +150,4 @@ node --test adapters/claude-mod/hooks/register.test.mjs
 - [공식 현재 TypeScript API 선언](https://github.com/anthropics/claude-code/blob/main/mods/types/claude-code.d.ts)
 - [Agent SDK built-in TaskStop 입력](https://code.claude.com/docs/en/agent-sdk/typescript#taskstop)
 
-이 모듈과 Go bridge는 독립적으로 작성했다. Kibitzer의 원본 구현이나 라이선스된 코드를 복제하지 않는다.
+이 모듈과 Go bridge는 Kibitzer의 코드나 라이선스된 구현을 가져다 쓰지 않고 독립적으로 새로 작성했습니다.

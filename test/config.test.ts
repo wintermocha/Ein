@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, sessionModel } from "../src/config";
+import { loadConfig, selectVerifier, sessionModel } from "../src/config";
 
 const minimum = { team: "TTEST", appId: "ATEST", botUser: "UBOT", ownerUser: "UOWNER", watchChannels: [] };
 let folder: string;
@@ -55,6 +55,19 @@ test("rejects unknown hosts and invalid model selectors", () => {
   for (const models of [null, [], { unknown: "opus" }, { claude: "" }, { codex: "a b" }, { agy: "--effort" }]) {
     expect(() => config({ models })).toThrow("models");
   }
+});
+
+test("verifier follows the main session and preserves existing explicit Codex selections", () => {
+  const main = { runner: "claude", model: "opus[1m]" } as const;
+  const configured = config({ runner: "codex", models: { claude: "sonnet" } });
+  expect(selectVerifier(configured, main)).toEqual(main);
+  expect(selectVerifier(configured, { runner: "claude" })).toEqual({ runner: "claude", model: "sonnet" });
+  expect(selectVerifier(configured, { runner: "omo" })).toEqual({ runner: "omo", model: undefined });
+  const policy = (fields: object) => config({ taskVerification: { enabled: true, ...fields } });
+  expect(selectVerifier(policy({ verifierModel: "gpt-6.2-sol" }), main)).toEqual({ runner: "codex", model: "gpt-6.2-sol" });
+  expect(selectVerifier(policy({ verifierRunner: "omo", verifierModel: "custom/m" }), main))
+    .toEqual({ runner: "omo", model: "custom/m" });
+  expect(() => selectVerifier(configured, { runner: "agy" })).toThrow("verifierRunner");
 });
 
 test.each(["omo", "claude", "codex"])("accepts the global %s runner without executing it", runner => {

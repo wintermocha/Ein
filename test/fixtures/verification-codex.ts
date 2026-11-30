@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 if (process.argv.includes("mcp")) { console.log("[]"); process.exit(0); }
 if (process.env.EIN_APP_TOKEN || process.env.EIN_BOT_TOKEN || process.env.EIN_CONFIG) process.exit(4);
@@ -9,10 +9,12 @@ const input = JSON.parse(prompt.split("\n").at(-1)!);
 const model = process.argv[process.argv.indexOf("--model") + 1];
 const sandbox = process.argv[process.argv.indexOf("--sandbox") + 1];
 const reviewer = prompt.startsWith("Independently verify");
-appendFileSync(join(home, "calls"), JSON.stringify({ model, sandbox, reviewer, attempt: input.attempt }) + "\n");
+const runner = basename(process.argv[1]!);
+appendFileSync(join(home, "calls"), JSON.stringify({ runner, model, sandbox, reviewer, attempt: input.attempt }) + "\n");
 let text = "Unverified worker claim";
 if (reviewer) {
-  if (sandbox !== "read-only") process.exit(5);
+  const tools = process.argv[process.argv.indexOf("--tools") + 1];
+  if (runner === "claude" ? tools !== "Read,Grep,Glob" : runner === "omo" ? tools !== "read,grep,find,ls" : sandbox !== "read-only") process.exit(5);
   const met = input.answer === "Verified project answer" && input.attempt === 2 && input.request.includes("inventory");
   text = JSON.stringify({ decision: met ? "pass" : "rework", findings: [
     { criterion: 0, met, evidence: met ? "inventory checked" : "missing count" }], feedback: met ? "" : "Count the inventory." });
@@ -26,5 +28,10 @@ if (reviewer) {
     text = JSON.stringify({ reply: text, evidence: ["internal inventory observation"] });
   }
 }
-console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }));
-console.log(JSON.stringify({ type: "turn.completed" }));
+if (runner === "claude") console.log(text);
+else if (runner === "omo") console.log(JSON.stringify({ type: "message_end", message: {
+  role: "assistant", stopReason: "stop", content: [{ type: "text", text }] } }));
+else {
+  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }));
+  console.log(JSON.stringify({ type: "turn.completed" }));
+}

@@ -28,7 +28,9 @@ const projectsSchema = z.unknown().refine(value => value !== null && typeof valu
   .pipe(z.record(projectId, projectSchema));
 export type Runner = z.infer<typeof runnerSchema>;
 export type Project = z.infer<typeof projectSchema>;
-export const defaultVerifierModel = "gpt-6.2-sol";
+export const mainHost = z.enum(["codex", "claude", "omo", "agy"]);
+export const mainSession = z.strictObject({ runner: mainHost, model: modelId.optional() });
+export type MainSession = z.infer<typeof mainSession>;
 
 const configSchema = z.strictObject({
   team: z.string().regex(/^T[A-Z0-9]+$/),
@@ -45,7 +47,7 @@ const configSchema = z.strictObject({
   herdrWorkspace: z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f]+$/u).optional(),
   runner: runnerSchema.optional(),
   models: sessionModels.optional(),
-  taskVerification: z.strictObject({ enabled: z.boolean(), verifierModel: modelId.optional() }).optional(),
+  taskVerification: z.strictObject({ enabled: z.boolean(), verifierModel: modelId.optional(), verifierRunner: runnerSchema.optional() }).optional(),
   projects: projectsSchema.default({}),
 });
 
@@ -53,6 +55,15 @@ export type Config = z.infer<typeof configSchema>;
 
 export function sessionModel(host: Runner | "agy", models?: Config["models"]): string | undefined {
   return models?.[host] ?? (host === "omo" ? undefined : defaultModels[host]);
+}
+
+export function selectVerifier(config: Config, main: MainSession): { runner: Runner; model: string | undefined } {
+  const policy = config.taskVerification;
+  // Before runner selection was supported, an explicit verifierModel always named a Codex model.
+  const runner = policy?.verifierRunner ?? (policy?.verifierModel ? "codex" : main.runner);
+  if (runner === "agy") throw new SetupError("Antigravity 메인 세션에는 taskVerification.verifierRunner를 codex, claude 또는 omo로 지정하세요.");
+  const model = policy?.verifierModel ?? (runner === main.runner ? main.model : undefined) ?? sessionModel(runner, config.models);
+  return { runner, model };
 }
 
 function pathFrom(base: string, path: string): string {

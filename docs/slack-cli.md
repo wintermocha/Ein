@@ -55,13 +55,14 @@ Codex에서 이 저장소를 열고 `$ein-setup`으로 연결을 요청하면 �
 
 ### Task Verification
 
+[위임 전후 비교와 검수·재작업 흐름도](task-verification/README.md)
+
 `ein setup`과 `ein setup --slack`에서 Task Verification을 켤지 선택한다. 기존 설치에서는 `EIN_CONFIG` 파일(기본 `~/.config/ein/config.json`)에 다음 속성을 추가하고 같은 폴더와 세션 이름으로 `ein slack connect`를 다시 시작한다.
 
 ```json
 {
   "taskVerification": {
-    "enabled": true,
-    "verifierModel": "gpt-6.2-sol"
+    "enabled": true
   }
 }
 ```
@@ -79,7 +80,11 @@ Codex에서 이 저장소를 열고 `$ein-setup`으로 연결을 요청하면 �
 
 `project`는 설정에 등록된 ID이며 생략하면 연결한 폴더를 사용한다. `memoryQuery`는 등록 프로젝트의 Sniffer에서 검색한 근거를 작업 세션과 검수 세션에 제공한다. 작업 실행기는 대상 폴더의 위임 설정, config의 `runner`, `codex` 순으로 선택한다. `mode`의 기본값은 `read`다. `write`는 Git 루트에서 작업별 브랜치와 worktree를 만들고 검수한 커밋을 답장에 포함한다. 원본 브랜치에 반영할 때 이 커밋을 사용한다.
 
-파일 존재나 특정 문구만 확인하면 되는 요청에는 `"checks": [{"path":"CHANGELOG.md","contains":"Task Verification"}]`처럼 완료 조건을 지정한다. Task Runner가 직접 확인한 사실로 회신한다. 설명이나 정성 판단이 필요한 요청에는 `criteria`를 지정한다. 자동 검사를 통과하면 별도의 읽기 전용 Codex Verifier Session이 기준별 근거와 요청자용 답변을 검수한다. `verifierModel`을 생략하면 `gpt-6.2-sol`을 사용한다. 다른 모델을 쓰려면 해당 Codex CLI 계정에서 사용할 수 있는 모델 ID를 입력한다.
+파일 존재나 특정 문구만 확인하면 되는 요청에는 `"checks": [{"path":"CHANGELOG.md","contains":"Task Verification"}]`처럼 완료 조건을 지정한다. Task Runner가 직접 확인한 사실로 회신한다. 설명이나 정성 판단이 필요한 요청에는 `criteria`를 지정한다. 자동 검사를 통과하면 별도의 읽기 전용 Verifier Session이 기준별 근거와 요청자용 답변을 검수한다.
+
+기본 검수 모델은 업무를 위임한 메인 세션을 따른다. 아인이 현재 모델 ID를 알면 위임 명령에 `--main-session claude 'opus[1m]'`처럼 실행기와 모델을 전달한다. 모델 ID를 알 수 없으면 메인 실행기의 Ein 설정(`models.claude`, `models.codex`, `models.omo`)과 해당 실행기의 기본값을 차례로 사용한다. 실행기는 연결한 herdr pane 또는 위임 명령을 실행한 에이전트 환경으로 식별한다. 이름만 있는 세션에서 실행기도 알 수 없으면 config의 `runner`를 사용하며, 이 값도 없으면 Codex를 사용한다. Task Runner는 위임할 때의 메인 설정을 저장해 재작업에도 사용한다.
+
+검수기를 고정하려면 `taskVerification`에 예를 들어 `"verifierRunner": "claude", "verifierModel": "sonnet"`을 추가한다. 예전 설정처럼 `verifierModel`만 지정하면 Codex의 모델 ID로 해석한다. 메인 모델을 따라가려면 이 두 속성을 생략한다. 읽기 전용 검수 실행기는 Codex, Claude, OMO를 지원한다. Antigravity가 메인이면 `verifierRunner`로 검수 실행기를 지정한다.
 
 Task Runner는 한 번에 한 작업을 실행한다. 보완할 수 있으면 실패한 기준을 담아 최대 두 번 재작업을 맡긴다. 같은 실패가 반복되거나 추가 판단이 필요하면 새 접수 번호로 아인의 수신함에 돌려보낸다. 검수기 실행 오류는 워커를 다시 실행하지 않고 검수만 한 번 더 시도한다. 승인된 답변은 최초 DM 또는 스레드의 기존 발송 대기열로 들어간다. 수신기가 중단되면 같은 세션으로 재연결한다. 실행 중이던 작업은 아인이 확인하고, 아직 시작하지 않은 작업은 설정이 켜져 있으면 이어서 처리한다.
 

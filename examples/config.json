@@ -11,6 +11,7 @@
   "botTokenFile": "~/.config/ein/bot-token",
   "stateFile": "~/.local/state/ein/inbound.sqlite",
   "runner": "omo",
+  "taskVerification": { "enabled": false, "verifierModel": "gpt-6.2-sol" },
   "models": {
     "claude": "claude-opus-5-5",
     "codex": "gpt-6.2-astra",

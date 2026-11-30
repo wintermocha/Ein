@@ -94,6 +94,8 @@ herdr 밖에서도 연결할 수 있습니다. 같은 작업 폴더에서 `ein s
 
 ### Slack에서 프로젝트 작업 맡기기
 
+열려 있는 아인이 작업을 위임한 직후 다음 Slack 요청을 받으려면 온보딩에서 **Task Verification**을 켠다. Task Runner가 완료 조건을 확인하고 필요한 보완 작업을 맡긴 뒤 원래 대화에 답한다. [활성화와 검수 모델 설정](docs/slack-cli.md#task-verification)
+
 1. Mac에 `herdr`와 사용할 실행기 하나(`claude`, `codex`, `omo`)를 설치해 터미널의 `PATH`에 둡니다.
 2. 온보딩으로 만든 `~/.config/ein/config.json`(별도 지정 시 `EIN_CONFIG`)에 아래 두 필드를 추가합니다. 이 예제는 `codex`로 `ein` 프로젝트를 여는 설정입니다. `path`를 실제 프로젝트 폴더의 절대 경로로 바꾸세요.
 

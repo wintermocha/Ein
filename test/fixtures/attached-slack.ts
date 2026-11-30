@@ -16,6 +16,9 @@ installLocalSlack({
     });
     sendEvent("outsider", { type: "app_mention", user: "UOTHER", ts: "1810000000.000000", text: "<@UBOT> other user's task" });
     sendEvent("root", { type: "app_mention", user: "UOWNER", ts: rootTs, text: process.env.FIXTURE_ROOT_TEXT ?? "<@UBOT> Stand by for the inventory." });
+    if (process.env.FIXTURE_PARALLEL) {
+      sendEvent("next-root", { type: "app_mention", user: "UOWNER", ts: "1810000010.000001", text: "<@UBOT> Independent request" });
+    }
   },
   acknowledged(id) { process.send?.(id); },
   async fetch(input, init) {

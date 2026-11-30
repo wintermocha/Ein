@@ -18,6 +18,7 @@ export type RoutingContext = {
 type Thread = { readonly channel: string; readonly threadTs: string };
 type Inbound = RecordFields & {
   readonly line: string;
+  readonly bookmarkTs?: string;
   readonly recoverThread?: false;
   readonly allowReply: boolean;
 };
@@ -127,7 +128,8 @@ function routeReaction(event: Reaction, policy: Policy, context: RoutingContext)
     key: `r:${item.channel}:${item.ts}:${user}:${reaction}:${event_ts}`,
   };
   const result = inbound(record, policy, context);
-  return { inbound: parent === undefined ? { ...result, recoverThread: false } : result };
+  return { inbound: { ...result, ...(parent === undefined ? { recoverThread: false } : {}),
+    ...(reaction === "bookmark" && user === policy.ownerUser ? { bookmarkTs: item.ts } : {}) } };
 }
 
 export function route(event: unknown, policy: Policy, context: RoutingContext): RoutedEvent {

@@ -42,7 +42,9 @@ export class TaskRunner {
       const review = await reviewWorkspace(cwd, revision, this.signal);
       cleanup = review.close;
       const evidence = await inspectChecks(review.cwd, task.spec.checks);
-      receipt = { revision, checks: evidence };
+      receipt = { revision: revision || null, checks: evidence, ...(memory ? {
+        memoryHash: createHash("sha256").update(memory).digest("hex"),
+      } : {}) };
       const failed = evidence.filter(item => !item.matched);
       if (failed.length) return this.rework(task, "자동 검사 실패: " + JSON.stringify(failed), receipt);
       const reference = revision ? "\nGit: " + revision + " (codex/ein-task-" + task.id + ")" : "";
@@ -67,7 +69,7 @@ export class TaskRunner {
       this.signal.throwIfAborted();
       const body = redactCredentials(reply + reference);
       if (body.length > 40_000) return this.store.escalate(task.id, task.attempt, "검수한 답변이 Slack 길이 제한을 넘었습니다.");
-      this.store.approve(task, body, revision || createHash("sha256").update(JSON.stringify(evidence)).digest("hex"), receipt);
+      this.store.approve(task, body, revision || null, receipt);
     } catch (error) {
       if (!this.signal.aborted) this.store.escalate(task.id, task.attempt,
         error instanceof SetupError ? error.message : "작업 환경 또는 검수 세션 실행에 실패했습니다. 작업 폴더와 실행기를 확인하세요.", receipt);

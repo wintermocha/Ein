@@ -33,6 +33,8 @@ beforeEach(() => {
       const name = process.env.SHELL_FOCUSED && existsSync(root + "/recorded") ? "zsh" : agent;
       console.log(JSON.stringify({ result: { process_info: { pane_id: text, shell_pid: 11, foreground_process_group_id: 42,
         foreground_processes: [{ pid: 42, name, argv0: name, argv: [name] }] } } }));
+    } else if (group === "pane" && command === "read" && target === "w2:p1") {
+      console.log("OpenAI Codex\\n최근 대화: 프로젝트 이름은 Ein Cue입니다.\\n› 기존 초안");
     } else if ((group === "pane" && command === "send-text") || (group === "agent" && command === "prompt")) {
       appendFileSync(root + "/delivery", JSON.stringify({ group, command, target, text }) + "\\n");
     } else process.exit(2);`);
@@ -71,6 +73,32 @@ test("record previews the transcript without a target and removes the temporary 
   expect(existsSync(join(folder, "delivery"))).toBe(false);
   expect(existsSync(readFileSync(join(folder, "recorded"), "utf8"))).toBe(false);
 });
+
+test("F8 keeps the cleaned insertion as a draft and passes only the original pane context to cleanup", async () => {
+  const config = join(folder, "cue.json");
+  const cleanup = executable("cleanup", `
+    const input = await Bun.stdin.text();
+    const data = JSON.parse(input.slice(input.lastIndexOf("\\n{") + 1));
+    await Bun.write(process.env.FIXTURE + "/context", data.paneContext);
+    console.log("Ein Cue를 수정해 줘.");
+  `);
+  writeFileSync(config, JSON.stringify({
+    recording: { binary: join(folder, "rec") },
+    stt: { kind: "command", argv: [executable("stt", 'console.log("아인 큐를 수정해 줘.");')] },
+    cleanup: { kind: "command", argv: [cleanup] },
+  }));
+  const result = await runVoice(["record", "--config", config, "--active-pane"], {
+    HOME: folder, HERDR_ACTIVE_PANE_ID: "w2:p1", HERDR_SOCKET_PATH: join(folder, "test.sock"),
+  });
+  expect(result.code).toBe(0);
+  const context = readFileSync(join(folder, "context"), "utf8");
+  expect(context).toContain("프로젝트 이름은 Ein Cue");
+  expect(context).toContain("기존 초안");
+  expect(context).not.toContain("아인 큐를 수정");
+  expect(JSON.parse(readFileSync(join(folder, "delivery"), "utf8"))).toEqual({
+    group: "pane", command: "send-text", target: "w2:p1", text: "Ein Cue를 수정해 줘.",
+  });
+}, 12_000);
 
 test.each([
   [undefined, "agent", "prompt", transcript],

@@ -11,6 +11,7 @@ import { herdrEnvironment } from "./herdr-environment";
 export interface AttachedPane {
   readonly id: string;
   readonly cwd: string;
+  readonly runner: "codex" | "claude";
   prompt(text: string, signal: AbortSignal): Promise<void>;
 }
 
@@ -107,6 +108,7 @@ export async function resolveAttachedPane(pane: string, signal: AbortSignal): Pr
     await verify(signal);
   }
   return {
+    runner: bound.info.agent,
     id: createHash("sha256").update(JSON.stringify([socket, bound.info.agent, bound.info.agent_session.value, cwd])).digest("hex"), cwd,
     async prompt(text, stop) {
       const safeText = text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim();

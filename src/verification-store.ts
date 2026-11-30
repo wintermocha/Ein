@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { SetupError, type Runner } from "./config";
+import { mainSession, SetupError, type MainSession, type Runner } from "./config";
 import type { DeliveryStore } from "./delivery-store";
 import { redactCredentials } from "./redaction";
 import { taskSpec, type TaskSpec } from "./task-spec";
@@ -8,12 +8,12 @@ import { taskSpec, type TaskSpec } from "./task-spec";
 type Row = {
   id: string; receipt: string; spec: string; cwd: string; runner: Runner; attempt: number; feedback: string;
 };
-export type VerificationTask = Omit<Row, "spec"> & { spec: TaskSpec; request: string };
+export type VerificationTask = Omit<Row, "spec"> & { spec: TaskSpec; request: string; main: MainSession | null };
 export type VerificationEvidence = {
   revision: string | null;
   memoryHash?: string;
   checks: { path: string; matched: boolean; hash: string }[];
-  verifier?: { model: string; decision: string; findings: { criterion: number; met: boolean; evidence: string }[] };
+  verifier?: { runner: Runner; model: string | null; decision: string; findings: { criterion: number; met: boolean; evidence: string }[] };
 };
 
 export class VerificationStore {
@@ -22,15 +22,18 @@ export class VerificationStore {
       id TEXT PRIMARY KEY, session TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, spec TEXT NOT NULL,
       cwd TEXT NOT NULL, runner TEXT NOT NULL, phase TEXT NOT NULL DEFAULT 'pending',
       attempt INTEGER NOT NULL DEFAULT 1, feedback TEXT NOT NULL DEFAULT '', revision TEXT, answerHash TEXT,
-      escalation TEXT UNIQUE
+      escalation TEXT UNIQUE, mainSession TEXT
     ); CREATE INDEX IF NOT EXISTS verified_pending ON verified_tasks(session, phase);
     CREATE TABLE IF NOT EXISTS verification_attempts (
       task TEXT NOT NULL, attempt INTEGER NOT NULL, outcome TEXT NOT NULL, evidence TEXT, feedback TEXT,
       PRIMARY KEY (task, attempt)
     );`);
+    if (!db.query<{ name: string }, []>("PRAGMA table_info(verified_tasks)").all().some(column => column.name === "mainSession")) {
+      db.exec("ALTER TABLE verified_tasks ADD COLUMN mainSession TEXT");
+    }
   }
 
-  delegate(receipt: string, spec: TaskSpec, cwd: string, runner: Runner): string {
+  delegate(receipt: string, spec: TaskSpec, cwd: string, runner: Runner, main?: MainSession): string {
     const body = JSON.stringify(spec);
     return this.db.transaction(() => {
       const existing = this.db.query<{id: string; spec: string}, [string, string]>(
@@ -44,20 +47,21 @@ export class VerificationStore {
         AND offered = 1 AND answerHash IS NULL AND delegatedTask IS NULL AND receipt NOT IN
         (SELECT escalation FROM verified_tasks WHERE escalation IS NOT NULL)`).run(id, this.session, receipt);
       if (!claimed.changes) throw new SetupError("위임할 수 있는 미응답 Slack 요청이 없습니다.");
-      this.db.query("INSERT INTO verified_tasks(id, session, receipt, spec, cwd, runner) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(id, this.session, receipt, body, cwd, runner);
+      this.db.query("INSERT INTO verified_tasks(id, session, receipt, spec, cwd, runner, mainSession) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(id, this.session, receipt, body, cwd, runner, main ? JSON.stringify(main) : null);
       return id;
     })();
   }
 
   claim(): VerificationTask | undefined {
     return this.db.transaction(() => {
-      const row = this.db.query<Row & {request: string}, [string]>(`SELECT t.id, t.receipt, t.spec, t.cwd, t.runner,
+      const row = this.db.query<Row & {request: string; mainSession: string | null}, [string]>(`SELECT t.id, t.receipt, t.spec, t.cwd, t.runner, t.mainSession,
         t.attempt, t.feedback, i.text AS request FROM verified_tasks t JOIN attached_inbox i ON i.receipt = t.receipt
         WHERE t.session = ? AND phase = 'pending' ORDER BY t.rowid LIMIT 1`).get(this.session);
       if (!row) return;
       this.db.query("UPDATE verified_tasks SET phase = 'running' WHERE id = ?").run(row.id);
-      return { ...row, spec: taskSpec.parse(JSON.parse(row.spec)) };
+      const { mainSession: main, ...task } = row;
+      return { ...task, spec: taskSpec.parse(JSON.parse(row.spec)), main: main ? mainSession.parse(JSON.parse(main)) : null };
     })();
   }
 

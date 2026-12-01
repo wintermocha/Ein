@@ -22,18 +22,28 @@ Ein은 상위 프로젝트 이름입니다. Sniffer는 그 안의 장기 기억 
 
 ```mermaid
 flowchart TD
-  M["메인 LLM"] --> O["제품별 관찰과 주입 hook"]
-  O --> A["제품이 유지하는 Sniffer 대화"]
-  A --> T["memory_search · memory_read · memory_context"]
-  T --> R["공통 Go reader"]
-  R --> G["Git Markdown store"]
-  A --> J["Decision · ID와 정확한 revision"]
-  J --> V["Go · 최신 범위와 revision 검사"]
-  V --> L["Delivery ledger · claim과 ACK"]
-  L --> O
-  M --> W["메인 전용 save · promote"]
-  W --> X["Go writer · CAS와 journal"]
-  X --> G
+  M["메인 LLM"]
+  subgraph Recall["자동 회상 경로 (읽기 전용)"]
+    O["제품 어댑터 / Hook"]
+    A["제품별 Sniffer 기억 에이전트<br/>(대화 유지 · 읽기 전용)"]
+    R["공통 Go Reader<br/>(search · read · context)"]
+    V["Go 검증기<br/>(범위 · 최신 revision 재확인)"]
+    L["전달 원장 (Ledger)<br/>claim · 중복 억제 · ACK"]
+    O -->|"질문·도구 관찰 전달"| A
+    A <-->|"검색어 선택 · 본문 페이지 조회"| R
+    A -->|"Decision (ID + revision)"| V
+    V -->|"검증된 원문 조립"| L
+    L -->|"주입할 기억 반환"| O
+  end
+  subgraph Write["명시적 저장 경로 (메인 전용)"]
+    W["Go Writer<br/>(YAML 검증 · CAS · Journal)"]
+  end
+  G[("Git Markdown 저장소")]
+  M -->|"관찰 발생"| O
+  O -->|"검증된 기억 주입"| M
+  R <-->|"committed HEAD 읽기"| G
+  M -->|"명시적 save / promote"| W
+  W -->|"원자적 Git 커밋"| G
 ```
 
 읽기 agent에게는 저장 도구를 제공하지 않습니다. Decision의 본문을 그대로 주입하지도 않습니다. 최종 ID와 revision을 검증한 뒤 Go가 committed 원문을 직접 조립합니다. 저장 경로는 이 회상 경로와 분리됩니다.
@@ -111,14 +121,17 @@ Codex tool 결과 발췌는 최대 4 KiB입니다. 셸 명령 본문, 새 파일
 ```mermaid
 sequenceDiagram
   participant M as 메인 LLM
-  participant W as Go writer
-  participant G as Git store
-  M->>W: Markdown, scope, expected revision, request ID
-  W->>G: 현재 snapshot과 충돌 확인
-  G-->>W: 저장된 revision
-  W->>W: YAML 검증, journal, writer lock
-  W->>G: 원자적 commit과 ref 갱신
-  W-->>M: commit, revision, 변경 경로
+  participant W as Go Writer
+  participant G as Git 저장소
+  M->>W: 저장·승격 요청 (Markdown, scope, expected revision, request ID)
+  W->>W: 1. writer lock(flock) 획득 · request ID 확인 · YAML 검증
+  W->>G: 2. committed HEAD와 대상 blob revision 충돌 확인
+  G-->>W: 현재 snapshot · blob revision
+  W->>W: 3. 변경 전/후 바이트를 복구 Journal에 선기록
+  W->>G: 4. private index 구성 → commit-tree → update-ref(CAS)
+  G-->>W: 새 commit · blob revision 확정
+  W->>W: 5. Journal 완료 표시 · lock 해제
+  W-->>M: commit, revision, 변경 경로 반환
 ```
 
 `--if-revision new`는 새 문서 생성에만 사용합니다. 수정에는 실제 blob revision이 필요합니다. 같은 request ID와 같은 입력의 재시도는 기존 결과를 반환하고, 같은 ID의 다른 입력은 거부합니다. 원문 분리·상향 범위를 agent가 임의로 자동 변경하지 않습니다. 전체·부분 승격은 명시적인 별도 저장 요청입니다.
@@ -136,6 +149,7 @@ sequenceDiagram
 | `~/.ein/memory/state/sessions/` | 현재 request·bounded observation·도구 예산, private 파일 |
 | `~/.ein/memory/state/deliveries/` | 내용 해시와 전달 영수증, 본문 없음 |
 | `~/.ein/memory/state/transactions/` | 저장 journal, 복구용 변경 전후 bytes 포함 |
+| `~/.ein/memory/state/handoffs/` | `ein handoff prepare`로 저장한 프로젝트·폴더·브랜치별 인수인계 메모 |
 | `~/.ein/run/<run-id>/` | Codex/agy 연결 token·native runtime·현재 context |
 
 읽기 전용은 기억 내용과 Git을 바꾸지 않는다는 뜻입니다. agent 대화 진행을 위한 로컬 request/도구 예산 metadata는 변경됩니다. 일반 `memory search/list/read` 자체는 세션·ledger 파일도 만들지 않습니다.

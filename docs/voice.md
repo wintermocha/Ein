@@ -16,7 +16,7 @@ Ein Cue는 Mac용 Ein 설치와 업데이트에 포함됩니다. 처음 터미�
 ein cue enable
 ```
 
-저장소에서 쓸 때는 루트에서 `bun run ein cue enable`을 실행하세요. `ein cue status`는 설치할 때의 선택을 보여줍니다. `ein cue disable`은 Ein이 추가한 단축키를 해제하고 받은 모델은 보관합니다. 설치 여부와 관계없이 저장소에서 `bun run ein cue demo`로 준비된 예시를 볼 수 있습니다. 기존 스크립트의 `ein voice`도 같은 명령으로 동작합니다.
+저장소에서 쓸 때는 루트에서 `bun run ein cue enable`을 실행하세요. `ein cue status`는 설치할 때의 선택을 보여주고, `ein cue setup`은 설치기처럼 활성화 여부를 대화형으로 묻습니다. `ein cue disable`은 Ein이 추가한 단축키를 해제하고 받은 모델은 보관합니다. 설치 여부와 관계없이 저장소에서 `bun run ein cue demo`로 준비된 예시를 볼 수 있습니다. 기존 스크립트의 `ein voice`도 같은 명령으로 동작합니다.
 
 ## Claude·Codex·Antigravity에서 쓰기
 

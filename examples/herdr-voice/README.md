@@ -35,6 +35,8 @@ Claude는 `config.example.json`, Antigravity는 `config.agy.example.json`을 복
 
 ### Codex 설정 예
 
+`config.codex.example.json`에 선택 필드(`binary`, `timeoutMs`)까지 명시한 예시다. 생략하면 `stt.binary`는 `"whisper-cli"`, `recording.binary`는 `"rec"`, `timeoutMs`는 `120000`이 기본 적용된다.
+
 ```json
 {
   "stt": {
@@ -104,7 +106,7 @@ herdr plugin link /absolute/path/to/herdr-voice
 herdr plugin pane open --plugin ein.voice --entrypoint dictate
 ```
 
-manifest가 들어 있는 폴더를 link합니다. popup을 열 때 대상 agent pane을 선택하세요. 시작 시 popup을 연 세션과 `HERDR_PLUGIN_CONTEXT_JSON.focused_pane_id`를 고정하고 끝날 때 포커스를 다시 조회하지 않습니다. popup의 Enter는 녹음 종료이며, 대상 pane의 Enter 제출은 선택한 전달 방식이 처리합니다. Herdr 환경의 PATH에서 Bun/CLI를 찾을 수 있어야 합니다. 일반 터미널에서 다른 로컬 session을 쓰려면 `herdr.session`으로 선택합니다. 원격 `--machine`과 global push-to-talk 단축키는 포함하지 않습니다.
+manifest가 들어 있는 폴더를 link합니다. popup을 열 때 대상 agent pane을 선택하세요. 시작 시 popup을 연 세션과 `HERDR_PLUGIN_CONTEXT_JSON.focused_pane_id`를 고정하고 끝날 때 포커스를 다시 조회하지 않습니다. popup의 Enter는 녹음 종료이며, 대상 pane의 Enter 제출은 선택한 전달 방식이 처리합니다. Herdr 환경의 PATH에서 Bun/CLI를 찾을 수 있어야 합니다. 일반 터미널에서 다른 로컬 session을 쓰려면 `HERDR_SESSION` 환경변수나 `herdr.session` 설정으로 선택합니다. 원격 `--machine`과 global push-to-talk 단축키는 포함하지 않습니다.
 
 ## 4. 메모리 에이전트와 같은 가벼운 정리 프로필
 

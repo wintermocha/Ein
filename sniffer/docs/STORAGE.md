@@ -26,14 +26,16 @@
 
 ```mermaid
 flowchart TD
-  G[global] --> W[group:work]
-  W --> P[group:payments]
-  W --> C[project:folder-3]
-  P --> A[project:folder-1]
-  P --> B[project:folder-2]
+  G["global"] --> W["group:work"]
+  G -.->|"프로젝트 미지정 폴더"| F0["folder:단독-폴더-ID"]
+  W --> P["group:payments"]
+  W --> C["project:folder-3"]
+  P --> A["project:folder-1"]
+  P --> B["project:folder-2"]
+  A -.->|"폴더 전용 기억"| F1["folder:folder-1-작업폴더-ID"]
 ```
 
-folder-1은 자기 기억, payments, work, global을 이 순서로 읽는다. folder-2도 같은 상위 기억을 읽지만 folder-1의 전용 기억은 읽지 않는다. folder-3은 work와 global을 읽고 payments에는 접근하지 않는다. 이 구분은 Sniffer 조회 범위이며 같은 Mac 사용자 계정의 파일 접근을 격리하는 운영체제 보안 경계는 아니다.
+소속 계층은 위(`global`)에서 아래(`folder`)로 이어지지만, 기억 검색은 반대로 현재 작업 폴더(`folder`) → 소속 `project` → 상위 `group` → `global` 순으로 범위를 넓혀 조회한다. folder-1의 작업 폴더는 자기 폴더 기억, folder-1, payments, work, global을 이 순서로 읽는다. folder-2도 같은 상위 기억을 읽지만 folder-1이나 그 하위 폴더의 전용 기억은 읽지 않는다. folder-3은 work와 global을 읽고 payments에는 접근하지 않는다. 프로젝트에 연결하지 않은 단독 폴더는 자기 폴더 기억과 global만 읽는다. 이 구분은 Sniffer 조회 범위이며 같은 Mac 사용자 계정의 파일 접근을 격리하는 운영체제 보안 경계는 아니다.
 
 ## 2. 독립 Git 저장소 초기화
 

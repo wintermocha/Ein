@@ -24,9 +24,12 @@ bun build --compile --define EIN_STANDALONE=true --compile-exec-argv=--use-syste
     -mod=vendor -buildvcs=false -trimpath -ldflags='-s -w' -o "$bundle/bin/sniffer" ./cmd/sniffer
 )
 cp -R sniffer/adapters "$bundle/"
-cp scripts/install.sh README.md "$bundle/"
-mkdir -p "$bundle/sniffer" "$bundle/.agents/skills" "$bundle/docs/assets" "$bundle/examples"
+cp scripts/install.sh "$bundle/"
+sed 's|(examples/herdr-voice/|(share/herdr-voice/|g' README.md > "$bundle/README.md"
+mkdir -p "$bundle/sniffer" "$bundle/.agents/skills" "$bundle/docs/assets" "$bundle/docs/task-verification" "$bundle/examples"
 cp docs/*.md docs/*.html "$bundle/docs/"
+sed 's|(\.\./examples/herdr-voice/|(../share/herdr-voice/|g' docs/voice.md > "$bundle/docs/voice.md"
+cp docs/task-verification/README.md "$bundle/docs/task-verification/"
 cp docs/assets/*.png "$bundle/docs/assets/"
 cp examples/config.json examples/events.jsonl examples/slack-manifest.json "$bundle/examples/"
 voice="$bundle/share/herdr-voice"

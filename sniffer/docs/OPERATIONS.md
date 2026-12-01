@@ -12,6 +12,26 @@ sniffer version
 
 기계가 읽는 결과는 JSON이며 오류는 stderr와 nonzero exit code입니다. hook은 일반 검색 실패를 메인 작업 중단으로 전파하지 않고 제품별 빈 결과를 반환합니다. 진단에 전체 프롬프트·기억·인증 토큰을 출력하지 않습니다.
 
+## 범위·폴더·실행·위임 명령
+
+기억을 읽고 쓰기 전에 그룹·프로젝트·작업 폴더를 등록하거나, 실행·인수인계·위임 명령을 사용할 수 있습니다.(`ein` 통합 실행 시에는 `ein project`, `ein folder`, `ein run`, `ein delegate`, `ein handoff`로 바로 호출합니다.)
+
+```bash
+sniffer group add --id work --parent global
+sniffer project add --id folder-1 --path /absolute/project --parent group:work
+sniffer project list
+sniffer folder inspect --path "$PWD"
+sniffer folder bind --path "$PWD" [--exact] [--project folder-1 [--group work]]
+
+sniffer install-hooks
+sniffer run claude|codex|agy [-- NATIVE_ARGUMENTS]
+sniffer delegate [--cwd DIRECTORY] [--project ID] [-- COMMAND ARG...]
+sniffer handoff prepare [--test-result TEXT] [--question TEXT] [--next TEXT]
+sniffer handoff [claude|codex|agy]
+```
+
+전역 기억만 따로 조회하거나 저장할 때는 프로젝트 옵션 대신 `--global`을 사용합니다(`sniffer memory list --global`, `sniffer memory save --global --input global-note.md --if-revision new --request-id ...`). 자세한 위임·인수인계 절차는 [Sniffer 사용법](../README.md)을 참고하세요.
+
 ## 읽기
 
 현재 디렉터리에서 project를 자동 확인합니다. 독립 CLI 조작에서는 `--project <등록된 ID>`로 명시 선택할 수 있습니다. 자동 worker와 MCP는 시작 때 고정한 project를 클라이언트 인자로 바꿀 수 없습니다.
@@ -67,7 +87,7 @@ sniffer memory promote --project folder-1 --id m-local-port \
   --request-id promote-port-001 --apply
 ```
 
-`BLOB_REVISION`은 실제 값을 넣는 자리입니다. 부분 승격은 `--partial examples/partial-promotion.json`을 추가합니다. 새 shared memory와 남길 원문을 명시하며 자연어 의미를 자동 분해하지 않습니다. [예제 설명](../examples/README.md)과 [저장소 문서](STORAGE.md)를 먼저 확인하세요.
+`BLOB_REVISION`은 실제 값을 넣는 자리입니다. 부분 승격은 `--partial examples/partial-promotion.json`(`sniffer/` 폴더 기준)을 추가합니다. 새 shared memory와 남길 원문을 명시하며 자연어 의미를 자동 분해하지 않습니다. [예제 설명](../examples/README.md)과 [저장소 문서](STORAGE.md)를 먼저 확인하세요.
 
 ## 반복 전달과 수동 재전달
 

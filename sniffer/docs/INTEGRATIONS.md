@@ -18,15 +18,15 @@ MCP가 맡는 범위도 구분한다. Claude는 mod 도구, Codex는 app-server 
 
 ```mermaid
 flowchart TD
-  Claude["Claude main"] --> Mod["TS mod"]
-  Mod --> Child["Claude native child"]
-  Codex["Codex main"] --> Hook["제품 hook"]
-  Agy["agy main"] --> Hook
-  Hook --> Coordinator["Go coordinator"]
-  Coordinator --> Native["Codex thread / agy conversation"]
-  Child --> Core["Go scope · search · ledger"]
-  Native --> Core
-  Core --> Store["Git Markdown store"]
+  Claude["Claude 메인"] <-->|"TS mod (상주 worker 없음)"| Child["Native Haiku 5.5 child"]
+  Child <-->|"sniffer bridge"| Core["공통 Go 코어<br/>(범위 검증 · 검색 · 전달 원장)"]
+  Codex["Codex 메인"] <-->|"Command Hook"| CoordC["Go Coordinator"]
+  CoordC <-->|"app-server · 동적 도구"| CodexT["Codex 기억 Thread<br/>(GPT-6 Luna)"]
+  CodexT <--> Core
+  Agy["agy 메인"] <-->|"Command Hook"| CoordA["Go Coordinator"]
+  CoordA <-->|"stream-json"| AgyC["agy 기억 대화<br/>(Gemini · private reader MCP)"]
+  AgyC <--> Core
+  Core <--> Store[("Git Markdown 저장소")]
 ```
 
 도표는 회상 호출의 관계다. 주 모델의 writer 요청은 같은 Go 코어를 통해 별도의 저장·상향 검증과 Git commit을 거친다.

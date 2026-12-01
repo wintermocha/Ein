@@ -11,15 +11,19 @@
 
 ```mermaid
 sequenceDiagram
-    participant IO as Slack 수신기·발송기
-    participant M as 아인 · 메인 세션
+    participant S as Slack
+    participant IO as 수신기·발송기
+    participant M as 아인 (메인 세션)
     participant W as 프로젝트 워커
-    IO->>M: 요청 A 전달
+    S->>IO: 요청 A
+    IO->>M: A와 접수 번호 전달
     M->>W: ein task로 작업 위임
+    Note over M: 워커가 끝날 때까지 다음 요청 대기
     W-->>M: 작업 결과 반환
-    M->>IO: 요청 A의 답장 제출
-    IO-->>M: 다음 요청 B 전달 가능
-    Note over IO: 발송기가 A의 원래 대화에 게시
+    M->>IO: ein slack reply로 A 답장 제출
+    IO->>S: A 원래 대화에 게시
+    S->>IO: 요청 B
+    IO->>M: 이제야 요청 B 전달
 ```
 
 **Task Verification을 켰을 때** `ein slack delegate`가 작업과 답장 목적지를 저장하면서 같은 트랜잭션에서 아인의 수신 슬롯을 해제합니다. 아래에서 요청 B는 A와 다른 Slack 대화에서 온 요청입니다.
@@ -28,22 +32,23 @@ sequenceDiagram
 sequenceDiagram
     participant S as Slack
     participant IO as 수신기·발송기
-    participant M as 아인 · 메인 세션
+    participant M as 아인 (메인 세션)
     participant T as Task Runner
     participant W as 프로젝트 워커
     S->>IO: 요청 A
-    IO->>M: A와 접수 번호
-    M->>IO: 프로젝트·목표·완료 조건 위임
-    Note over IO: 작업과 답장 목적지 저장 및 수신 슬롯 해제
-    IO-->>M: 작업 ID
+    IO->>M: A와 접수 번호 전달
+    M->>IO: ein slack delegate (목표·완료 조건 제출)
+    Note over IO: 작업·답장 목적지 저장 및 수신 슬롯 즉시 해제
+    IO-->>M: 작업 ID 반환
     par 아인이 다음 요청 처리
-        S->>IO: 요청 B
-        IO->>M: B와 새 접수 번호
-    and Task Runner가 A 처리
-        T->>W: A 실행
+        S->>IO: 요청 B (다른 대화)
+        IO->>M: B와 새 접수 번호 전달
+    and Task Runner가 A 실행·검수
+        IO->>T: 대기 작업 A 전달
+        T->>W: 워커 실행 (read / write worktree)
         W-->>T: 산출물과 요청자용 답변 제출
-        T->>T: 기준별 검수 및 필요한 보완
-        T->>IO: 승인한 답변을 A의 발송 대기열에 등록
+        Note over T: 자동 검사(checks) 및 Verifier 정성 검수(criteria)<br/>미충족 시 최대 2회 보완 재작업
+        T->>IO: 승인된 답변을 A 발송 대기열에 등록
         IO->>S: A가 들어온 DM 또는 스레드에 게시
     end
 ```
@@ -62,24 +67,24 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    W["워커가 결과 제출"] --> C["Task Runner · 쓰기 작업은 커밋 고정 후 자동 검사"]
-    C -->|"파일 또는 문구 검사 실패"| F["실패한 기준과 근거"]
-    C -->|"자동 검사 통과 또는 검사 없음"| K{"정성 기준이 있는가?"}
-    K -->|"없음"| A["검사로 확인한 사실을 답변으로 작성"]
-    K -->|"있음"| V["독립된 읽기 전용 Verifier Session · 기준별 근거와 답변 확인"]
-    V -->|"통과"| P["검수한 워커 답변 선택"]
-    V -->|"보완 가능"| F
-    V -->|"요구사항 결정 필요"| E["아인 수신함에 새 접수 번호로 판단 요청"]
-    F --> R{"같은 실패가 반복되거나 재작업 2회를 썼는가?"}
-    R -->|"아니요"| J["Task Runner · 보완 지시로 워커 재실행"]
+    W["워커 작업 완료"] --> S["스냅샷 고정 및 자동 검사<br/>(write: 커밋 고정 · review worktree 생성 → checks 실행)"]
+    S -->|"checks 실패"| F["재작업 판단<br/>(실패 기준·근거 기록)"]
+    S -->|"checks 통과 또는 없음"| K{"정성 기준(criteria)<br/>존재 여부"}
+    K -->|"없음"| A["자동 검사 확인 사실로 답변 작성"]
+    K -->|"있음"| FMT{"워커 JSON 형식·길이<br/>(40,000자 이하) 통과?"}
+    FMT -->|"실패"| F
+    FMT -->|"통과"| V["읽기 전용 Verifier Session<br/>(기준·답변 대조 · 오류 시 검수만 1회 재시도)"]
+    V -->|"pass (통과)"| P["검수 통과한 워커 답변 채택"]
+    V -->|"rework (보완 가능)"| F
+    V -->|"escalate 또는 2회 연속 검수 오류"| E["아인 수신함으로 이관<br/>(새 접수 번호 · 직접 판단 요청)"]
+    F --> R{"총 3회 시도 소진 또는<br/>직전과 같은 피드백?"}
+    R -->|"아니요"| J["실패 근거를 담아 워커 재실행"]
     J --> W
     R -->|"예"| E
-    V -->|"실행 오류 또는 잘못된 판정 형식 · 검수만 1회 재시도"| V
-    V -->|"재시도도 오류"| E
-    A --> G{"산출물과 검사 근거가 여전히 일치하는가?"}
+    A --> G{"발송 직전 스냅샷·파일<br/>변경 여부 재확인"}
     P --> G
-    G -->|"예"| D["현재 시도의 답변을 원래 대화 발송 대기열에 한 번 등록"]
-    G -->|"아니요"| E
+    G -->|"변경 없음"| D["원래 대화 발송 대기열에 1회 등록"]
+    G -->|"검수 중 변경 감지"| E
 ```
 
 1. **위임 접수:** 에이전트가 `ein slack delegate`로 작업 명세 JSON을 제출하면, Ein이 단일 SQLite 트랜잭션에서 작업을 저장하고 기존 수신 슬롯을 닫습니다.
@@ -229,7 +234,7 @@ EOF
 }
 ```
 
-- `mode: "write"`에서는 `checks` 통과 후 임시 분리 worktree(`review-*`)를 열어 고정된 커밋을 검수합니다.
+- `mode: "write"`에서는 시도마다 변경 사항을 커밋으로 고정한 직후 임시 분리 worktree(`review-*`)를 열어, 자동 검사(`checks`)와 정성 검수(`criteria`) 모두 고정된 커밋에서 수행합니다.
 - 승인된 답변 끝에는 `Git: <커밋 해시> (codex/ein-task-<작업 ID>)`가 자동으로 붙어 원본 브랜치로 반영할 때 바로 참고할 수 있습니다.
 
 ## 검수 · 재작업 · 이관 규칙

@@ -25,6 +25,10 @@ tar -xzf "$root/dist/$archive.tar.gz"
 grep -q '  ./release-tag$' "$archive/SHA256SUMS"
 printf '%s\n' "${EIN_RELEASE_TAG:-source}" | cmp - "$archive/release-tag"
 diff -r "$root/.agents/skills/codemode" "$archive/.agents/skills/codemode"
+cmp "$root/docs/task-verification/README.md" "$archive/docs/task-verification/README.md"
+grep -Fq '(share/herdr-voice/README.md)' "$archive/README.md"
+grep -Fq '(../share/herdr-voice/README.md)' "$archive/docs/voice.md"
+if grep -Fq 'examples/herdr-voice/README.md' "$archive/README.md" "$archive/docs/voice.md"; then exit 1; fi
 voice=share/herdr-voice
 for asset in README.md VALIDATION.md config.example.json config.agy.example.json config.codex.example.json \
     config.gemini.example.json config.openai.example.json; do

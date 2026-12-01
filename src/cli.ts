@@ -24,6 +24,7 @@ const help = `Ein (아인) — Slack orchestration and project memory
   ${einCommand} orchestration enable [codex|claude|omo] | disable | status
   ${einCommand} task "task description"
   ${einCommand} orchestrate
+  ${einCommand} project connect [--id ID] [--runner codex|claude|omo] [--channel CHANNEL_ID] [--yes]
   ${einCommand} project add --id ID --path DIRECTORY
   ${einCommand} folder bind --path DIRECTORY [--project ID]
   ${einCommand} memory search --query TEXT
@@ -85,6 +86,10 @@ async function main(args: string[]) {
   if (command === "__omo-bridge") {
     const { runOmoBridge } = await import("./herdr/herdr-omo");
     return runOmoBridge(args.slice(1));
+  }
+  if (command === "project" && args[1] === "connect") {
+    const { projectConnect } = await import("./setup/project-connect");
+    return withShutdown(controller => projectConnect(configPath, args.slice(2), controller.signal));
   }
   if (command === "sniffer") return runSniffer(args.slice(1));
   if (["memory", "project", "group", "folder", "run", "delegate", "handoff"].includes(command)) {

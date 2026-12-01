@@ -33,9 +33,10 @@ function fsCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
-function checkPrivateFile(info: Stats): void {
-  if (!info.isFile() || (info.mode & 0o077) !== 0 || info.uid !== process.getuid?.() || info.nlink > 1) {
-    throw new SetupError("Setup data requires a private regular file owned by the current user.");
+function checkPrivateFile(info: Stats, sharedRead = false): void {
+  if (!info.isFile() || (info.mode & (sharedRead ? 0o033 : 0o077)) !== 0 || info.uid !== process.getuid?.() || info.nlink > 1) {
+    throw new SetupError(sharedRead ? "설정 파일은 본인이 소유하고 다른 사용자가 수정할 수 없는 일반 파일이어야 합니다."
+      : "Setup data requires a private regular file owned by the current user.");
   }
 }
 
@@ -107,11 +108,23 @@ export class SetupStore {
         }
       } else {
         const current = lstatSync(path, { throwIfNoEntry: false });
-        if (current) checkPrivateFile(current);
+        if (current) checkPrivateFile(current, path === this.path);
         renameSync(temp, path);
       }
     } finally {
       rmSync(temp, { force: true });
+    }
+  }
+
+  updateConfig(previous: string, contents: string): void {
+    const release = this.lock();
+    try {
+      if (readFileSync(this.path, "utf8") !== previous) {
+        throw new SetupError("검토하는 동안 설정이 바뀌었습니다. 다시 실행해 새 설정을 확인하세요.");
+      }
+      this.publish(this.path, contents);
+    } finally {
+      release();
     }
   }
 

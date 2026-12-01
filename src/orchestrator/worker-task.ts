@@ -9,6 +9,7 @@ import { z } from "zod";
 import { SetupError, type Runner } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
 import { orchestrationRunner, parseTask, taskUsage, type CodexEffort } from "./task-options";
+import { createTaskWorktree, reportTaskWorktree, worktreeCwd, worktreeEnvironment } from "./git-worktree";
 
 const textBlock = z.object({ type: z.literal("text"), text: z.string() });
 const codexItem = z.object({ type: z.literal("item.completed"),
@@ -73,6 +74,7 @@ type WorkerRequest = {
   readonly runner: Runner;
   readonly model: string | undefined;
   readonly effort?: CodexEffort | undefined;
+  readonly env?: NodeJS.ProcessEnv;
   readonly access?: "read" | "write";
   readonly cwd: string;
   readonly task: string;
@@ -120,11 +122,16 @@ export async function workerTask(args: string[]) {
   const cancel = () => controller.abort();
   process.on("SIGTERM", cancel);
   process.on("SIGINT", cancel);
+  let worktree: Awaited<ReturnType<typeof createTaskWorktree>> | undefined;
   try {
     if (options.selection) console.error(`Ein: requested ${options.selection}`);
-    const reply = await runWorker({ ...options, cwd: process.cwd(), task, signal: controller.signal });
+    const cwd = realpathSync(process.cwd());
+    if (options.worktree) worktree = await createTaskWorktree(cwd, controller.signal);
+    const reply = await runWorker({ ...options, cwd: worktree ? await worktreeCwd(worktree.cwd) : cwd,
+      task, signal: controller.signal, ...(worktree && { env: worktreeEnvironment() }) });
     process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
   } finally {
+    if (worktree) await reportTaskWorktree(worktree);
     process.off("SIGTERM", cancel);
     process.off("SIGINT", cancel);
   }
@@ -138,7 +145,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   const executable = Bun.which(runner);
   if (!executable) throw new SetupError(`Missing executable on PATH: ${runner}.`);
   const inheritedSession = /^(?:EIN_(?:SNIFFER_|AGENT_SESSION$)|SLACK_|CLAUDECODE$|CLAUDE_CODE_(?:SESSION|ENTRYPOINT|PARENT|SSE|REMOTE_SESSION)|CODEX_(?:THREAD|SESSION|PARENT|INTERNAL|APP_TOOLS_PIPE|TOOL_CALL|TASK_WORKSPACE)|(?:OMO|PI|SENPI)_(?:RPC|SESSION|PARENT|TASK|AGENT_ID))/;
-  const env = Object.fromEntries(Object.entries(herdrEnvironment()).filter(([key]) => !inheritedSession.test(key)));
+  const env = Object.fromEntries(Object.entries(request.env ?? herdrEnvironment()).filter(([key]) => !inheritedSession.test(key)));
   env.EIN_SNIFFER_DELEGATION = "none";
   if (access) delete env.EIN_CONFIG;
   const argv = await workerArgs(request, executable, env);

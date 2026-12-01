@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ky from "ky";
-import { DeliveryStore, type DeliverySettlement, type OutgoingDelivery } from "../src/delivery-store";
-import { deliverNext, runSender } from "../src/sender";
+import { DeliveryStore, type DeliverySettlement, type OutgoingDelivery } from "../src/slack/delivery-store";
+import { deliverNext, runSender } from "../src/slack/sender";
 
 const reply: OutgoingDelivery = {
   id: "question-1", channel: "C1", threadTs: "100.000001", text: "질문입니다.",

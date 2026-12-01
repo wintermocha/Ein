@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReceiverState } from "../src/state";
-import type { JobQueue } from "../src/job-queue";
+import type { JobQueue } from "../src/orchestrator/job-queue";
 
 let dir: string;
 let configFile: string;

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReceiverState } from "../src/state";
-import type { Policy } from "../src/routing";
+import type { Policy } from "../src/slack/routing";
 
 const policy: Policy = {
   botUser: "UBOT", ownerUser: "UOWNER", watchChannels: ["CCHAN"],

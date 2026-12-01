@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const bridge = join(import.meta.dir, "../src/herdr-omo.ts");
+const bridge = join(import.meta.dir, "../src/herdr/herdr-omo.ts");
 const nativeId = "78462093-e88f-4bd5-8585-0ba36109e4f8";
 const fakeRunner = `#!${process.execPath}
 import { createInterface } from "node:readline";

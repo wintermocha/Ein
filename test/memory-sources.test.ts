@@ -16,7 +16,7 @@ function fixture() {
     },
     run(command: string): unknown {
       const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e",
-        'import {readTool,discoverTools} from "./src/memory-sources"; console.log(JSON.stringify(await ' + command + "));"], { env });
+        'import {readTool,discoverTools} from "./src/memory/sources"; console.log(JSON.stringify(await ' + command + "));"], { env });
       expect(child.stderr.toString()).toBe("");
       expect(child.exitCode).toBe(0);
       return JSON.parse(child.stdout.toString());

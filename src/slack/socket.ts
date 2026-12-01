@@ -48,10 +48,10 @@ function startupIssue(error: unknown): Outcome {
       return { reason: "slack_rate_limited", retryAfter: (retryAfter ?? 60) * 1000 };
     }
     if (data && configurationErrors.has(data.error)) {
-      return { reason: "slack_auth_error", failure: new SocketFailure(`Slack apps.connections.open: ${data.error}`) };
+      return { reason: "slack_auth_error", failure: new SocketFailure(`Slack 앱 연결을 열 수 없습니다 (apps.connections.open: ${data.error}).`, { cause: error }) };
     }
     if (statusCode === 401 || statusCode === 403) {
-      return { reason: "slack_auth_error", failure: new SocketFailure("Slack rejected the app token or its connections:write scope") };
+      return { reason: "slack_auth_error", failure: new SocketFailure("Slack 앱 토큰과 connections:write 권한을 확인하세요.", { cause: error }) };
     }
   }
   return { reason: "slack_connection_failed" };
@@ -74,7 +74,7 @@ class EinSocketClient extends SocketModeClient {
     const { type, reason, connection_info } = parsed.data;
     if (type === "hello" && !this.intake.hello(connection_info)) return;
     if (type === "disconnect" && reason === "link_disabled") {
-      return this.intake.finish("link_disabled", new SocketFailure("Slack Socket Mode is disabled"));
+      return this.intake.finish("link_disabled", new SocketFailure("Slack 앱 설정에서 Socket Mode를 켜세요."));
     }
     try { await super.onWebSocketMessage(...args); }
     catch { this.intake.finish("invalid_socket_frame"); }

@@ -22,6 +22,12 @@ bun run typecheck
 
 Bun 1.4.2의 내장 `undici`에는 Slack SDK 3.2.0이 연결 상태 확인에 쓰는 `ping()`이 없다. 위 설치 명령은 저장소의 `package.json`에 등록된 패치를 적용해 SDK가 npm판 `undici`를 불러오게 한다. SDK나 Bun을 업그레이드할 때는 `bun test test/sdk-socket-integration.test.ts`로 실제 소켓의 heartbeat와 재연결도 확인한다.
 
+## 설치와 연결 진단
+
+`ein doctor`는 현재 `EIN_CONFIG`와 `EIN_HOME`을 기준으로 진단한다. 설정 파일을 열 수 없는 경우에도 실행기와 로컬 도구의 상태를 확인할 수 있다. Slack 토큰이 설정되어 있으면 Slack API에 연결해 확인한다. 실패한 항목의 조치 방법을 따른 뒤 같은 명령을 다시 실행한다. 실패 항목이 있으면 종료 코드는 1이다.
+
+명령을 실행한 위치와 예외 종류가 필요하면 `ein --debug check` 또는 `EIN_DEBUG=1 ein check`를 사용한다. 디버그 정보는 표준 오류로 출력된다.
+
 ## 처음 Slack에 연결하기
 
 1. `ein setup`을 실행한다. Sniffer가 설치된 환경에서 처음 실행할 때는 먼저 기존 도구의 기억 가져오기 여부를 묻고 이어서 Slack 연결로 넘어간다(Slack 연결만 바로 진행하려면 `ein setup --slack`을 실행한다). 기본 설정 경로는 `~/.config/ein/config.json`이다. 다른 위치를 쓰려면 `EIN_CONFIG`에 새 설정 파일의 경로를 지정한다. 새 앱이면 CLI가 보여주는 JSON을 Slack의 **Create New App → From a manifest**에 붙여넣는다. 기존 앱이면 필요한 구독과 권한을 확인한다. 앱의 **Basic Information**에서 App ID를 복사해 입력한다.

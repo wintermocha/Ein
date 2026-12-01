@@ -9,6 +9,9 @@ export class SetupError extends Error {
   override readonly name = "SetupError";
 }
 
+// Messages from these boundaries contain only fixed text or schema-validated identifiers.
+export class PublicSetupError extends SetupError {}
+
 const channelId = z.string().regex(/^[CDG][A-Z0-9]+$/);
 export const watchChannelId = z.string().regex(/^[CG][A-Z0-9]+$/);
 const userId = z.string().regex(/^[UW][A-Z0-9]+$/);
@@ -62,7 +65,7 @@ export function selectVerifier(config: Config, main: MainSession): { runner: Run
   const policy = config.taskVerification;
   // Before runner selection was supported, an explicit verifierModel always named a Codex model.
   const runner = policy?.verifierRunner ?? (policy?.verifierModel ? "codex" : main.runner);
-  if (runner === "agy") throw new SetupError("Antigravity 메인 세션에는 taskVerification.verifierRunner를 codex, claude 또는 omo로 지정하세요.");
+  if (runner === "agy") throw new PublicSetupError("Antigravity 메인 세션에는 taskVerification.verifierRunner를 codex, claude 또는 omo로 지정하세요.");
   const model = policy?.verifierModel ?? (runner === main.runner ? main.model : undefined) ?? sessionModel(runner, config.models);
   return { runner, model };
 }
@@ -77,9 +80,9 @@ function readConfig(path: string): string {
     return readFileSync(path, "utf8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      throw new SetupError(`설정 파일이 없습니다. ${einCommand} setup으로 Slack을 연결하세요.`);
+      throw new PublicSetupError(`설정 파일이 없습니다. ${einCommand} setup으로 Slack을 연결하세요.`, { cause: error });
     }
-    throw new SetupError("Could not read config as a JSON file.");
+    throw new PublicSetupError("설정 파일을 읽을 수 없습니다. 파일 권한을 확인하세요.", { cause: error });
   }
 }
 
@@ -89,13 +92,15 @@ export function configSnapshot(file: string) {
   let json: unknown;
   try {
     json = JSON.parse(contents);
-  } catch {
-    throw new SetupError("Could not read config as a JSON file.");
+  } catch (cause) {
+    throw new PublicSetupError("설정 파일의 JSON 문법을 확인하세요.", { cause });
   }
   const parsed = configSchema.safeParse(json);
   if (!parsed.success) {
     const field = parsed.error.issues[0]?.path[0];
-    throw new SetupError(`Invalid config: ${typeof field === "string" ? field : "unexpected or missing field"}.`);
+    const message = typeof field === "string" && Object.hasOwn(configSchema.shape, field)
+      ? `설정 파일의 ${field} 항목을 확인하세요.` : "설정 파일의 항목 이름과 필수 항목을 확인하세요.";
+    throw new PublicSetupError(message, { cause: parsed.error });
   }
   const config = parsed.data;
   const relative = (value: string) => pathFrom(dirname(path), value);
@@ -103,7 +108,7 @@ export function configSnapshot(file: string) {
   const channels = new Set<string>();
   for (const [id, project] of Object.entries(config.projects ?? {})) {
     for (const channel of project.channels ?? []) {
-      if (channels.has(channel)) throw new SetupError("Invalid config: projects.channels must be unique.");
+      if (channels.has(channel)) throw new PublicSetupError("projects.channels에 같은 채널을 여러 번 지정할 수 없습니다.");
       channels.add(channel);
     }
     projects[id] = { channels: project.channels ?? [], path: relative(project.path) };
@@ -120,34 +125,35 @@ export function loadConfig(file: string) {
 }
 
 export function requireOrchestration(config: Config): Runner {
-  if (!config.runner) throw new SetupError("Set runner to omo, claude or codex for orchestration.");
+  if (!config.runner) throw new PublicSetupError("오케스트레이션을 실행하려면 runner를 omo, claude 또는 codex로 설정하세요.");
+  const directoryError = "projects.path에 접근 가능한 폴더를 지정하세요.";
   for (const project of Object.values(config.projects)) {
     try {
       accessSync(project.path, constants.X_OK);
       if (statSync(project.path).isDirectory()) continue;
-    } catch {
-      // Filesystem errors may include the private project path.
+    } catch (cause) {
+      throw new PublicSetupError(directoryError, { cause });
     }
-    throw new SetupError("Invalid config: projects.path must be an accessible directory.");
+    throw new PublicSetupError(directoryError);
   }
   for (const executable of [config.runner, "herdr"]) {
-    if (!Bun.which(executable)) throw new SetupError(`Missing executable on PATH: ${executable}.`);
+    if (!Bun.which(executable)) throw new PublicSetupError(`PATH에서 ${executable} 실행 파일을 찾을 수 없습니다.`);
   }
   return config.runner;
 }
 
-function token(kind: "app" | "bot", file?: string): string {
+export function token(kind: "app" | "bot", file?: string): string {
   const env = kind === "app" ? "EIN_APP_TOKEN" : "EIN_BOT_TOKEN";
   let value = process.env[env]?.trim();
   if (!value && file) {
     try {
       value = readFileSync(file, "utf8").trim();
-    } catch {
-      throw new SetupError(`Cannot read the configured ${kind} token file.`);
+    } catch (cause) {
+      throw new PublicSetupError(`${kind}TokenFile을 읽을 수 없습니다. 파일 경로와 권한을 확인하세요.`, { cause });
     }
   }
   if (!value || !value.startsWith(kind === "app" ? "xapp-" : "xoxb-") || /\s/.test(value)) {
-    throw new SetupError(`Configure ${env} or ${kind}TokenFile with a Slack ${kind} token.`);
+    throw new PublicSetupError(`${env} 또는 ${kind}TokenFile에 유효한 Slack 토큰을 지정하세요.`);
   }
   return value;
 }

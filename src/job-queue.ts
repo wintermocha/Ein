@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { DeliveryStore, type DeliverySettlement } from "./delivery-store";
-import { jobsSchema, type Job, type JobInput } from "./job-schema";
+import { jobDeliveryId, jobsSchema, type Job, type JobInput } from "./job-schema";
 import { redactCredentials } from "./redaction";
 import type { SessionRef } from "./runners";
 import { compareSlackTs } from "./thread-history";
@@ -94,7 +94,7 @@ export class JobQueue extends DeliveryStore {
       const job = this.editable(id, attempt);
       if (!job) return;
       const reply = redactCredentials(text);
-      this.queueDelivery(this.deliveryId(job, "reply"), job.conversation, job.channel, job.threadTs, reply);
+      this.queueDelivery(jobDeliveryId(this.installationId, job, "reply"), job.conversation, job.channel, job.threadTs, reply);
       this.db.query("UPDATE jobs SET status = 'done', answer = ? WHERE id = ?").run(reply, id);
     })();
   }
@@ -103,7 +103,7 @@ export class JobQueue extends DeliveryStore {
     this.db.transaction(() => {
       const job = this.editable(id, attempt);
       if (!job) return;
-      const delivery = this.deliveryId(job, "ask");
+      const delivery = jobDeliveryId(this.installationId, job, "ask");
       const redacted = redactCredentials(question);
       this.queueDelivery(delivery, job.conversation, job.channel, job.threadTs, redacted);
       this.db.query("UPDATE jobs SET status = 'waiting', question = ?, questionDelivery = ? WHERE id = ?")
@@ -114,10 +114,6 @@ export class JobQueue extends DeliveryStore {
   private editable(id: number, attempt: number): Job | undefined {
     const job = this.get(id);
     return job?.attempt === attempt && (job.status === "queued" || job.status === "active") ? job : undefined;
-  }
-
-  private deliveryId(job: Job, purpose: "ask" | "reply"): string {
-    return JSON.stringify([this.installationId, job.conversation, job.key, job.attempt, purpose]);
   }
 
   /** A reply can arrive over the socket before the question's POST receipt (or its reconciliation). */

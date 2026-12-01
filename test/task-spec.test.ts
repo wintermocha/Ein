@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { taskSpec } from "../src/task-spec";
-import { inspectChecks } from "../src/task-workspace";
+import { taskSpec } from "../src/orchestrator/task-spec";
+import { inspectChecks } from "../src/orchestrator/task-workspace";
 
 test("require verifiable criteria and confine file checks and memory queries to the assigned project", () => {
   const goal = "Summarize the files";

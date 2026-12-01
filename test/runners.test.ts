@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HerdrRunner, type SessionRef } from "../src/runners";
+import { HerdrRunner, type SessionRef } from "../src/herdr/runners";
 
 // Only the herdr process boundary is simulated. Check the pane, native launch and accepted
 // input as a CLI consumer sees them, including a pane disappearing between deliveries.
@@ -164,7 +164,7 @@ test("a new reservation uses the Ein server, workspace and label without inherit
 
 test("concurrent setup and reservations reuse exactly one named workspace and reject duplicate labels", async () => {
   const client = adapter("installation-a", { workspaceLabel: "Ein-A" });
-  const program = `import { HerdrRunner } from "./src/runners";
+  const program = `import { HerdrRunner } from "./src/herdr/runners";
     console.log(await new HerdrRunner({ workspaceLabel: "Ein-A" }).ensureWorkspace(process.cwd(), AbortSignal.timeout(4000)));`;
   const ids = await Promise.all(["a", "b"].map(async peer => {
     const child = Bun.spawn([process.execPath, "-e", program], {

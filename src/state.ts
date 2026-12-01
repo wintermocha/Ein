@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
-import { JobQueue } from "./job-queue";
-import { AttachedInbox } from "./attached-inbox";
-import { BookmarkStore, type BookmarkPolicy } from "./bookmark-store";
-import { route, type Policy, type RoutedEvent } from "./routing";
+import { JobQueue } from "./orchestrator/job-queue";
+import { AttachedInbox } from "./slack/attached-inbox";
+import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
+import { route, type Policy, type RoutedEvent } from "./slack/routing";
 import { checkReceiverIdentity, lockReceiver, prepareStateFile, StateError } from "./state-file";
 export { StateError } from "./state-file";
 

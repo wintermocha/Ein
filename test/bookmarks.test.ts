@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ky from "ky";
-import { processBookmarks } from "../src/bookmark-worker";
+import { processBookmarks } from "../src/slack/bookmark-worker";
 import type { Config } from "../src/config";
 import { ReceiverState } from "../src/state";
 

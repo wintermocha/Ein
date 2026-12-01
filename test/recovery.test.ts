@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import ky from "ky";
-import { recover } from "../src/recovery";
+import { recover } from "../src/slack/recovery";
 
 const window = { oldest: "1800000000.000000", latest: "1800000005.000000" };
 const at = (second: number) => `180000000${second}.000001`;

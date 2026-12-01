@@ -31,9 +31,6 @@ jobs:
   herdr-voice:
     name: Ein Cue (herdr-voice)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: examples/herdr-voice
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,8 +39,7 @@ jobs:
         with:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun test
+      - run: bun run test:voice
 
   sniffer:
     name: Sniffer (Go & Claude adapter)

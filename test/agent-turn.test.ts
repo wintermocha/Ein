@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { createRunTurn } from "../src/agent-turn";
-import type { SessionHealth, SessionRef } from "../src/runners";
-import { SessionLostError } from "../src/turn-files";
-import { RecoveryIssue } from "../src/slack-api";
-import type { ThreadMessage } from "../src/thread-history";
-import type { TurnRequest } from "../src/turn-contract";
+import { createRunTurn } from "../src/orchestrator/agent-turn";
+import type { SessionHealth, SessionRef } from "../src/herdr/runners";
+import { SessionLostError } from "../src/orchestrator/turn-files";
+import { RecoveryIssue } from "../src/slack/api";
+import type { ThreadMessage } from "../src/slack/thread-history";
+import type { TurnRequest } from "../src/orchestrator/turn-contract";
 
 type Frame = Pick<TurnRequest, "jobId" | "attempt" | "role"> & { resultFile: string };
 let directory: string;

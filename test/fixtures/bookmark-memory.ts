@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ky from "ky";
-import { processBookmarks } from "../../src/bookmark-worker";
+import { processBookmarks } from "../../src/slack/bookmark-worker";
 import { loadConfig } from "../../src/config";
 import { ReceiverState } from "../../src/state";
 

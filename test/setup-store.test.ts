@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credentials, loadConfig } from "../src/config";
-import { SetupStore } from "../src/setup-store";
+import { SetupStore } from "../src/setup/store";
 
 const owner = { team: "TWORK", botUser: "UBOT", ownerUser: "UOWNER", ownerDm: "DDM" };
 const install = { appId: "AEIN", ...owner };
@@ -92,7 +92,7 @@ test("rejects malformed input and linked credentials without exposing or changin
 
 test("lock excludes another process and closes automatically on abrupt process exit", async () => {
   const child = Bun.spawn([process.execPath, "-e",
-    'import {SetupStore} from "./src/setup-store"; const release = new SetupStore(process.argv[1]).lock(); console.log("locked"); setInterval(() => {}, 1000);',
+    'import {SetupStore} from "./src/setup/store"; const release = new SetupStore(process.argv[1]).lock(); console.log("locked"); setInterval(() => {}, 1000);',
     path], { stdout: "pipe", stderr: "inherit" });
   try {
     expect(new TextDecoder().decode((await child.stdout.getReader().read()).value)).toContain("locked");

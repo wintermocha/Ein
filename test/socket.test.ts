@@ -1,6 +1,6 @@
 import { expect, jest, test } from "bun:test";
-import { listenSocket } from "../src/socket";
-import { SocketSession, type SocketOptions } from "../src/socket-session";
+import { listenSocket } from "../src/slack/socket";
+import { SocketSession, type SocketOptions } from "../src/slack/socket-session";
 
 const appId = "A01BOGRECVR";
 const message = { type: "message", ts: "123.456789" };

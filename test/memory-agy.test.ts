@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { readAgy } from "../src/memory-source-agy";
-import { prepareCandidates } from "../src/memory-candidates";
+import { readAgy } from "../src/memory/source-agy";
+import { prepareCandidates } from "../src/memory/candidates";
 
 test("AGY imports explicit user turns from its index, native transcripts and exports without promoting assistant previews", async () => {
   const root = await mkdtemp(join(tmpdir(), "ein-agy-memory-"));

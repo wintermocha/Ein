@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { prepareCandidates } from "../src/memory-candidates";
-import type { SourceItem } from "../src/memory-sources";
+import { prepareCandidates } from "../src/memory/candidates";
+import type { SourceItem } from "../src/memory/sources";
 
 const turn: SourceItem = { tool: "codex", kind: "conversation", folder: "/repo", suggestedScope: "project", source: "session.jsonl#9", body: "" };
 

@@ -1,30 +1,12 @@
 import { Database } from "bun:sqlite";
-import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { JobQueue } from "./orchestrator/job-queue";
 import { AttachedInbox } from "./slack/attached-inbox";
 import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
 import { route, type Policy, type RoutedEvent } from "./slack/routing";
+import { checkReceiverIdentity, lockReceiver, prepareStateFile, StateError } from "./state-file";
+export { StateError } from "./state-file";
 
 type Thread = { readonly channel: string; readonly threadTs: string };
-type Identity = { readonly team: string; readonly botUser: string };
-
-export class StateError extends Error {
-  override readonly name = "StateError";
-}
-
-function prepareFile(path: string): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  try {
-    writeFileSync(path, "", { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-    const file = lstatSync(path);
-    if (!file.isFile() || (file.mode & 0o077) !== 0) {
-      throw new StateError("State must be a private regular file (chmod 600).");
-    }
-  }
-}
 
 const schema = `
   CREATE TABLE IF NOT EXISTS receiver (
@@ -46,6 +28,7 @@ const schema = `
 
 export class ReceiverState {
   readonly #db: Database;
+  readonly #lock?: Database;
   readonly jobs: JobQueue;
   readonly inbox?: AttachedInbox;
   readonly bookmarks?: BookmarkStore;
@@ -53,13 +36,12 @@ export class ReceiverState {
 
   constructor(path: string, private readonly team: string, botUser: string,
     private readonly mode: "listen" | "orchestrate" | { readonly session: string } = "listen") {
-    if (path !== ":memory:") prepareFile(path);
+    if (path !== ":memory:") prepareStateFile(path);
     this.#db = new Database(path, { strict: true });
     try {
-      // Set EXCLUSIVE before opening the WAL. SQLite retains the OS lock until close or exit.
+      if (path !== ":memory:") this.#lock = lockReceiver(path);
       this.#db.exec(`
         PRAGMA busy_timeout = 200;
-        PRAGMA locking_mode = EXCLUSIVE;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = FULL;
         PRAGMA secure_delete = ON;
@@ -68,10 +50,7 @@ export class ReceiverState {
         this.#db.exec(schema);
         this.#db.query("INSERT OR IGNORE INTO receiver (id, team, botUser) VALUES (1, ?, ?)")
           .run(team, botUser);
-        const identity = this.#db.query<Identity, []>("SELECT team, botUser FROM receiver WHERE id = 1").get();
-        if (identity?.team !== team || identity.botUser !== botUser) {
-          throw new StateError("This state file belongs to another Slack workspace or bot.");
-        }
+        checkReceiverIdentity(this.#db, team, botUser);
       }).immediate();
       this.jobs = new JobQueue(this.#db);
       if (mode !== "listen") this.bookmarks = new BookmarkStore(this.#db, this.jobs);
@@ -85,7 +64,7 @@ export class ReceiverState {
             VALUES (NEW.channel, NEW.slackTs, COALESCE(NEW.threadTs, NEW.slackTs));
         END`);
     } catch (error) {
-      this.#db.close();
+      this.close();
       if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
         throw new StateError("Another Ein receiver has this state file open.");
       }
@@ -196,7 +175,11 @@ export class ReceiverState {
 
   close(): void {
     if (this.#closed) return;
-    this.#db.close();
-    this.#closed = true;
+    try {
+      this.#db.close();
+    } finally {
+      this.#lock?.close();
+      this.#closed = true;
+    }
   }
 }

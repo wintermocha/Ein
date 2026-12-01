@@ -1,0 +1,74 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir, realpath } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
+import { promisify } from "node:util";
+import { SetupError } from "../config";
+import { herdrEnvironment } from "../herdr/herdr-environment";
+import { snifferEnvironment } from "../memory/sniffer";
+import { ensurePrivateDirectory } from "../private-directory";
+
+const exec = promisify(execFile);
+
+export function worktreeEnvironment() {
+  return Object.fromEntries(Object.entries(herdrEnvironment()).filter(([key]) => !key.startsWith("GIT_")));
+}
+
+export async function git(cwd: string, args: string[], signal?: AbortSignal) {
+  const result = await exec("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+    cwd, signal, env: worktreeEnvironment(), timeout: 30_000, maxBuffer: 1024 * 1024,
+  });
+  return result.stdout.replace(/\n$/, "");
+}
+
+export async function taskWorktreeDirectory(id: string) {
+  const root = join(snifferEnvironment().EIN_HOME, "task-worktrees");
+  await mkdir(dirname(root), { recursive: true, mode: 0o700 });
+  return join(await realpath(ensurePrivateDirectory(root)), id);
+}
+
+export async function createTaskWorktree(cwd: string, signal: AbortSignal) {
+  let root: string, base: string;
+  try {
+    root = await realpath(await git(cwd, ["rev-parse", "--show-toplevel"], signal));
+    base = await git(root, ["rev-parse", "--verify", "HEAD^{commit}"], signal);
+  } catch {
+    signal.throwIfAborted();
+    throw new SetupError("--worktree requires a Git working tree with a committed HEAD.");
+  }
+  const id = randomUUID();
+  const branch = "codex/ein-task-" + id;
+  const directory = await taskWorktreeDirectory(id);
+  // Finish registering this worktree before observing cancellation so it can always be reported.
+  await git(root, ["worktree", "add", "-b", branch, directory, base]);
+  return { branch, base, directory, cwd: join(directory, relative(root, cwd)) };
+}
+
+export async function worktreeCwd(cwd: string) {
+  try {
+    if (await realpath(cwd) === cwd) return cwd;
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && ["ENOENT", "ENOTDIR"].includes(String(error.code)))) throw error;
+  }
+  throw new SetupError("Task directory is unavailable in the base revision. Run from a committed directory.");
+}
+
+export async function reportTaskWorktree(worktree: Awaited<ReturnType<typeof createTaskWorktree>>) {
+  const { branch, base, directory } = worktree;
+  console.error(`Base: ${base}\nBranch: ${branch}\nWorktree: ${directory}`);
+  const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
+  const clean = Object.keys(process.env).some(key => key.startsWith("GIT_")) ? 'env -i HOME="$HOME" PATH="$PATH" ' : "";
+  const gitCommand = clean + "git -C " + quote(directory);
+  console.error(`Diff: ${gitCommand} diff ${base} --`);
+  console.error(`Staged diff: ${gitCommand} diff --cached ${base} --`);
+  const diffFiles = 'for f do git diff --no-index -- /dev/null "./$f" || [ "$?" -eq 1 ] || exit 2; done';
+  console.error(`Untracked diff: (cd ${quote(directory)} && ${gitCommand} ls-files --others --exclude-standard -z | ${clean}xargs -0 sh -c ${quote(diffFiles)} sh)`);
+  try {
+    const committed = await git(directory, ["diff", "--name-status", base, "HEAD", "--"]);
+    const pending = await git(directory, ["status", "--short", "--untracked-files=all"]);
+    const changes = [committed && "Committed:\n" + committed, pending].filter(Boolean).join("\n");
+    console.error("Changes:\n" + (changes || "(none)"));
+  } catch {
+    console.error("Changes: Could not collect the summary. Inspect the retained worktree using the commands above.");
+  }
+}

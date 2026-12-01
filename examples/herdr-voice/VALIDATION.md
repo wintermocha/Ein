@@ -27,9 +27,9 @@ macOS arm64, Bun 1.4.2, Herdr TUI 0.9.5에서 확인했습니다. `5445108`은 �
 
 | 확인한 경로 | 관찰한 결과 |
 | --- | --- |
-| 원본 샘플 | 통합 전 `bun test examples/herdr-voice`에서 8개 파일의 테스트 132개, 검증식 424개 통과. 이 테스트 파일들은 통합 후에도 그대로 실행됩니다. |
+| 원본 샘플 | 통합 전 `bun test examples/herdr-voice`에서 8개 파일의 테스트 132개, 검증식 424개 통과. 이후 Cue를 루트 프로젝트에 통합하면서 테스트 파일들은 `test/cue/`로 이동했고, 현재는 저장소 루트에서 `bun run test:voice`(`bun test ./test/cue`)로 실행됩니다. |
 | 전체 Ein 저장소 | `bun test`에서 50개 파일, **464개 통과, 실패 0개**, 검증식 1,944개. 원본 테스트 132개가 모두 포함됐으며 임시 Unix 소켓·HTTP 서버가 필요한 테스트도 실행했습니다. |
-| 타입 검사 | `bun run typecheck`와 `bun run --cwd examples/herdr-voice typecheck` 통과. |
+| 타입 검사 | 통합 당시 `bun run typecheck`와 `bun run --cwd examples/herdr-voice typecheck` 통과. 루트 통합 후에는 루트 `bun run typecheck`로 함께 검사합니다. |
 | 녹음과 취소 | 두 진입점에서 실제 SoX에 48 kHz 스테레오 합성음을 입력해 16 kHz 모노 PCM16 WAV를 확인. 1초 상한에서 16,000프레임. PTY에서 Enter로 일찍 마치거나 Ctrl+C로 취소할 수 있었고, Enter 직후 파일 마무리 도중 취소해도 전사·저장 없이 종료 코드 130. |
 | 로컬 전사 | 컴파일한 `ein voice file`과 실제 whisper.cpp에 JFK 영어 WAV, `ggml-tiny.en-q5_1.bin`을 사용해 두 문장 전사. |
 | 실제 Herdr 팝업 | 별도 서버에서 소스·설치형 플러그인을 각각 연결해 열고, 준비한 음성 파일을 주는 녹음기와 실제 Whisper를 사용. 테스트용 Codex 수신 pane에서 전사문과 제출용 Enter를 확인. `text --plugin-target`로 보낸 한국어도 같은 방식으로 수신. |

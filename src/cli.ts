@@ -22,7 +22,7 @@ const help = `Ein (아인) — Slack orchestration and project memory
   ${einCommand} slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]
   ${einCommand} slack task status ID
   ${einCommand} orchestration enable [codex|claude|omo] | disable | status
-  ${einCommand} task "task description"
+  ${einCommand} task [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT]
   ${einCommand} orchestrate
   ${einCommand} project add --id ID --path DIRECTORY
   ${einCommand} folder bind --path DIRECTORY [--project ID]
@@ -78,9 +78,13 @@ async function main(args: string[]) {
     const { slackSessionCommand } = await import("./slack/session");
     return withShutdown(controller => slackSessionCommand(configPath, args.slice(1), controller));
   }
-  if (command === "orchestration" || command === "task") {
-    const { orchestrationCommand, workerTask } = await import("./orchestrator/worker-task");
-    return command === "task" ? workerTask(args.slice(1)) : orchestrationCommand(args.slice(1));
+  if (command === "orchestration") {
+    const { orchestrationCommand } = await import("./orchestrator/task-options");
+    return orchestrationCommand(args.slice(1));
+  }
+  if (command === "task") {
+    const { workerTask } = await import("./orchestrator/worker-task");
+    return workerTask(args.slice(1));
   }
   if (command === "__omo-bridge") {
     const { runOmoBridge } = await import("./herdr/herdr-omo");

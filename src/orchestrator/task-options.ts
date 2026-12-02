@@ -73,7 +73,7 @@ function workerModel(runner: Runner) {
   }
 }
 
-export const taskUsage = "Usage: ein task [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT] (or pipe text to stdin)";
+export const taskUsage = "Usage: ein task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT] (or pipe text to stdin)";
 
 export function taskGuide(command: string): string {
   return `To delegate in this folder, run ${command} task 'TASK' or pass the task on stdin. Translate the user's worker choices into one-shot options. For example, “Codex Astra ultra” means --runner codex --model gpt-6.2-astra --effort ultra. Omit unspecified options. Tell the user which settings you requested and report the worker's stdout or the error from stderr.`;
@@ -84,10 +84,17 @@ export type CodexEffort = z.infer<typeof codexEffort>;
 
 export function parseTask(args: string[], folderRunner: Runner) {
   const values: { runner?: string; model?: string; effort?: string } = {};
+  let worktree = false;
   let index = 0;
   while (index < args.length) {
     const arg = args[index] ?? "";
     if (arg === "--") { index++; break; }
+    if (arg === "--worktree") {
+      if (worktree) throw new SetupError("Provide --worktree only once.");
+      worktree = true;
+      index++;
+      continue;
+    }
     const equals = arg.indexOf("=");
     if (!arg.startsWith("--")) break;
     const flag = equals === -1 ? arg : arg.slice(0, equals);
@@ -113,5 +120,5 @@ export function parseTask(args: string[], folderRunner: Runner) {
     : undefined;
   if (effort.data && runner.data !== "codex")
     throw new SetupError(`--effort is supported for Codex workers only (requested ${selection}).`);
-  return { task: args[index], runner: runner.data, model, effort: effort.data, selection };
+  return { worktree, task: args[index], runner: runner.data, model, effort: effort.data, selection };
 }

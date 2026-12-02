@@ -1,73 +1,14 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
-import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { z } from "zod";
-import { sessionModel, sessionModels, SetupError, type Runner } from "../config";
-import { agentEinCommand } from "../cli-invocation";
+import { SetupError, type Runner } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
-import { snifferEnvironment } from "../memory/sniffer";
-
-const usage = "Usage: ein orchestration enable [codex|claude|omo] | disable | status";
-
-function parseRunner(value: string): Runner {
-  if (value === "codex" || value === "claude" || value === "omo") return value;
-  throw new SetupError(usage);
-}
-
-function settingPath(cwd: string) {
-  const key = createHash("sha256").update(realpathSync(cwd)).digest("hex");
-  return join(snifferEnvironment().EIN_HOME, "orchestration", key);
-}
-
-export function orchestrationRunner(cwd = process.cwd()): Runner | undefined {
-  const path = settingPath(cwd);
-  try { return parseRunner(readFileSync(path, "utf8").trim()); }
-  catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
-    throw error;
-  }
-}
-
-function showEnabled(runner: Runner) {
-  console.log("enabled " + runner);
-  console.log(`To delegate work in this folder, run ${agentEinCommand(snifferEnvironment())} task 'TASK' with the task instructions. Read the worker's stdout and report the result to the user.`);
-}
-
-export function orchestrationCommand(args: string[]) {
-  const [command, value] = args;
-  if (args.length > (command === "enable" ? 2 : 1)) throw new SetupError(usage);
-  const path = settingPath(process.cwd());
-  switch (command) {
-    case "enable": {
-      const runner = parseRunner(value ?? "codex");
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      const temp = path + "." + randomUUID();
-      try {
-        writeFileSync(temp, runner + "\n", { mode: 0o600, flag: "wx" });
-        renameSync(temp, path);
-      } finally { rmSync(temp, { force: true }); }
-      showEnabled(runner);
-      return;
-    }
-    case "disable":
-      rmSync(path, { force: true });
-      console.log("disabled");
-      return;
-    case "status": {
-      const runner = orchestrationRunner();
-      if (runner) showEnabled(runner);
-      else console.log("disabled");
-      return;
-    }
-    default: throw new SetupError(usage);
-  }
-}
+import { orchestrationRunner, parseTask, taskUsage, type CodexEffort } from "./task-options";
 
 const textBlock = z.object({ type: z.literal("text"), text: z.string() });
 const codexItem = z.object({ type: z.literal("item.completed"),
@@ -128,18 +69,18 @@ function durationMs(key: string, fallback: number): number {
   return ms;
 }
 
-function workerModel(runner: Runner) {
-  try {
-    const input: unknown = JSON.parse(readFileSync(snifferEnvironment().EIN_CONFIG, "utf8"));
-    return sessionModel(runner, z.object({ models: sessionModels.optional() }).parse(input).models);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return sessionModel(runner);
-    throw new SetupError("Could not read session models from EIN_CONFIG.");
-  }
-}
+type WorkerRequest = {
+  readonly runner: Runner;
+  readonly model: string | undefined;
+  readonly effort?: CodexEffort | undefined;
+  readonly access?: "read" | "write";
+  readonly cwd: string;
+  readonly task: string;
+  readonly signal: AbortSignal;
+};
 
-async function workerArgs(runner: Runner, executable: string, env: NodeJS.ProcessEnv, model: string | undefined,
-  cwd: string, signal: AbortSignal, access?: "read" | "write"): Promise<string[]> {
+async function workerArgs({ runner, model, effort, cwd, signal, access }: WorkerRequest, executable: string,
+  env: NodeJS.ProcessEnv): Promise<string[]> {
   const modelArgs = model ? ["--model", model] : [];
   switch (runner) {
     case "codex": {
@@ -154,7 +95,8 @@ async function workerArgs(runner: Runner, executable: string, env: NodeJS.Proces
         overrides = servers.filter(s => s.enabled).map(s => JSON.stringify(s.name) + "={enabled=false}").join(",");
       } catch { throw new SetupError("Could not verify the worker's Codex MCP configuration."); }
       const sandbox = access ? ["--sandbox", access === "read" ? "read-only" : "workspace-write"] : [];
-      return ["exec", ...modelArgs, ...isolation, ...sandbox, "--ephemeral", "--skip-git-repo-check", "--json",
+      const reasoning = effort ? ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`] : [];
+      return ["exec", ...modelArgs, ...reasoning, ...isolation, ...sandbox, "--ephemeral", "--skip-git-repo-check", "--json",
         "-c", "mcp_servers={" + overrides + "}", "-c", 'shell_environment_policy.set.EIN_SNIFFER_DELEGATION="none"', "-"];
     }
     case "claude": return ["--print", ...modelArgs, ...(access === "read" ? ["--tools", "Read,Grep,Glob"] : []),
@@ -165,17 +107,22 @@ async function workerArgs(runner: Runner, executable: string, env: NodeJS.Proces
 }
 
 export async function workerTask(args: string[]) {
-  const runner = orchestrationRunner();
-  if (!runner) throw new SetupError("Run ein orchestration enable in this directory first.");
-  if (args.length > 1) throw new SetupError("Usage: ein task 'TEXT' (or pipe text to stdin)");
-  const task = args[0] ?? (process.stdin.isTTY ? "" : await Bun.stdin.text());
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    console.log(taskUsage + "\n--effort sets the Codex worker's reasoning effort for this task.");
+    return;
+  }
+  const folderRunner = orchestrationRunner();
+  if (!folderRunner) throw new SetupError("Run ein orchestration enable in this directory first.");
+  const options = parseTask(args, folderRunner);
+  const task = options.task ?? (process.stdin.isTTY ? "" : await Bun.stdin.text());
   if (!task.trim()) throw new SetupError("Provide task text as one argument or on stdin.");
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.on("SIGTERM", cancel);
   process.on("SIGINT", cancel);
   try {
-    const reply = await runWorker({ runner, cwd: process.cwd(), task, signal: controller.signal, model: workerModel(runner) });
+    if (options.selection) console.error(`Ein: requested ${options.selection}`);
+    const reply = await runWorker({ ...options, cwd: process.cwd(), task, signal: controller.signal });
     process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
   } finally {
     process.off("SIGTERM", cancel);
@@ -183,9 +130,8 @@ export async function workerTask(args: string[]) {
   }
 }
 
-export async function runWorker({ runner, cwd, task, signal, model, access }: {
-  runner: Runner; cwd: string; task: string; signal: AbortSignal; model: string | undefined; access?: "read" | "write";
-}): Promise<string> {
+export async function runWorker(request: WorkerRequest): Promise<string> {
+  const { runner, cwd, task, signal, access } = request;
   signal.throwIfAborted();
   const silenceMs = durationMs("EIN_TASK_SILENCE_MS", 15 * 60_000);
   const timeoutMs = durationMs("EIN_TASK_TIMEOUT_MS", 60 * 60_000);
@@ -195,7 +141,7 @@ export async function runWorker({ runner, cwd, task, signal, model, access }: {
   const env = Object.fromEntries(Object.entries(herdrEnvironment()).filter(([key]) => !inheritedSession.test(key)));
   env.EIN_SNIFFER_DELEGATION = "none";
   if (access) delete env.EIN_CONFIG;
-  const argv = await workerArgs(runner, executable, env, model, cwd, signal, access);
+  const argv = await workerArgs(request, executable, env);
   signal.throwIfAborted();
   const child = spawn(executable, argv, {
     cwd: realpathSync(cwd), env,

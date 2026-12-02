@@ -162,8 +162,9 @@ test("setup resumes pairing and recovers an accepted confirmation from the owner
   expect((await setup("--confirm", owner.ownerUser).result).code).toBe(1);
   expect(accepted).toHaveLength(1);
   expect(existsSync(config)).toBe(false);
-  const confirmation = await setup("--confirm", owner.ownerUser).result;
+  const confirmation = await setup("--confirm", owner.ownerUser, "--task-verification", "on").result;
   expect(confirmation.code).toBe(0);
+  expect(loadConfig(config).taskVerification?.enabled).toBe(true);
   expect(posts).toHaveLength(2);
   expect(posts[1]).toMatchObject({ channel: owner.ownerDm, text: "연결됐어요" });
   const history = peer.calls.filter(call => call.method.startsWith("conversations."));
@@ -203,7 +204,8 @@ test("the wizard keeps tokens private when confirmation is deferred to a later p
     const code = transcript.match(challengePattern)?.[0];
     if (!code) throw new Error("Missing terminal challenge");
     peer.send(1, dm(code, "interactive"));
-    await answer("[y/N]", "");
+    await answer("Task Verification을 켤까요?", "y");
+    await answer("DM으로 답장할까요?", "");
     expect(await child.exited).toBe(0);
     expect(transcript).not.toContain(appToken);
     expect(transcript).not.toContain(botToken);
@@ -213,6 +215,7 @@ test("the wizard keeps tokens private when confirmation is deferred to a later p
     expect(status.out).toContain("--confirm " + owner.ownerUser);
     expect((await setup("--confirm", owner.ownerUser).result).code).toBe(0);
     const saved = loadConfig(config);
+    expect(saved.taskVerification?.enabled).toBe(true);
     for (const [path, token] of [[saved.appTokenFile, appToken], [saved.botTokenFile, botToken]] as const) {
       if (!path) throw new Error("The config lacks the privately entered token file");
       expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -223,3 +226,40 @@ test("the wizard keeps tokens private when confirmation is deferred to a later p
     await child.exited;
   }
 }, 18_000);
+
+test("Slack-only onboarding pairs the open agent without starting memory import or herdr", async () => {
+  const bin = join(root, ".ein", "bin");
+  mkdirSync(bin, { recursive: true });
+  const marker = join(root, "unexpected-start");
+  for (const binary of ["herdr", "sniffer"]) {
+    writeFileSync(join(bin, binary), '#!/bin/sh\ntouch "$MARKER"\nexit 1\n', { mode: 0o700 });
+  }
+  peer = startPeerTLS({ onPost: async () => Response.json({ ok: true, channel: owner.ownerDm, ts: "1700000000.000001" }) });
+  let transcript = "";
+  const decoder = new TextDecoder();
+  await using term = new Bun.Terminal({ data(_terminal, data) { transcript += decoder.decode(data, { stream: true }); } });
+  const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", "./test/fixtures/sdk-slack-redirect.ts",
+    "src/cli.ts", "setup", "--slack"], { terminal: term, timeout: 12000, killSignal: "SIGKILL",
+    env: { HOME: root, PATH: bin + ":/usr/bin", EIN_CONFIG: config, MARKER: marker,
+      NODE_EXTRA_CA_CERTS: peer.caFile, EIN_TEST_SLACK_API: peer.apiUrl, ...envTokens } });
+  try {
+    await waitFor(() => transcript.includes("기존 앱]"), "Slack app selection");
+    term.write("2\r");
+    await waitFor(() => transcript.includes("Basic Information → App ID"), "app ID prompt");
+    term.write(owner.appId + "\r");
+    await waitFor(() => challengePattern.test(transcript), "Slack-only DM challenge");
+    peer.send(1, dm(transcript.match(challengePattern)?.[0] ?? "", "pair"));
+    await waitFor(() => transcript.includes("Task Verification을 켤까요?"), "verification preference");
+    term.write("n\r");
+    await waitFor(() => transcript.includes("DM으로 답장할까요?"), "owner confirmation");
+    term.write("y\r");
+    expect(await child.exited).toBe(0);
+    expect(loadConfig(config).ownerDm).toBe(owner.ownerDm);
+    expect(loadConfig(config).taskVerification?.enabled).toBe(false);
+    expect(transcript).toContain("slack connect");
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    child.kill("SIGKILL");
+    await child.exited;
+  }
+}, 18000);

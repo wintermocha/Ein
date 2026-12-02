@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import ky from "ky";
-import { compareSlackTs, fetchThreadHistory } from "../src/thread-history";
+import { compareSlackTs, fetchThreadHistory } from "../src/slack/thread-history";
 
 const root = "1700000000.000001";
 const at = (suffix: string) => "1700000000." + suffix;

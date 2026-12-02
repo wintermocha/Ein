@@ -91,7 +91,7 @@ footer.wrap{border-top:1px solid var(--edge);padding:18px 0 32px;font-size:14px;
 <body>
 <header class="bar"><div class="wrap"><div class="brand"><b>Ein</b><span>운영 문서</span></div><nav aria-label="문서 탐색"><a href="#examples">배정 예시</a><a href="#settings">설정</a><a href="components.html">구현 상세</a></nav></div></header>
 <main class="wrap">
-  <header class="intro"><h1>Slack 대화와 세션 배정</h1><p>스레드 ID로 대화를 찾고 프로젝트 ID로 작업 위치를 정합니다. 어느 프로젝트인지 애매할 때는 메인 세션이 판단합니다.</p></header>
+  <header class="intro"><h1>Slack 대화와 세션 배정</h1><p><code>ein orchestrate</code> 경로에서 스레드 ID로 대화를 찾고, 프로젝트 ID로 작업 위치를 정하는 구조다. 어느 프로젝트인지 해석이 필요할 때 메인이 판단한다. 이미 열어 둔 에이전트에 연결하려면 <a href="slack-cli.md#열어-둔-에이전트와-slack-대화하기"><code>ein slack connect</code></a>와 <a href="task-verification/README.md">Task Verification 가이드</a>를 참고한다.</p></header>
   <div class="compare" id="maps">
     <section class="board"><header><span class="label">기존</span><h2>메인에 모이는 구조</h2></header>
       <div class="chart oldchart">
@@ -112,8 +112,8 @@ footer.wrap{border-top:1px solid var(--edge);padding:18px 0 32px;font-size:14px;
         <div class="split"><div class="session"><strong>담당 세션 A</strong><small>배포 스레드 · 작업 및 답변 작성</small></div><div class="session"><strong>담당 세션 B</strong><small>문서 스레드 · A와 병렬 처리</small></div></div>
         <div class="join" aria-hidden="true"></div><div class="spine" aria-hidden="true"></div>
         <div class="outlet"><span class="sender">Slack 발신기</span><span class="arrow">→</span><span>각 대화에 답변 게시</span></div>
-        <div class="exception"><b>전역 runner</b> · 새 메인과 담당 세션 모두 설정에서 고른 omo, claude, codex 중 하나로 실행</div>
-      </div><div class="cardnote"><b>Slack 연결</b> · 공식 Socket Mode SDK로 이벤트를 받고 SQLite에 커밋한 뒤 접수를 확인합니다. <code>orchestrate</code>는 답글까지 올리고, <code>listen</code>은 외부 리드에게 <code>INBOUND</code> 줄을 넘깁니다. <a href="components.html#slack-agent">봇과 Slack Agent의 지원 범위</a></div>
+        <div class="exception"><b>전역 runner</b> · 새 메인과 담당 세션 모두 설정 파일(<code>runner</code>)에서 선택한 omo, claude, codex 중 하나로 실행</div>
+      </div><div class="cardnote"><b>Slack 연결</b> · 공식 Socket Mode SDK로 받고 SQLite 커밋 후 접수를 확인한다. <code>orchestrate</code>는 답글까지 게시하고, <code>listen</code>은 외부 리드에 <code>INBOUND</code>를 전달하며, <code>slack connect</code>는 열려 있는 에이전트에 요청을 보낸다. <a href="components.html#slack-agent">봇과 Slack Agent의 지원 범위</a></div>
     </section>
   </div>
   <section id="examples"><h2>어느 프로젝트에서 세션을 열까?</h2>
@@ -139,22 +139,24 @@ footer.wrap{border-top:1px solid var(--edge);padding:18px 0 32px;font-size:14px;
     <p class="desc">아인은 시작할 때 JSON 설정 파일을 읽습니다. 파일을 고친 뒤에는 프로세스를 다시 시작해야 적용됩니다. <a href="../examples/config.json">전체 설정 예제</a></p>
     <table aria-label="Ein JSON 설정"><thead><tr><th scope="col">키</th><th scope="col">허용값·형식</th><th scope="col">기본값·필수 여부</th><th scope="col">언제 어디에 쓰이나</th></tr></thead>
       <tbody>
-        <tr data-setting="team"><th scope="row"><code>team</code></th><td data-label="허용값">Slack 워크스페이스 ID · T…</td><td data-label="기본값·필수 여부">필수</td><td>연결 시 봇 토큰의 워크스페이스와 대조하고 대화의 소속을 구분합니다.</td></tr>
-        <tr data-setting="appId"><th scope="row"><code>appId</code></th><td data-label="허용값">Slack 앱 ID · A…</td><td data-label="기본값·필수 여부">필수</td><td>Socket Mode 연결에서 들어온 앱 ID가 일치하는지 확인합니다.</td></tr>
-        <tr data-setting="botUser"><th scope="row"><code>botUser</code></th><td data-label="허용값">봇 사용자 ID · U… 또는 W…</td><td data-label="기본값·필수 여부">필수</td><td>봇 토큰의 사용자 ID를 대조하고, 멘션·봇 자신이 쓴 글·봇 글에 달린 반응을 구분합니다.</td></tr>
-        <tr data-setting="ownerUser"><th scope="row"><code>ownerUser</code></th><td data-label="허용값">소유자 ID · U… 또는 W…</td><td data-label="기본값·필수 여부">필수</td><td>응답 확률 제한에서 제외되며, 에이전트에게 작업을 맡기거나 확인 질문에 답할 수 있는 소유자를 지정합니다.</td></tr>
-        <tr data-setting="ownerDm"><th scope="row"><code>ownerDm</code></th><td data-label="허용값">DM 채널 ID · D…</td><td data-label="기본값·필수 여부">선택 · 미지정</td><td>연결이 끊겼던 구간을 복구할 때 아직 관찰하지 못한 소유자 DM도 함께 조회합니다.</td></tr>
-        <tr data-setting="watchChannels"><th scope="row"><code>watchChannels</code></th><td data-label="허용값">채널 ID 배열 · C… 또는 G…</td><td data-label="기본값·필수 여부">필수 · [] 허용</td><td>멘션을 받을 채널을 정하고, 연결 공백이 생겼을 때 기록을 조회할 대상에 포함합니다.</td></tr>
-        <tr data-setting="blockedUsers"><th scope="row"><code>blockedUsers</code></th><td data-label="허용값">사용자 ID 배열 · U… 또는 W…</td><td data-label="기본값·필수 여부">[]</td><td>여기에 등록된 사용자의 메시지와 반응은 수신 단계에서 걸러냅니다.</td></tr>
-        <tr data-setting="otherUserReplyRate"><th scope="row"><code>otherUserReplyRate</code></th><td data-label="허용값">채널 ID → 확률 0~1</td><td data-label="기본값·필수 여부">{}</td><td>해당 채널에서 소유자 외 사용자 이벤트에 <code>REPLY</code> 힌트를 붙일 비율입니다. <code>no</code>면 작업을 만들지 않습니다.</td></tr>
-        <tr data-setting="appTokenFile"><th scope="row"><code>appTokenFile</code></th><td data-label="허용값">앱 토큰을 담은 파일 경로</td><td data-label="기본값·필수 여부">선택 · 미지정</td><td>실시간 연결을 시작할 때 Socket Mode용 <code>xapp-</code> 토큰을 읽어 옵니다.</td></tr>
-        <tr data-setting="botTokenFile"><th scope="row"><code>botTokenFile</code></th><td data-label="허용값">봇 토큰을 담은 파일 경로</td><td data-label="기본값·필수 여부">선택 · 미지정</td><td>실시간 연결을 시작할 때 Web API용 <code>xoxb-</code> 토큰을 읽어 옵니다.</td></tr>
-        <tr data-setting="stateFile"><th scope="row"><code>stateFile</code></th><td data-label="허용값">SQLite 파일 경로</td><td data-label="기본값·필수 여부">~/.local/state/ein/inbound.sqlite</td><td>실행 시 DB를 열어 수신 위치, 중복 키, 작업 진행 상태를 저장합니다.</td></tr>
-        <tr data-setting="runner"><th scope="row"><code>runner</code></th><td data-label="허용값">omo | claude | codex</td><td data-label="기본값·필수 여부">orchestrate 필수</td><td>새 메인·담당·추가 작업 세션에 공통으로 적용됩니다. 기존 세션을 재개할 때는 생성 당시 실행기를 씁니다.</td></tr>
-        <tr data-setting="herdrWorkspace"><th scope="row"><code>herdrWorkspace</code></th><td data-label="허용값">herdr 워크스페이스 이름</td><td data-label="기본값·필수 여부">온보딩 시 Ein-&lt;앱 ID&gt; · 생략 시 Ein</td><td>새 세션 탭이 열리는 워크스페이스 이름입니다. <code>herdr session attach ein</code>으로 접속해 작업을 볼 수 있습니다.</td></tr>
-        <tr data-setting="projects"><th scope="row"><code>projects</code></th><td data-label="허용값">프로젝트 ID → 프로젝트 설정</td><td data-label="기본값·필수 여부">선택 · {}</td><td>여기에 등록된 프로젝트만 배정할 수 있습니다. ID는 영문 소문자로 시작해 소문자·숫자·밑줄·하이픈으로 최대 64자까지 쓸 수 있으며, JavaScript 예약어인 <code>constructor</code>는 쓸 수 없습니다.</td></tr>
-        <tr data-setting="projects.&lt;id&gt;.path"><th scope="row"><code>projects.&lt;id&gt;.path</code></th><td data-label="허용값">작업 디렉터리 경로</td><td data-label="기본값·필수 여부">프로젝트마다 필수</td><td>시작할 때 실제 디렉터리가 있는지 확인하고 해당 프로젝트 세션의 작업 위치로 씁니다.</td></tr>
-        <tr data-setting="projects.&lt;id&gt;.channels"><th scope="row"><code>projects.&lt;id&gt;.channels</code></th><td data-label="허용값">전용 채널 ID 배열 · C… 또는 G…</td><td data-label="기본값·필수 여부">[]</td><td>새 대화가 시작된 채널 ID로 프로젝트를 바로 찾습니다. 한 채널은 하나의 프로젝트에만 등록해야 합니다.</td></tr>
+        <tr data-setting="team"><th scope="row"><code>team</code></th><td data-label="허용값">Slack 워크스페이스 ID · T…</td><td data-label="기본값·필수 여부">필수</td><td>연결할 때 봇 토큰의 워크스페이스와 대조하고 대화의 소속을 구분한다.</td></tr>
+        <tr data-setting="appId"><th scope="row"><code>appId</code></th><td data-label="허용값">Slack 앱 ID · A…</td><td data-label="기본값·필수 여부">필수</td><td>Socket Mode 연결에서 수신한 앱 ID를 대조한다.</td></tr>
+        <tr data-setting="botUser"><th scope="row"><code>botUser</code></th><td data-label="허용값">봇 사용자 ID · U… 또는 W…</td><td data-label="기본값·필수 여부">필수</td><td>봇 토큰의 사용자를 대조하고 멘션·자기 글·봇 글에 달린 반응을 구분한다.</td></tr>
+        <tr data-setting="ownerUser"><th scope="row"><code>ownerUser</code></th><td data-label="허용값">소유자 ID · U… 또는 W…</td><td data-label="기본값·필수 여부">필수</td><td>답변 확률에서 소유자를 제외한다. 에이전트로 작업을 요청하거나 확인 질문에 답할 수 있는 사용자를 정한다.</td></tr>
+        <tr data-setting="ownerDm"><th scope="row"><code>ownerDm</code></th><td data-label="허용값">DM 채널 ID · D…</td><td data-label="기본값·필수 여부">선택 · 미지정</td><td>연결 공백을 복구할 때 아직 관찰하지 않은 소유자 DM도 조회한다.</td></tr>
+        <tr data-setting="watchChannels"><th scope="row"><code>watchChannels</code></th><td data-label="허용값">채널 ID 배열 · C… 또는 G…</td><td data-label="기본값·필수 여부">필수 · [] 허용</td><td>채널 멘션을 선별하고 연결 공백 후 조회할 채널을 정한다.</td></tr>
+        <tr data-setting="blockedUsers"><th scope="row"><code>blockedUsers</code></th><td data-label="허용값">사용자 ID 배열 · U… 또는 W…</td><td data-label="기본값·필수 여부">[]</td><td>수신 시 사용자 메시지와 반응을 걸러낸다.</td></tr>
+        <tr data-setting="otherUserReplyRate"><th scope="row"><code>otherUserReplyRate</code></th><td data-label="허용값">채널 ID → 확률 0~1</td><td data-label="기본값·필수 여부">{}</td><td>해당 채널의 소유자 외 사용자에게 REPLY를 정한다. no면 작업을 만들지 않는다.</td></tr>
+        <tr data-setting="appTokenFile"><th scope="row"><code>appTokenFile</code></th><td data-label="허용값">앱 토큰을 담은 파일 경로</td><td data-label="기본값·필수 여부">선택 · 미지정</td><td>라이브 연결을 시작할 때 Socket Mode용 xapp- 토큰을 읽는다.</td></tr>
+        <tr data-setting="botTokenFile"><th scope="row"><code>botTokenFile</code></th><td data-label="허용값">봇 토큰을 담은 파일 경로</td><td data-label="기본값·필수 여부">선택 · 미지정</td><td>라이브 연결 시작 시 Web API용 xoxb- 토큰을 읽는다.</td></tr>
+        <tr data-setting="stateFile"><th scope="row"><code>stateFile</code></th><td data-label="허용값">SQLite 파일 경로</td><td data-label="기본값·필수 여부">~/.local/state/ein/inbound.sqlite</td><td>라이브 시작 시 DB를 열고 수신 위치, 중복 키와 작업 진행 상태를 보존한다.</td></tr>
+        <tr data-setting="runner"><th scope="row"><code>runner</code></th><td data-label="허용값">omo | claude | codex</td><td data-label="기본값·필수 여부">orchestrate 필수</td><td>새 메인·대화·추가 작업 세션에 공통 적용한다. 기존 세션을 재개할 때는 저장한 실행기를 쓴다.</td></tr>
+        <tr data-setting="models"><th scope="row"><code>models</code></th><td data-label="허용값"><code>claude</code> · <code>codex</code> · <code>agy</code> · <code>omo</code>별 모델 ID 객체</td><td data-label="기본값·필수 여부">선택 · claude-opus-5-5 / gpt-6.2-astra / gemini-4-carbon / OMO 기본값</td><td>새 작업 세션이나 위임 워커를 시작할 때 실행기별 기본 모델을 덮어쓴다.</td></tr>
+        <tr data-setting="taskVerification"><th scope="row"><code>taskVerification</code></th><td data-label="허용값"><code>{ enabled, verifierRunner?, verifierModel? }</code></td><td data-label="기본값·필수 여부">선택 · <code>enabled: false</code></td><td><code>ein slack connect</code>에서 <code>ein slack delegate</code>와 백그라운드 Task Runner 검수·재작업을 켜고 검수 실행기·모델을 지정한다.</td></tr>
+        <tr data-setting="herdrWorkspace"><th scope="row"><code>herdrWorkspace</code></th><td data-label="허용값">herdr 워크스페이스 이름</td><td data-label="기본값·필수 여부">온보딩 시 Ein-&lt;앱 ID&gt; · 생략 시 Ein</td><td>새 세션의 탭이 열리는 위치다. <code>herdr session attach ein</code>으로 접속해 작업을 볼 수 있다.</td></tr>
+        <tr data-setting="projects"><th scope="row"><code>projects</code></th><td data-label="허용값">프로젝트 ID → 프로젝트 설정</td><td data-label="기본값·필수 여부">선택 · {}</td><td>등록된 프로젝트만 배정할 수 있다. ID는 영문 소문자로 시작하며 소문자·숫자·밑줄·하이픈으로 최대 64자다. constructor는 사용할 수 없다.</td></tr>
+        <tr data-setting="projects.&lt;id&gt;.path"><th scope="row"><code>projects.&lt;id&gt;.path</code></th><td data-label="허용값">작업 디렉터리 경로</td><td data-label="기본값·필수 여부">프로젝트마다 필수</td><td>시작 시 디렉터리를 확인하고 해당 프로젝트 세션의 작업 위치로 사용한다.</td></tr>
+        <tr data-setting="projects.&lt;id&gt;.channels"><th scope="row"><code>projects.&lt;id&gt;.channels</code></th><td data-label="허용값">전용 채널 ID 배열 · C… 또는 G…</td><td data-label="기본값·필수 여부">[]</td><td>새 대화가 도착한 채널로 프로젝트를 찾는다. 같은 채널은 한 프로젝트에만 등록한다.</td></tr>
       </tbody>
     </table>
     <div class="settings-foot">

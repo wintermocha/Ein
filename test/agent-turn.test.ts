@@ -3,11 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { createRunTurn } from "../src/agent-turn";
-import type { SessionRef } from "../src/runners";
-import { RecoveryIssue } from "../src/slack-api";
-import type { ThreadMessage } from "../src/thread-history";
-import type { TurnRequest } from "../src/turn-contract";
+import { createRunTurn } from "../src/orchestrator/agent-turn";
+import type { SessionHealth, SessionRef } from "../src/herdr/runners";
+import { SessionLostError } from "../src/orchestrator/turn-files";
+import { RecoveryIssue } from "../src/slack/api";
+import type { ThreadMessage } from "../src/slack/thread-history";
+import type { TurnRequest } from "../src/orchestrator/turn-contract";
 
 type Frame = Pick<TurnRequest, "jobId" | "attempt" | "role"> & { resultFile: string };
 let directory: string;
@@ -183,6 +184,47 @@ test("the same attempt with changed input cannot reuse the previous result", asy
   expect(await run(request, signal, ignoreUpdate)).toEqual(reply);
   request = { ...request, input: "different request" };
   await expect(run(request, signal, ignoreUpdate)).rejects.toThrow();
+  expect(prompts).toHaveLength(1);
+});
+
+test.each([false, true])("a lost session holds only an unfinished turn (result during probe: %p)", async finishes => {
+  let pending: Frame | undefined;
+  let probes = 0;
+  const runner = { ...runtime(frame => { pending = frame; }), async probe(): Promise<SessionHealth> {
+    if (++probes === 1) throw new Error("temporary snapshot failure");
+    if (!pending) throw new Error("missing prompt");
+    if (finishes) publish(pending.resultFile, body(pending));
+    return "gone";
+  } };
+  const run = createRunTurn(runner, privateRoot, { ...options, probeMs: 1 });
+  const result = run(request, signal, ignoreUpdate);
+  if (finishes) expect(await result).toEqual(reply);
+  else await expect(result).rejects.toBeInstanceOf(SessionLostError);
+  expect(probes).toBe(2);
+  expect(prompts).toHaveLength(1);
+});
+
+test("a blocked turn warns once across restart and warns again only after recovery", async () => {
+  const stop = new AbortController();
+  let frame: Frame | undefined;
+  const warnings: string[] = [];
+  const timeline: SessionHealth[] = ["blocked", "blocked", "blocked"];
+  const runner = { ...runtime(value => { frame = value; }), async probe(): Promise<SessionHealth> {
+    const state = timeline.shift();
+    if (state) return state;
+    if (!frame) throw new Error("missing result address");
+    publish(frame.resultFile, body(frame));
+    return "present";
+  } };
+  const run = createRunTurn(runner, privateRoot, { timeoutMs: 2000, pollMs: 3, probeMs: 3, blockedWarningMs: 1,
+    onIssue(message) { warnings.push(message); if (warnings.length === 1) stop.abort(); },
+  });
+  const save = (session: SessionRef) => { request = { ...request, session }; };
+  await expect(run(request, stop.signal, save)).rejects.toThrow();
+  expect(warnings).toHaveLength(1);
+  timeline.push("unknown", "blocked", "blocked", "present", "blocked", "blocked", "blocked");
+  expect(await run(request, signal, save)).toEqual(reply);
+  expect(warnings).toHaveLength(2);
   expect(prompts).toHaveLength(1);
 });
 

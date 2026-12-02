@@ -2,7 +2,7 @@
 
 배포본을 설치했다면 터미널에서 `ein` 명령을 사용합니다. 소스에서 직접 실행할 때는 저장소 루트에서 `ein` 대신 `bun run ein`을 사용하세요. [프로젝트 소개와 빠른 시작](../README.md)
 
-아인(Ein)은 Slack 대화를 받아 스레드별로 로컬 작업 세션을 배정하는 Bun CLI입니다. 에이전트가 Slack에 답변하게 하려면 `orchestrate`를 시작하기 전에 설정 파일의 `runner` 항목에 `omo`, `claude`, `codex` 중 하나를 지정해야 합니다. 요청 내용만으로 어느 프로젝트인지 바로 알 수 있으면 담당 세션으로 보내고, 판단이 애매한 요청은 Ein 전용 메인 세션이 먼저 정리합니다.
+아인은 Slack 대화를 열려 있는 에이전트에 연결하거나 프로젝트별 작업 세션에 배정한다. 현재 세션과 대화할 때는 `ein slack connect`를 사용한다. 프로젝트별 세션을 Ein이 배정하는 `ein orchestrate`를 사용할 때는 설정 파일의 `runner`에 `omo`, `claude`, `codex` 중 하나를 지정한다.
 
 [Slack 대화 흐름과 전체 설정표](slack-session-map.html) · [수신기·오케스트레이터·메인 구현 상세와 검증 범위](components.html)
 
@@ -24,11 +24,9 @@ Bun 1.4.2의 내장 `undici`에는 Slack SDK 3.2.0이 연결 상태를 확인할
 
 ## 처음 Slack에 연결하기
 
-1. `ein setup`을 실행합니다. 기본 설정 경로는 `~/.config/ein/config.json`이며, 다른 경로를 쓰고 싶다면 `EIN_CONFIG`에 원하는 파일 경로를 지정하세요.
-   - **새 앱을 만드는 경우**: CLI가 출력하는 JSON을 복사해 Slack의 **Create New App → From a manifest**에 붙여넣습니다.
-   - **기존 앱을 쓰는 경우**: 필요한 이벤트 구독과 권한이 들어 있는지 확인합니다. 이후 앱의 **Basic Information** 화면에서 App ID를 복사해 터미널에 입력합니다.
-2. **Basic Information → App-Level Tokens**에서 `connections:write` 권한을 가진 앱 토큰(`xapp-`)을 만듭니다. 이어서 **OAuth & Permissions**에서 워크스페이스에 앱을 설치하고 봇 토큰(`xoxb-`)을 복사해 터미널의 숨김 입력란에 각각 붙여넣습니다. 이미 설정한 `EIN_APP_TOKEN`과 `EIN_BOT_TOKEN` 환경변수가 있다면 그대로 사용할 수 있지만, 이후 실행할 때도 같은 환경변수를 유지해야 합니다.
-3. 터미널에 나온 링크를 열어 Ein에게 일회용 코드를 1:1 DM의 새 메시지로 보냅니다. CLI가 보여 주는 사용자 ID가 본인 계정이 맞는지 확인하고 승인하면, Ein이 같은 DM에 **“연결됐어요”**라고 답장을 보내며 로컬 설정이 끝납니다.
+1. `ein setup`을 실행한다. Sniffer가 설치된 환경에서 처음 실행할 때는 먼저 기존 도구의 기억 가져오기 여부를 묻고 이어서 Slack 연결로 넘어간다(Slack 연결만 바로 진행하려면 `ein setup --slack`을 실행한다). 기본 설정 경로는 `~/.config/ein/config.json`이다. 다른 위치를 쓰려면 `EIN_CONFIG`에 새 설정 파일의 경로를 지정한다. 새 앱이면 CLI가 보여주는 JSON을 Slack의 **Create New App → From a manifest**에 붙여넣는다. 기존 앱이면 필요한 구독과 권한을 확인한다. 앱의 **Basic Information**에서 App ID를 복사해 입력한다.
+2. **Basic Information → App-Level Tokens**에서 `connections:write` 앱 토큰을 만든다. **OAuth & Permissions**에서 워크스페이스에 앱을 설치하고 봇 토큰을 복사한다. 터미널의 숨김 입력란에 각각 붙여넣는다. 기존 `EIN_APP_TOKEN`과 `EIN_BOT_TOKEN`도 쓸 수 있다. 환경변수를 사용하면 이후 실행에도 같은 환경이 필요하다.
+3. 터미널에 표시된 링크에서 Ein에게 일회용 코드를 1:1 DM의 새 메시지로 보낸다. CLI에 표시된 사용자 ID가 본인인지 확인하고 승인한다. Ein이 같은 DM에 **“연결됐어요”**라고 답하면 로컬 설정이 완성된다.
 
 소유자 등록을 마치면 아인은 `Ein-<Slack 앱 ID>`를 `herdr` 워크스페이스 이름으로 설정 파일에 저장합니다. `herdr`가 설치되어 있으면 전용 서버 `ein`에 해당 워크스페이스를 미리 만들어 두며, 나중에 `herdr`를 설치하더라도 서버를 띄우고 첫 작업을 보낼 때 같은 이름으로 자동 생성됩니다.
 
@@ -40,6 +38,81 @@ Bun 1.4.2의 내장 `undici`에는 Slack SDK 3.2.0이 연결 상태를 확인할
 - 확인 답장을 보내는 도중 연결이 끊겼더라도 `ein setup`을 다시 실행하면 됩니다. Ein이 해당 DM에서 이전 답장 전송 기록을 확인한 뒤 설정 저장을 마무리합니다.
 
 Codex에서 이 저장소를 열고 `$ein-setup`으로 연결을 요청하면 같은 과정을 대화로 진행할 수 있습니다. 토큰 입력만 로컬 터미널에서 직접 진행하면 됩니다. 이렇게 마친 설정은 DM 수신용이므로, `ein listen`으로 동작을 확인한 뒤 채널 멘션도 받으려면 `watchChannels`에 채널 ID를 추가하세요. [온보딩 스킬](../.agents/skills/ein-setup/SKILL.md)
+
+## 열어 둔 에이전트와 Slack 대화하기
+
+처음 연결할 때는 터미널에서 `ein setup --slack`으로 Slack 앱과 소유자 DM을 설정한다. 이미 Slack 설정이 있으면 그대로 사용한다. 같은 앱에는 `listen`, `orchestrate`, `slack connect` 중 한 수신기만 실행한다. `slack connect`는 소유자가 보낸 DM과 감시 채널의 멘션·후속 메시지를 연결된 에이전트에 순서대로 전달한다.
+
+- **herdr의 Codex 또는 Claude Code**. 에이전트와 같은 작업 폴더, 같은 herdr 서버에서 `herdr agent list`로 pane ID를 확인한다. 다른 터미널에서 예를 들어 `ein slack connect --pane w1:p2`를 실행해 둔다. 이름 있는 서버를 쓴다면 두 명령에 같은 `HERDR_SESSION`을 지정한다. 에이전트가 작업 중이면 입력을 받을 수 있을 때까지 기다린다. herdr에서 에이전트의 네이티브 세션 ID를 확인할 수 있어야 한다.
+- **셸 명령을 실행할 수 있는 다른 에이전트**. 같은 작업 폴더의 별도 터미널에서 `ein slack connect --session my-agent`를 실행한다. 열어 둔 에이전트에 “`ein slack next --session my-agent`로 기다리고, 메시지를 받으면 안내된 명령으로 답한 뒤 다시 기다려 줘”라고 지시한다. `my-agent`는 해당 세션에서만 쓸 이름이다. 에이전트가 직접 두 명령을 실행하고 같은 `CODEX_THREAD_ID`를 제공하는 환경에서는 이름을 생략할 수 있다.
+
+에이전트는 수신한 요청의 접수 번호와 `ein slack reply`를 사용한다. 답변은 최초 DM 또는 스레드로만 돌아간다. 같은 접수 번호로 같은 답변을 다시 제출해도 한 번만 전송한다. 수신기를 재시작할 때는 같은 작업 폴더, `EIN_CONFIG`, 에이전트 세션을 사용한다. 입력 전달 여부가 불확실하면 같은 세션에서 `slack next`에 원래의 `--pane` 또는 `--session`을 붙여 미응답 요청을 다시 확인한다.
+
+### 답변의 결정을 프로젝트 기억에 저장하기
+
+`ein slack connect` 또는 `ein orchestrate`를 실행한 상태에서 소유자가 아인 답변에 🔖(`:bookmark:`) 반응을 달면, 아인이 그 답변의 스레드에 결정 후보 한 문장을 올린다. `config.json`의 `projects`에 등록된 프로젝트가 하나 이상 있어야 저장할 수 있으며, 프로젝트가 하나뿐이거나 대화·채널에 연결된 프로젝트가 있으면 함께 표시한다. 대상이 모호하면 같은 스레드에서 먼저 프로젝트를 고른다.
+
+예를 들어 북마크 번호가 `3`이면 **미리보기가 올라온 스레드에** `북마크 3 선택 api`를 보내 대상을 지정한다(최상위 1:1 DM 답변에 🔖을 단 경우에도 DM 최상위가 아니라 그 답변의 스레드에서 명령을 보낸다). 표시된 문장과 대상이 맞으면 `북마크 3 확인 api`를 보내고, 저장을 취소하려면 `북마크 3 취소`를 보낸다. 저장한 문장은 같은 프로젝트 폴더의 터미널에서 `ein memory search --query "결정에 나온 단어"`로 찾을 수 있다.
+
+저장 결과가 불확실하다는 안내를 받으면 같은 확인 명령으로 재시도하거나 취소 명령으로 재시도를 끝낼 수 있다. 이때는 첫 요청이 이미 반영됐을 수 있으므로 프로젝트 터미널에서 기억을 검색해 확인한다.
+
+### Slack과 CLI에서 작업 위임하기
+
+현재 에이전트에 `ein orchestration enable codex`를 실행하도록 요청한다. 실행기는 `codex`, `claude`, `omo` 중 선택할 수 있다. 그 폴더에서 `ein task "실패한 테스트의 원인을 찾아 줘"`를 호출하면 선택한 CLI가 새 자식 세션에서 작업하고 마지막 답변을 표준 출력으로 돌려준다. 부모 에이전트는 이 답변을 받아 CLI에서 계속 대화하거나 Slack 요청의 답장에 사용한다. 필요한 맥락은 위임할 작업에 포함한다.
+
+위임 설정은 실제 작업 폴더별로 `EIN_HOME`에 저장한다. `ein orchestration status`로 확인하고 `ein orchestration disable`로 끈다. 실행기를 설치하고 로그인하면 Slack 설정과 프로젝트 등록 없이도 CLI에서 사용할 수 있다.
+
+`ein task`는 Codex·OMO에서 진행 이벤트가 15분간 끊기면 경과 시간과 마지막 이벤트를 표준 오류로 한 번 알린다. 새 이벤트가 오면 다음 무응답 구간을 다시 잰다. Claude는 중간 이벤트를 제공하지 않아 15분 뒤 경과 시간만 알린다. 경고 후에도 작업은 계속된다. 기본 최대 실행 시간은 60분이며, 기한을 넘기면 워커 프로세스 그룹을 종료하고 실패를 반환한다. 두 값은 밀리초 단위의 환경변수 `EIN_TASK_SILENCE_MS`와 `EIN_TASK_TIMEOUT_MS`로 조정한다. 예를 들어 최대 두 시간을 허용하려면 `EIN_TASK_TIMEOUT_MS=7200000 ein task "전체 테스트를 실행해 줘"`를 사용한다.
+
+### Task Verification
+
+`ein slack connect` 세션이 요청을 비동기로 위임한 뒤 바로 다음 Slack 메시지를 받을 수 있게 하는 기능이다. 백그라운드의 **Task Runner**가 워커 실행, 자동 검사·독립 검수, 최대 2회 재작업을 거쳐 원래 DM이나 스레드에 대신 회신한다. 위임 전후 비교, 명세 전체 필드, 모드별 예시, 검수·이관 규칙과 제약 사항은 [Task Verification 상세 가이드](task-verification/README.md)에서 확인한다.
+
+#### 활성화와 설정
+
+- **새로 연결할 때:** `ein setup` 또는 `ein setup --slack` 진행 중 활성화 여부를 선택한다. 비대화형으로 확정할 때는 `ein setup --confirm <사용자 ID> --task-verification on|off`를 사용한다.
+- **기존 설치에서 켤 때:** `EIN_CONFIG` 파일(기본 `~/.config/ein/config.json`)에 아래 설정을 추가한 뒤, 같은 폴더와 세션 이름으로 `ein slack connect`를 다시 시작한다.
+
+```json
+{
+  "taskVerification": {
+    "enabled": true
+  }
+}
+```
+
+`enabled`의 기본값은 `false`다.
+
+#### 검수 실행기와 모델 선택
+
+- **기본 동작(메인 세션 상속):** `verifierRunner`와 `verifierModel`을 생략하면 업무를 위임한 메인 세션과 같은 실행기·모델로 별도의 읽기 전용 Verifier Session을 연다. 아인이 현재 모델 ID를 알면 `ein slack delegate` 호출에 `--main-session claude 'opus[1m]'`처럼 전달하고, 모델 ID를 알 수 없으면 `models.claude`·`models.codex`·`models.omo` 설정과 해당 실행기의 기본값을 차례로 사용한다.
+- **메인 실행기 식별 순서:** 연결된 `herdr pane` → 위임 명령을 실행한 에이전트 환경 → `config.runner` → `codex` 순으로 식별하며, 위임 시점의 메인 설정을 저장해 재작업에도 그대로 유지한다.
+- **고정 설정:** 특정 검수기를 고정하려면 `taskVerification`에 예를 들어 `"verifierRunner": "claude", "verifierModel": "sonnet"`을 지정한다. `verifierModel`만 단독 지정하면 기존 설정과의 호환을 위해 `codex` 모델 ID로 해석한다. 읽기 전용 검수기는 `codex`, `claude`, `omo`를 지원하며, **Antigravity가 메인 세션이면 `verifierRunner`를 직접 지정해야 한다.**
+
+#### 주요 명령
+
+| 명령 | 용도 |
+| --- | --- |
+| `ein slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]` | 목표(`goal`)와 완료 조건(`checks`·`criteria`) JSON을 제출하고 작업 ID를 받은 뒤 즉시 다음 요청을 기다린다. 같은 접수 번호와 명세로 다시 호출하면 같은 작업 ID를 돌려준다. |
+| `ein slack task status ID` | 시도별 자동 검사·검수 모델의 판정 근거와 Slack 발송 상태(`delivery`)를 조회한다. |
+
+아래는 프로젝트 기억을 조회해 정성 검수까지 요청하는 위임 명세 예시다. `project`를 생략하면 연결한 폴더를 사용한다.
+
+```json
+{
+  "project": "ein",
+  "goal": "지난번에 결정한 배포 방식을 알려줘",
+  "memoryQuery": "배포 방식",
+  "criteria": ["선택한 배포 방식과 결정 근거가 프로젝트 기억에 부합한다"]
+}
+```
+
+#### 동작 요약
+
+- **실행기와 작업 모드:** 작업 실행기는 대상 폴더의 위임 설정(`ein orchestration`), config의 `runner`, `codex` 순으로 선택한다. `mode`의 기본값은 `read`이며, `write`는 Git 루트에서 작업별 브랜치와 worktree를 만들고 검수한 커밋 해시를 답장에 포함한다.
+- **2단계 검수:** 파일 존재·문구 확인(`checks`)만 있으면 검수 모델 호출 없이 Task Runner가 직접 확인한 사실로 회신한다. 설명이나 정성 판단(`criteria`)이 있으면 자동 검사를 통과한 뒤 읽기 전용 Verifier Session이 근거와 답변을 검수한다.
+- **재작업과 이관:** Task Runner는 한 번에 한 작업을 처리한다. 보완할 수 있으면 실패한 기준을 담아 최대 두 번(총 3회 시도) 재작업을 맡기고, 같은 실패가 반복되거나 상위 판단이 필요하면 새 접수 번호로 에이전트 수신함에 돌려보낸다. 검수기 실행 오류는 워커를 다시 실행하지 않고 검수만 한 번 더 시도한다.
+- **발송과 재시작 복구:** 승인된 답변은 원래 DM 또는 스레드의 발송 대기열로 들어가며, `ein slack task status ID`에서 `phase: approved`와 `delivery: sent`로 완료 여부를 확인한다. 수신기가 중단됐다면 같은 폴더와 세션으로 `ein slack connect`를 재시작한다. 실행 중이던 작업은 에이전트가 직접 확인하도록 돌려보내고, 대기 중이던 작업은 설정이 켜져 있으면 이어서 처리한다.
 
 ## 수동 설정과 기존 설치 업그레이드
 
@@ -127,7 +200,9 @@ env -u EIN_BOT_TOKEN -u EIN_APP_TOKEN herdr --session ein server
 ein orchestrate
 ```
 
-진행 중인 작업 화면을 보려면 다른 터미널에서 `herdr session attach ein`을 실행한 뒤, `ein setup --status`에 표시된 워크스페이스를 고르면 됩니다. 메인 세션과 Slack 대화·프로젝트 세션이 각각 탭으로 열리며, 새 탭이 추가되어도 지금 보고 있는 탭의 포커스는 바뀌지 않습니다. Codex와 Claude Code 탭에는 대화형 CLI 화면이, OMO 탭에는 응답과 도구 실행 내역이 표시됩니다.
+Slack 답장이 늦어지면 다른 터미널에서 같은 `EIN_CONFIG`로 `ein jobs`를 실행한다. 최근 오케스트레이션 작업 20건이 최신순으로 표시된다. `ein jobs show 42`처럼 목록의 번호를 지정하면 실행 단계와 Slack 전송 상태를 함께 볼 수 있다. 실행 보류 시에는 담당 세션을, 전송 보류 시에는 원래 DM이나 스레드와 봇 권한을 확인한다. 두 명령은 수신기 실행 중에도 읽기 전용으로 동작한다.
+
+진행 중인 작업을 보려면 다른 터미널에서 `herdr session attach ein`을 실행한다. `ein setup --status`에 표시된 워크스페이스를 고르면 메인 세션과 Slack 대화·프로젝트 세션이 각각 탭으로 열린다. 새 탭이 생겨도 보고 있던 탭의 포커스는 유지된다. Codex와 Claude Code 탭에는 대화형 CLI가, OMO 탭에는 응답과 도구 실행 상황이 표시된다.
 
 수동으로 설정할 때 워크스페이스 이름을 지정하려면 `herdrWorkspace` 값을 적습니다. 이 필드가 없는 기존 설정은 새 탭을 `Ein` 워크스페이스에 열며, 업그레이드 전부터 실행 중이던 세션은 기존 탭에서 계속 이어집니다.
 
@@ -141,11 +216,13 @@ ein orchestrate
 
 ### 프로젝트 기억(Sniffer) 연동
 
-프로젝트가 확정된 소유자 요청은 `EIN_TURN.memoryScope`를 통해 등록 ID, 루트 경로, 작업 디렉터리, Sniffer 실행 환경을 함께 전달받습니다. 에이전트가 전달받은 경로에서 `memory search`와 `memory read`를 호출하면 해당 프로젝트와 허용된 상위 범위의 기억만 읽습니다. 다른 프로젝트로 작업을 위임한 턴에서는 위임받은 프로젝트 범위를 쓰고, 원래 대화로 돌아오면 다시 원래 프로젝트 범위를 씁니다. 공유 라우팅 세션이나 프로젝트가 정해지지 않은 턴에서는 프로젝트 기억을 조회하지 않습니다. 터미널에서도 같은 `EIN_CONFIG`와 `EIN_HOME`을 쓰면 별도 등록 없이 같은 기억을 이어서 사용할 수 있습니다. [Sniffer 사용법](../sniffer/README.md)
+프로젝트가 확정된 소유자 턴은 `EIN_TURN.memoryScope`로 등록 ID, 루트, 작업 디렉터리와 Sniffer 호출 환경을 받습니다. 에이전트가 전달받은 경로에서 `memory search`와 `memory read`를 호출하면 해당 프로젝트와 허용된 상위 범위의 기억을 읽습니다. 다른 프로젝트로 위임한 턴은 그 프로젝트를 사용하고, 원래 대화로 돌아오면 원래 프로젝트를 사용합니다. 공유 라우팅 세션과 프로젝트 미지정 턴은 프로젝트 기억을 조회하지 않습니다. 터미널에서도 같은 `EIN_CONFIG`와 `EIN_HOME`을 사용하면 별도 등록 없이 이어갈 수 있습니다. [Sniffer 사용법](../sniffer/README.md)
 
 ### 실행기 변경과 검증 범위
 
 작업 도중 설정의 실행기를 바꾸고 재시작하더라도 기존 세션은 처음 생성될 때 쓴 실행기와 고유 세션 ID를 그대로 유지합니다. 따라서 SQLite 파일과 그 옆의 `<stateFile>.orchestration/` 디렉터리는 항상 함께 보존해야 합니다. 실행 결과나 Slack 전송 여부가 불분명해 보류된 항목의 상태 확인 방법은 [장애 복구 안내](components.html#recovery)를 참고하세요.
+
+`ein orchestrate`는 결과 파일을 기다리는 동안 60초마다 담당 세션을 확인합니다. 세션이 사라지거나 교체됐고 해당 요청의 결과도 없으면 작업을 즉시 보류하고 표준 오류에 이유를 남깁니다. 세션이 입력 대기나 오류 상태로 10분간 관찰되면 같은 상태가 이어지는 동안 한 번 알리고, 상태 조회에 실패하면 다음 점검에서 재확인합니다. 점검 중에 도착한 결과는 정상 처리하며, 결과 대기 기한은 원래 예약 시각부터 30분입니다.
 
 OMO 5.1.59와 Codex 0.140.0은 기존 pane을 닫은 뒤 같은 세션 ID로 다시 여는 재개 동작까지 테스트했고, 두 실행기 모두 로컬 모델 대역과 실제 파일 도구로 Ein 결과 파일을 작성·회수하는 검증을 마쳤습니다. Claude 실기동과 실제 운영 Slack·외부 모델 왕복 테스트는 아직 진행하지 않았습니다. [실행기별 검증 범위](components.html#verification)
 

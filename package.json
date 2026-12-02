@@ -6,7 +6,11 @@
     "ein": "bun --use-system-ca src/cli.ts",
     "package": "sh scripts/package.sh",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "test:sniffer": "cd sniffer && go test -mod=vendor -race ./... && node --test adapters/claude-mod/hooks/register.test.mjs",
+    "test:voice": "bun test ./test/cue",
+    "typecheck": "tsc --noEmit",
+    "typecheck:voice": "bun run typecheck",
+    "verify": "bun run typecheck && bun test && bun run test:sniffer"
   },
   "dependencies": {
     "@slack/socket-mode": "3.2.0",

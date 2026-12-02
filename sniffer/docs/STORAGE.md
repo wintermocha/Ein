@@ -14,6 +14,7 @@
 | `memory/store/global/<id>.md` | 전역 공통 기억 | 예 |
 | `memory/store/groups/<slug>/<id>.md` | 특정 상위 그룹의 기억 | 예 |
 | `memory/store/projects/<slug>/<id>.md` | 프로젝트 전용 기억 | 예 |
+| `memory/store/folders/<folder-id>/<id>.md` | 등록한 작업 폴더 전용 기억 | 예 |
 | `memory/state/store.lock` | 프로세스 간 writer 잠금 | 아니요 |
 | `memory/state/transactions/<request-hash>.json` | 저장·승격 복구 저널 | 아니요 |
 | `config.json` | 실제 프로젝트 경로와 고정 ID 연결 | 아니요 |
@@ -25,14 +26,16 @@
 
 ```mermaid
 flowchart TD
-  G[global] --> W[group:work]
-  W --> P[group:payments]
-  W --> C[project:folder-3]
-  P --> A[project:folder-1]
-  P --> B[project:folder-2]
+  G["global"] --> W["group:work"]
+  G -.->|"프로젝트 미지정 폴더"| F0["folder:단독-폴더-ID"]
+  W --> P["group:payments"]
+  W --> C["project:folder-3"]
+  P --> A["project:folder-1"]
+  P --> B["project:folder-2"]
+  A -.->|"폴더 전용 기억"| F1["folder:folder-1-작업폴더-ID"]
 ```
 
-`folder-1`은 자기 기억, `payments`, `work`, `global` 순으로 조회합니다. `folder-2` 역시 같은 상위 기억을 보지만 `folder-1` 전용 기억에는 접근하지 못합니다. `folder-3`은 `work`와 `global`만 읽고 `payments`에는 접근하지 않습니다. 이 범위 구분은 Sniffer 조회 계층의 규칙이며, 같은 Mac 사용자 계정의 파일 접근 자체를 막는 OS 보안 경계는 아닙니다.
+소속 계층은 위(`global`)에서 아래(`folder`)로 이어지지만, 기억 검색은 반대로 현재 작업 폴더(`folder`) → 소속 `project` → 상위 `group` → `global` 순으로 범위를 넓혀 조회합니다. `folder-1`의 작업 폴더는 자기 폴더 기억, `folder-1`, `payments`, `work`, `global`을 이 순서로 읽습니다. `folder-2`도 같은 상위 기억을 읽지만 `folder-1`이나 그 하위 폴더의 전용 기억은 읽지 않습니다. `folder-3`은 `work`와 `global`을 읽고 `payments`에는 접근하지 않으며, 프로젝트에 연결하지 않은 단독 폴더는 자기 폴더 기억과 `global`만 읽습니다. 이 구분은 Sniffer 조회 범위이며 같은 Mac 사용자 계정의 파일 접근을 격리하는 운영체제 보안 경계는 아닙니다.
 
 ## 2. 독립 Git 저장소 초기화
 
@@ -69,12 +72,12 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 | 필드 | 필수 | 검증 및 의미 |
 | --- | --- | --- |
 | `schema_version` | 예 | 정수 `1` |
-| `id` | 예 | 소문자 ASCII 슬러그, 최대 64자 (`[a-z0-9][a-z0-9_-]{0,63}`, 저장소 전체 유일) |
-| `scope_id` | 예 | `global`, `group:<slug>`, `project:<slug>` (레지스트리에 등록되어 있어야 함) |
-| `description` | 예 | 비어 있지 않은 문자열, 최대 2,048 바이트 |
-| `key` | 아니요 | 의미상 규칙 이름, 최대 256 바이트 |
-| `aliases` | 아니요 | 문자열 배열, 최대 32개(항목당 최대 256 바이트) |
-| `tags` | 아니요 | 문자열 배열, 최대 32개(항목당 최대 256 바이트) |
+| `id` | 예 | 소문자 ASCII 슬러그, 최대 64자; 저장소 전체에서 유일 |
+| `scope_id` | 예 | 등록된 `global`, `group:<slug>`, `project:<slug>`, `folder:<folder-id>`. 저장할 때 `folder:current`는 현재 작업 폴더 ID로 변환된다. |
+| `description` | 예 | 비어 있지 않은 문자열; 최대 2,048 bytes |
+| `key` | 아니요 | 의미상 규칙 이름; 최대 256 bytes |
+| `aliases` | 아니요 | 문자열 배열; 최대 32개, 항목당 최대 256 bytes |
+| `tags` | 아니요 | 문자열 배열; 최대 32개, 항목당 최대 256 bytes |
 | `updated_at` | 아니요 | RFC 3339 시각 문자열 |
 | `derived_from` | 아니요 | 원본 `id`와 Git blob `revision` 객체 |
 

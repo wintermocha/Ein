@@ -19,10 +19,10 @@ Ein의 Sniffer는 Go로 새로 작성한 개인용 장기 기억 엔진입니다
 
 | 의존성 | 고정 버전 | 용도와 라이선스 |
 |---|---|---|
-| `go.yaml.in/yaml/v3` | v3.0.6 | YAML 파서 (Apache-2.0 / MIT, `vendor/` 내 고지 참조) |
-| `golang.org/x/text` | v0.44.0 | Unicode NFC 및 대소문자 정규화 (BSD-3-Clause, `vendor/` 내 LICENSE/PATENTS 참조) |
-| Go | 빌드 도구체인 1.27.4 | Go BSD-style 라이선스 (표준 라이브러리 고지는 `THIRD-PARTY-NOTICES.txt` 참조) |
-| Git | 사용자 설치본 | 별도 실행 프로그램 (이 패키지에 Git 바이너리를 포함하지 않음) |
+| `go.yaml.in/yaml/v3` | v3.0.6 | YAML parser. Apache-2.0 / MIT, vendor 내 고지 참조 |
+| `golang.org/x/text` | v0.44.0 | Unicode NFC·case folding. BSD-3-Clause, vendor 내 LICENSE/PATENTS 참조 |
+| Go | `go.mod` 최소 1.26.0 (v0.4.0 원본 빌드 toolchain 1.27.4) | Go BSD-style 라이선스, 바이너리에 포함된 표준 라이브러리 고지는 THIRD-PARTY-NOTICES.txt 참조 |
+| Git | 사용자의 설치본 | 별도 실행 프로그램. 이 패키지에 Git 바이너리를 배포하지 않음 |
 
 의존성 버전과 무결성은 `go.mod`, `go.sum`, `vendor/modules.txt`에 고정되어 있으며, 참고한 upstream Kibitzer 파일은 `vendor/`나 배포본에 들어 있지 않습니다.
 

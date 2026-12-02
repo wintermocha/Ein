@@ -2,10 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Config, Runner } from "../../src/config";
-import type { OutgoingDelivery } from "../../src/delivery-store";
-import { Dispatcher } from "../../src/dispatch";
+import type { OutgoingDelivery } from "../../src/slack/delivery-store";
+import { Dispatcher } from "../../src/orchestrator/dispatch";
 import { ReceiverState } from "../../src/state";
-import type { RunTurn, TurnRequest } from "../../src/turn-contract";
+import type { RunTurn, TurnRequest } from "../../src/orchestrator/turn-contract";
 
 type SendOptions = { readonly channel?: string; readonly root?: string; readonly user?: string };
 type Options = { readonly file?: string; readonly runner?: Runner };

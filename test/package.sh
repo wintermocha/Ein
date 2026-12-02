@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 root=$(pwd)
+bun_bin=$(command -v bun)
 case "$(uname -m)" in
   arm64) archive=ein-darwin-arm64 ;;
   x86_64) archive=ein-darwin-amd64 ;;
@@ -12,14 +13,116 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 export HOME="$scratch/user"
 export CODEX_HOME="$scratch/codex-profile"
+export CI=1
+export XDG_CONFIG_HOME="$HOME/.config"
 mkdir -p "$HOME" "$CODEX_HOME"
 export EIN_HOME="$scratch/ein's home"
 export EIN_CONFIG="$scratch/missing-config.json"
 export PATH="$EIN_HOME/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-unset EIN_APP_TOKEN EIN_BOT_TOKEN EIN_SNIFFER_BIN
+unset EIN_APP_TOKEN EIN_BOT_TOKEN EIN_SNIFFER_BIN HERDR_BIN_PATH HERDR_CONFIG_PATH HERDR_SOCKET_PATH HERDR_SESSION
 cd "$scratch"
 tar -xzf "$root/dist/$archive.tar.gz"
-sh "$archive/install.sh"
+grep -q '  ./release-tag$' "$archive/SHA256SUMS"
+printf '%s\n' "${EIN_RELEASE_TAG:-source}" | cmp - "$archive/release-tag"
+diff -r "$root/.agents/skills/codemode" "$archive/.agents/skills/codemode"
+cmp "$root/docs/task-verification/README.md" "$archive/docs/task-verification/README.md"
+grep -Fq '(share/herdr-voice/README.md)' "$archive/README.md"
+grep -Fq '(../share/herdr-voice/README.md)' "$archive/docs/voice.md"
+if grep -Fq 'examples/herdr-voice/README.md' "$archive/README.md" "$archive/docs/voice.md"; then exit 1; fi
+voice=share/herdr-voice
+for asset in README.md VALIDATION.md config.example.json config.agy.example.json config.codex.example.json \
+    config.gemini.example.json config.openai.example.json; do
+  cmp "$root/examples/herdr-voice/$asset" "$archive/$voice/$asset"
+done
+test "$(find "$archive/$voice" -mindepth 1 | wc -l | tr -d ' ')" = 8
+"$bun_bin" -e '
+  const manifest = Bun.TOML.parse(await Bun.file(process.argv[1]).text());
+  const expected = ["ein", "cue", "record", "--plugin-target"];
+  const pane = manifest.panes.find(pane => pane.id === "dictate");
+  if (manifest.id !== "ein.voice" || manifest.name !== "Ein Cue" || pane?.placement !== "popup" || pane.title !== "Ein Cue" ||
+      JSON.stringify(pane.command) !== JSON.stringify(expected)) process.exit(1);
+' "$archive/$voice/herdr-plugin.toml"
+if EIN_UPDATE_FROM=unversioned EIN_UPDATE_TO=wrong-release sh "$archive/install.sh"; then exit 1; fi
+if sh "$archive/install.sh" --with-voice --without-cue; then exit 1; fi
+sh "$archive/install.sh" --help | grep -Fq -- '--with-cue | --without-cue'
+test ! -e "$EIN_HOME"
+# An older release can only pass --update to the bootstrap. The new bundle owns the first voice decision.
+legacy_home="$scratch/legacy-install"
+legacy_user="$scratch/legacy-user"
+mkdir -p "$legacy_home/bin" "$legacy_user/.config/ein" no-downloads
+printf '#!/bin/sh\nexit 42\n' > "$legacy_home/bin/ein"
+chmod +x "$legacy_home/bin/ein"
+printf '%s\n' main-1-1234567 > "$legacy_home/release-tag"
+cat > no-downloads/brew <<'CLI'
+#!/bin/sh
+printf '%s\n' "$0" >> "$HOME/unexpected-download"
+exit 1
+CLI
+chmod +x no-downloads/brew
+cp no-downloads/brew no-downloads/curl
+legacy_install() {
+  HOME="$legacy_user" EIN_HOME="$legacy_home" XDG_CONFIG_HOME="$legacy_user/.config" \
+    PATH="$scratch/no-downloads:$PATH" sh "$archive/install.sh" "$@" > legacy-output 2>&1 || { cat legacy-output >&2; return 1; }
+}
+(
+  export EIN_UPDATE_FROM=main-1-1234567 EIN_UPDATE_TO="$(cat "$archive/release-tag")"
+  legacy_install
+)
+cmp "$archive/release-tag" "$legacy_home/release-tag"
+cmp "$archive/bin/ein" "$legacy_home/bin/ein"
+test -f "$legacy_home/$voice/herdr-plugin.toml"
+grep -Fq 'cue enable' legacy-output
+test ! -e "$legacy_home/voice/activation"
+test ! -e "$legacy_user/unexpected-download"
+legacy_install --without-voice
+printf 'disabled\n' | cmp - "$legacy_home/voice/activation"
+legacy_install
+printf 'disabled\n' | cmp - "$legacy_home/voice/activation"
+test ! -e "$legacy_user/unexpected-download"
+# Invalid personal settings must not roll back a successful base update or opt the user in.
+printf 'invalid JSON\n' > "$legacy_user/.config/ein/voice.json"
+legacy_install --with-cue
+grep -Fq "EIN_HOME=\"$legacy_home\" \"$legacy_home/bin/ein\" cue enable" legacy-output
+printf 'disabled\n' | cmp - "$legacy_home/voice/activation"
+cmp "$archive/release-tag" "$legacy_home/release-tag"
+cmp "$archive/bin/ein" "$legacy_home/bin/ein"
+printf 'invalid JSON\n' | cmp - "$legacy_user/.config/ein/voice.json"
+test ! -e "$legacy_home/.install.lock"
+test ! -e "$legacy_user/unexpected-download"
+mkdir -p "$HOME/.config/ein"
+voice_config="$HOME/.config/ein/voice.json"
+printf '%s\n' '{"stt":{"kind":"command","argv":["unused"]},"cleanup":{"kind":"none"}}' > "$voice_config"
+cp "$voice_config" personal-voice.json
+mkdir feature-cli
+cat > feature-cli/codex <<'CLI'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/codex-calls"
+test "$*" = 'features list' || exit 1
+printf '%s\n' 'code_mode_only  under development  false' "$FEATURE_ROW"
+CLI
+chmod +x feature-cli/codex
+install_with_features() {
+  FEATURE_ROW="$1" PATH="$scratch/feature-cli:$PATH" sh "$archive/install.sh" > install-output
+}
+hint='codex features enable code_mode'
+(
+  export EIN_UPDATE_FROM=unversioned EIN_UPDATE_TO="$(cat "$archive/release-tag")"
+  install_with_features 'code_mode  under development  false'
+)
+grep -Fq "$hint" install-output
+skill="$HOME/.agents/skills/codemode"
+test "$(readlink "$skill")" = "$EIN_HOME/skills/codemode"
+diff -r "$archive/.agents/skills/codemode" "$skill/"
+cmp "$archive/release-tag" "$EIN_HOME/release-tag"
+diff -r "$archive/$voice" "$EIN_HOME/$voice"
+cmp personal-voice.json "$voice_config"
+printf '%s\n' '설치한 Ein에서 음성 초안을 미리 봅니다.' > dictated.txt
+ein cue text --text-file dictated.txt --write-draft received.txt
+cmp dictated.txt received.txt
+ein voice text --text-file dictated.txt --write-draft legacy-draft.txt
+cmp received.txt legacy-draft.txt
+if EIN_UPDATE_FROM=unversioned sh "$archive/install.sh"; then exit 1; fi
+test ! -e "$EIN_HOME/.install.lock"
 test -f "$EIN_HOME/memory/store/.ein-store.json"
 test -f "$EIN_HOME/adapters/claude-mod/.claude-plugin/plugin.json"
 test -f "$EIN_HOME/adapters/antigravity/sniffer-memory-agent.md"
@@ -28,6 +131,8 @@ sniffer version > sniffer-version.json
 ein sniffer version > ein-sniffer-version.json
 cmp sniffer-version.json ein-sniffer-version.json
 ein --help
+"$bun_bin" "$root/test/fixtures/onboarding-memory.ts" "$EIN_HOME/bin/ein"
+"$bun_bin" "$root/test/fixtures/bookmark-memory.ts" "$EIN_HOME/bin/ein"
 ein setup --manifest > manifest.json
 ruby -rjson -e 'abort unless JSON.parse(File.read(ARGV[0])) == JSON.parse(File.read(ARGV[1]))' \
   manifest.json "$root/examples/slack-manifest.json"
@@ -49,7 +154,11 @@ ruby -rjson -e 'result = JSON.parse(File.read(ARGV.fetch(0))); abort unless resu
 if (cd folder-1 && EIN_SNIFFER_EXPECT_PROJECT=folder-1 EIN_SNIFFER_DELEGATION=assigned \
     sniffer delegate --project folder-2 --cwd ../folder-2 -- touch "$scratch/unexpected-child"); then exit 1; fi
 test ! -e "$scratch/unexpected-child"
-sh "$archive/install.sh"
+install_with_features 'code_mode  under development  true'
+if grep -Fq "$hint" install-output; then exit 1; fi
+install_with_features ''
+if grep -Fq "$hint" install-output; then exit 1; fi
+test "$(cat "$HOME/codex-calls")" = "$(printf '%s\n' 'features list' 'features list' 'features list')"
 test ! -e "$EIN_HOME/backups"
 codex_hooks="$CODEX_HOME/hooks.json"
 agy_hooks="$HOME/.gemini/config/hooks.json"
@@ -82,11 +191,14 @@ sh "$archive/install.sh" --with-hooks
 shasum -a 256 -c installed-hooks.sha256
 conflict_user="$scratch/conflicting-user"
 conflict_codex="$scratch/conflicting-codex"
-mkdir -p "$conflict_user/.gemini/config" "$conflict_codex"
+mkdir -p "$conflict_user/.gemini/config" "$conflict_codex" "$conflict_user/.agents/skills/codemode"
+printf '%s\n' 'my own skill' > "$conflict_user/.agents/skills/codemode/SKILL.md"
 printf '%s\n' '{"description":"local","hooks":{}}' > "$conflict_codex/hooks.json"
 cp "$conflict_codex/hooks.json" codex-before.json
 printf '%s\n' '{"sniffer-memory":{"custom":true}}' > "$conflict_user/.gemini/config/hooks.json"
 if HOME="$conflict_user" CODEX_HOME="$conflict_codex" sh "$archive/install.sh" --with-hooks; then exit 1; fi
+test "$(cat "$conflict_user/.agents/skills/codemode/SKILL.md")" = 'my own skill'
+test ! -e "$conflict_user/.agents/skills/codemode/codemode"
 cmp "$conflict_codex/hooks.json" codex-before.json
 (cd folder-1 && ein memory search --query PORT) > same-project.json
 grep -q 'm-local-port' same-project.json
@@ -99,19 +211,26 @@ cmp "$archive/adapters/codex/hooks.example.json" "$EIN_HOME/adapters/codex/hooks
 # Force a failed rename after the executable has already been upgraded.
 printf '#!/bin/sh\necho previous-version\n' > previous-ein
 cp previous-ein "$EIN_HOME/bin/ein"
+printf '%s\n' main-1-1234567 > previous-tag
+cp previous-tag "$EIN_HOME/release-tag"
 printf 'modified hook\n' >> "$EIN_HOME/adapters/codex/hooks.example.json"
+printf '%s\n' prior-voice-release > "$EIN_HOME/$voice/VALIDATION.md"
 mkdir fail-rename
 cat > fail-rename/mv <<'WRAPPER'
 #!/bin/sh
-case "$1" in */.install.*/adapters/codex) exit 1 ;; esac
+case "$1" in */.install.*/release-tag) exit 1 ;; esac
 exec /bin/mv "$@"
 WRAPPER
 chmod +x fail-rename/mv
-if PATH="$scratch/fail-rename:$PATH" sh "$archive/install.sh"; then exit 1; fi
+if EIN_UPDATE_FROM="$(cat previous-tag)" EIN_UPDATE_TO="$(cat "$archive/release-tag")" \
+    PATH="$scratch/fail-rename:$PATH" sh "$archive/install.sh"; then exit 1; fi
+cmp previous-tag "$EIN_HOME/release-tag"
 cmp previous-ein "$EIN_HOME/bin/ein"
 grep -q 'modified hook' "$EIN_HOME/adapters/codex/hooks.example.json"
+grep -qx prior-voice-release "$EIN_HOME/$voice/VALIDATION.md"
+cmp personal-voice.json "$voice_config"
 test ! -e "$EIN_HOME/.install.lock"
-printf 'tamper test\n' >> "$archive/platform"
+printf 'tamper test\n' >> "$archive/release-tag"
 if EIN_HOME="$scratch/rejected" sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$scratch/rejected"
-printf '%s\n' 'PASS: install, memory initialization, standalone CLIs, compiled setup, optional idempotent host hooks, project visibility, reinstall, backup, failed-upgrade rollback and integrity check.'
+printf '%s\n' 'PASS: install, legacy voice upgrade with pending/declined decisions, optional voice failure recovery, voice plugin and examples, standalone voice preview, personal voice config preservation, memory initialization, compiled setup, optional idempotent host hooks, project visibility, reinstall, backup, failed-upgrade rollback and integrity check.'

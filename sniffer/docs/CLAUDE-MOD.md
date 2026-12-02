@@ -40,7 +40,7 @@ claude --plugin-dir "$HOME/.ein/adapters/claude-mod"
 
 ```sh
 export EIN_SNIFFER_BIN="/absolute/path/to/sniffer"
-claude --plugin-dir "/absolute/path/to/ein-sniffer/adapters/claude-mod"
+claude --plugin-dir "/absolute/path/to/Ein/sniffer/adapters/claude-mod"
 ```
 
 기본 설치 경로를 바꿨다면 `EIN_HOME`을 절대 경로로 지정하세요. 실행 파일은 `EIN_SNIFFER_BIN`, `${EIN_HOME}/bin/sniffer`(기본 `~/.ein/bin/sniffer`), `PATH`의 `sniffer` 순서로 찾습니다. 주 세션과 Go bridge는 같은 `EIN_HOME`을 써야 합니다. Codex나 `agy`에서 쓰는 런처 토큰, HTTP 엔드포인트, run ID 환경변수는 Claude mod에서 필요하지 않습니다.
@@ -51,18 +51,15 @@ claude --plugin-dir "/absolute/path/to/ein-sniffer/adapters/claude-mod"
 
 ```mermaid
 flowchart TD
-  Main["Claude 주 세션"] --> Mod["TS mod"]
-  Mod --> Child["Native Haiku 5.5 대화"]
-  Child --> Readers["검색 · 본문 · 현재 관찰"]
-  Readers --> Bridge["Go JSON bridge"]
-  Bridge --> Store["Git Markdown 저장소"]
-  Child --> Report["Decision 보고서 소비"]
-  Report --> Mod
-  Mod --> Check["현재 요청 · revision 검증"]
-  Check --> Bridge
-  Check --> Main
-  Main --> Writer["명시적 저장 · 승격"]
-  Writer --> Bridge
+  Main["Claude 주 세션"] -->|"프롬프트 · 도구 관찰"| Mod["TS mod"]
+  Mod -->|"spawn / session.send"| Child["전용 Native Child<br/>(Haiku 5.5 · 읽기 전용)"]
+  Child <-->|"memory_search · read · context"| Bridge["Go JSON Bridge"]
+  Bridge <-->|"committed HEAD 읽기"| Store[("Git Markdown 저장소")]
+  Child -->|"Decision 보고 (ID + revision)"| Mod
+  Mod <-->|"agent.report 소비 후<br/>범위·revision 재검증 및 원문 조립"| Bridge
+  Mod -->|"검증된 원문 주입<br/>(prompt / tool.run 경계)"| Main
+  Main -->|"명시적 save / promote<br/>(권한 확인 후 tool.run)"| Bridge
+  Bridge -->|"원자적 Git 커밋"| Store
 ```
 
 1. 세션이 시작되면 mod가 reader 도구 3개, writer 도구 2개, 그리고 비공개 에이전트 타입을 등록합니다. 이 에이전트 타입은 주 모델의 일반 위임 목록에는 보이지 않습니다.

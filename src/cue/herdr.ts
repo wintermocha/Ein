@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { graphemes, readPaneFrame, type PaneFrame } from "./pane-frame";
-import { basename } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { childEnvironment, runCommand } from "./process";
 import { createPrompt } from "./prompt";
 
@@ -26,6 +26,7 @@ export type HerdrTarget = Readonly<{
   paneId: string;
   terminalId: string;
   agent: HerdrAgentKind;
+  cwd?: string;
 }>;
 
 type JsonObject = Record<string, unknown>;
@@ -34,6 +35,7 @@ type Snapshot = {
   paneId: string;
   terminalId: string;
   agent: HerdrAgentKind;
+  cwd?: string;
   nativeSession: string;
   processIdentity: string;
 };
@@ -147,7 +149,7 @@ function firstOperand(args: string[]): string | undefined {
   return undefined;
 }
 
-function processIdentity(result: JsonObject, paneId: string, expected: HerdrAgentKind): string {
+function foreground(result: JsonObject, paneId: string, expected: HerdrAgentKind, fallbackCwd: unknown) {
   const info = object(result.process_info, "process_info");
   if (identifier(info.pane_id, "process pane") !== paneId) {
     throw new Error("Herdr pane 대상이 변경되었습니다. 다시 시작하세요.");
@@ -157,6 +159,7 @@ function processIdentity(result: JsonObject, paneId: string, expected: HerdrAgen
     throw new Error("Herdr foreground 프로세스를 확인할 수 없어 입력하지 않았습니다.");
   }
   const native: { pid: number; name: string; argv0: string; argv: string[] }[] = [];
+  const directories = new Set<string>();
   for (const entry of info.foreground_processes) {
     const proc = object(entry, "foreground process");
     if (!positiveId(proc.pid) || typeof proc.name !== "string") {
@@ -191,13 +194,16 @@ function processIdentity(result: JsonObject, paneId: string, expected: HerdrAgen
       || (expected === "codex" && ["exec", "e", "app-server"].includes(firstOperand(flags) ?? ""))
       || (expected === "opencode" && ["run", "serve", "web", "acp"].includes(firstOperand(flags) ?? ""));
     if (headless) throw new Error("Headless/RPC 프로세스에는 터미널 초안을 입력할 수 없습니다.");
+    if (typeof proc.cwd === "string") directories.add(proc.cwd);
     native.push({ pid: proc.pid, name: proc.name, argv0, argv: args });
   }
   if (native.length === 0) {
     throw new Error("등록된 에이전트가 실제 foreground 프로세스인지 확인할 수 없어 입력하지 않았습니다.");
   }
   native.sort((a, b) => a.pid - b.pid);
-  return JSON.stringify({ shell: info.shell_pid, group: info.foreground_process_group_id, native });
+  const cwd = directories.size === 0 ? fallbackCwd : directories.size === 1 ? [...directories][0] : undefined;
+  return { processIdentity: JSON.stringify({ shell: info.shell_pid, group: info.foreground_process_group_id, native }),
+    ...(typeof cwd === "string" && isAbsolute(cwd) ? { cwd } : {}) };
 }
 
 async function inspect(route: Route, target: string, signal?: AbortSignal): Promise<Snapshot> {
@@ -222,7 +228,7 @@ async function inspect(route: Route, target: string, signal?: AbortSignal): Prom
   }
   const processes = responseResult(await call(route, ["pane", "process-info", "--pane", paneId], signal));
   return { paneId, terminalId, agent: agent.agent as HerdrAgentKind, nativeSession,
-    processIdentity: processIdentity(processes, paneId, agent.agent as HerdrAgentKind) };
+    ...foreground(processes, paneId, agent.agent as HerdrAgentKind, agent.foreground_cwd) };
 }
 
 export async function pickHerdrTarget(options: Omit<HerdrTargetOptions, "target">): Promise<HerdrTarget> {
@@ -257,7 +263,7 @@ export async function captureHerdrTarget(options: HerdrTargetOptions): Promise<H
   const route = routeFor(options);
   const snapshot = await inspect(route, requestedTarget, options.signal);
   const target: HerdrTarget = Object.freeze({ requestedTarget, paneId: snapshot.paneId,
-    terminalId: snapshot.terminalId, agent: snapshot.agent });
+    terminalId: snapshot.terminalId, agent: snapshot.agent, ...(snapshot.cwd ? { cwd: snapshot.cwd } : {}) });
   bindings.set(target, { route, snapshot, attempted: false });
   return target;
 }

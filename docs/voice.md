@@ -30,6 +30,10 @@ OpenAI·Gemini·사용자 지정 전사는 녹음이 끝난 뒤 완성된 파일
 
 녹음 상한은 **120초**이고 **Ctrl+C**로 취소할 수 있습니다. F8으로 녹음이 끝나는 즉시 제출하려면 `"herdr": { "delivery": "agent-prompt" }`를 설정하세요. 기존에 명시한 전달 설정도 적용됩니다. 별도 검토창을 쓰려면 `"review": true`를 추가하세요. 검토창에서 **p**는 초안 삽입, **s**는 제출, **e**는 수정, **q**는 취소입니다.
 
+검토창에서 **t**를 누르면 현재 초안의 용어 하나를 프로젝트에 저장할 수 있습니다. 예를 들어 **e**로 “큐 파일럿”을 `QueuePilot`으로 고친 뒤 **t**에서 `QueuePilot`을 입력하고 **y**로 확인하세요. 이 확인으로 표기가 즉시 저장됩니다. 다음 호출부터 같은 프로젝트의 실시간 Whisper 미리보기, 최종 전사와 문장 정리에 철자 후보로 전달됩니다. 일반 수정은 초안에만 적용됩니다.
+
+Cue는 대상 pane의 foreground 에이전트 작업 폴더를 사용하며, pane이 없는 명령에서는 현재 작업 폴더를 사용합니다. Sniffer에 등록한 프로젝트나 독립 폴더가 우선이며, 미등록 Git 저장소에서는 작업 트리 루트를 사용합니다. 프로젝트를 확인할 수 없으면 **t**가 표시되지 않습니다. 저장한 용어는 `${EIN_HOME:-$HOME/.ein}/cue/terms.sqlite`에 보관합니다. 최근에 확인한 용어부터 설정의 `hints`와 합쳐 최대 64개, 합계 2048자까지 사용합니다.
+
 Herdr가 원래 입력창의 커서를 보여 주면 그 자리에서 임시 문장을 갱신하며 취소할 때는 Cue가 넣은 글자만 지웁니다. 커서 위치를 처음부터 읽을 수 없는 창에서는 녹음 팝업에서 받아쓰기를 보여 주고 마지막에 한 번 삽입합니다. 녹음 중 다른 입력으로 커서나 초안이 바뀌면 Cue가 편집을 멈춥니다. 그때는 입력창에 남은 임시 문장을 확인하세요.
 
 ## 파일, 미리보기, pane 삽입
@@ -71,4 +75,4 @@ herdr plugin pane open --plugin ein.voice --entrypoint dictate
 | `recording.maxSeconds`, `timeoutMs` | 녹음 상한은 1~120초입니다. `timeoutMs`는 전사·정리 단계별 제한입니다. 예전 이름 `recording.seconds`, `--seconds`도 지원합니다. |
 | `herdr.review`, `herdr.delivery` | 검토 여부와 전달 방식을 기본 설정으로 저장합니다. |
 
-사용자 지정 명령은 `argv` 배열로 정의합니다. STT는 독립 인자 `{audio}`로 파일 경로를 받고, 정리 명령은 표준 입력으로 지침과 `{transcript,hints}`를 받습니다. 현재 pane에서 시작한 녹음은 참고할 화면 발췌가 있으면 `paneContext`도 포함합니다. 기존 Ein의 `binary`·`args` 형식은 전사문만 표준 입력으로 받습니다. [설정 예제와 실행 계약](../examples/herdr-voice/README.md) · [검증 환경과 결과](../examples/herdr-voice/VALIDATION.md)
+사용자 지정 명령은 `argv` 배열로 정의합니다. STT는 독립 인자 `{audio}`로 파일 경로를 받고, 정리 명령은 표준 입력으로 지침과 `{transcript,hints}`를 받습니다. 현재 pane에서 시작한 녹음은 참고할 화면 발췌가 있으면 `paneContext`도 포함합니다. 기존 Ein의 `binary`·`args` 정리 명령은 전사문을 표준 입력으로 받고, 용어 힌트는 사용자 지정 STT와 동일하게 `EIN_VOICE_HINTS_JSON` 환경변수로 받습니다. [설정 예제와 실행 계약](../examples/herdr-voice/README.md) · [검증 환경과 결과](../examples/herdr-voice/VALIDATION.md)

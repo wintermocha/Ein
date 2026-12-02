@@ -9,7 +9,7 @@ import { runSender } from "./sender";
 import { sessionRequest, startSessionSocket, type SessionRequest } from "./session-ipc";
 import type { ReceiverState } from "../state";
 import { snifferEnvironment } from "../memory/sniffer";
-import { orchestrationRunner } from "../orchestrator/worker-task";
+import { orchestrationRunner, taskGuide } from "../orchestrator/task-options";
 import { TaskRunner } from "../orchestrator/task-runner";
 import { taskSpec } from "../orchestrator/task-spec";
 
@@ -41,7 +41,7 @@ function turnPrompt(message: AttachedMessage, push: boolean, command: string, co
         "For a project memory question include project, memoryQuery, and criteria. Registered projects: " + JSON.stringify(Object.keys(config.projects)),
         "Once accepted, move on immediately. Task Runner owns rework and delivery. Repeat slack next in pull mode.",
       ].join("\n")
-      : worker ? `If this needs delegation, run ${command} task "task description" in the connected directory and use the returned worker result.`
+      : worker ? taskGuide(command)
       : "Handle this request directly. Ein orchestration is off in the connected directory.",
     `For a direct reply, send literal text on stdin to ${command} slack reply ${message.receipt} --stdin in the connected directory.`,
     ...(push ? [] : ["After replying, repeat your slack next command in this agent session to wait for the next message."]),

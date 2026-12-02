@@ -14,7 +14,7 @@ const command = einCommand + " setup";
 const apps = "https://api.slack.com/apps";
 const manifest = JSON.stringify(manifestJSON, null, 2) + "\n";
 const existing = `설정 파일이 이미 있습니다. 현재 설정은 ${einCommand} check로 검사하세요.`;
-const connectGuide = `현재 에이전트에 Slack을 연결하려면 작업 폴더에서 ${einCommand} slack connect --help를 확인하세요.`;
+const connectGuide = `현재 에이전트에 Slack을 연결하려면 작업 폴더에서 ${einCommand} slack connect --help를 확인하세요.\nSlack에서 프로젝트 작업을 맡기려면 해당 폴더에서 ${einCommand} project connect를 실행하세요.`;
 const tokenGuide = {
   app: "Basic Information → App-Level Tokens에서 connections:write 권한의 앱 토큰을 만드세요.",
   bot: "OAuth & Permissions에서 워크스페이스에 앱을 설치한 뒤 Bot User OAuth Token을 복사하세요.",

@@ -10,24 +10,25 @@ export class SetupError extends Error {
 }
 
 const channelId = z.string().regex(/^[CDG][A-Z0-9]+$/);
-const watchChannelId = z.string().regex(/^[CG][A-Z0-9]+$/);
+export const watchChannelId = z.string().regex(/^[CG][A-Z0-9]+$/);
 const userId = z.string().regex(/^[UW][A-Z0-9]+$/);
 export const runnerSchema = z.enum(["omo", "claude", "codex"]);
 export const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]*$/u);
 export const sessionModels = z.strictObject({
   claude: modelId.optional(), codex: modelId.optional(), agy: modelId.optional(), omo: modelId.optional(),
 });
-const projectId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+export const projectId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).refine(id => id !== "constructor");
 const projectSchema = z.strictObject({
   path: z.string().min(1),
-  channels: z.array(watchChannelId).default([]),
+  channels: z.array(watchChannelId).optional(),
 });
 // Zod records omit these keys. Reject them so a configured project cannot silently disappear.
 const projectsSchema = z.unknown().refine(value => value !== null && typeof value === "object"
   && !Object.hasOwn(value, "__proto__") && !Object.hasOwn(value, "constructor"))
   .pipe(z.record(projectId, projectSchema));
 export type Runner = z.infer<typeof runnerSchema>;
-export type Project = z.infer<typeof projectSchema>;
+export { runnerSchema as slackRunner };
+export type Project = { path: string; channels: string[] };
 export const mainHost = z.enum(["codex", "claude", "omo", "agy"]);
 export const mainSession = z.strictObject({ runner: mainHost, model: modelId.optional() });
 export type MainSession = z.infer<typeof mainSession>;
@@ -39,19 +40,19 @@ const configSchema = z.strictObject({
   ownerUser: userId,
   ownerDm: z.string().regex(/^D[A-Z0-9]+$/).optional(),
   watchChannels: z.array(watchChannelId),
-  blockedUsers: z.array(userId).default([]),
-  otherUserReplyRate: z.record(channelId, z.number().min(0).max(1)).default({}),
+  blockedUsers: z.array(userId).optional(),
+  otherUserReplyRate: z.record(channelId, z.number().min(0).max(1)).optional(),
   botTokenFile: z.string().min(1).optional(),
   appTokenFile: z.string().min(1).optional(),
-  stateFile: z.string().min(1).default("~/.local/state/ein/inbound.sqlite"),
+  stateFile: z.string().min(1).optional(),
   herdrWorkspace: z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f]+$/u).optional(),
   runner: runnerSchema.optional(),
   models: sessionModels.optional(),
   taskVerification: z.strictObject({ enabled: z.boolean(), verifierModel: modelId.optional(), verifierRunner: runnerSchema.optional() }).optional(),
-  projects: projectsSchema.default({}),
+  projects: projectsSchema.optional(),
 });
 
-export type Config = z.infer<typeof configSchema>;
+export type Config = ReturnType<typeof loadConfig>;
 
 export function sessionModel(host: Runner | "agy", models?: Config["models"]): string | undefined {
   return models?.[host] ?? (host === "omo" ? undefined : defaultModels[host]);
@@ -71,9 +72,9 @@ function pathFrom(base: string, path: string): string {
   return path.startsWith("~/") ? join(homedir(), path.slice(2)) : resolve(base, path);
 }
 
-function readConfig(path: string): unknown {
+function readConfig(path: string): string {
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    return readFileSync(path, "utf8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
       throw new SetupError(`설정 파일이 없습니다. ${einCommand} setup으로 Slack을 연결하세요.`);
@@ -82,9 +83,16 @@ function readConfig(path: string): unknown {
   }
 }
 
-export function loadConfig(file: string): Config {
+export function configSnapshot(file: string) {
   const path = pathFrom(process.cwd(), file);
-  const parsed = configSchema.safeParse(readConfig(path));
+  const contents = readConfig(path);
+  let json: unknown;
+  try {
+    json = JSON.parse(contents);
+  } catch {
+    throw new SetupError("Could not read config as a JSON file.");
+  }
+  const parsed = configSchema.safeParse(json);
   if (!parsed.success) {
     const field = parsed.error.issues[0]?.path[0];
     throw new SetupError(`Invalid config: ${typeof field === "string" ? field : "unexpected or missing field"}.`);
@@ -93,16 +101,22 @@ export function loadConfig(file: string): Config {
   const relative = (value: string) => pathFrom(dirname(path), value);
   const projects: Record<string, Project> = Object.create(null);
   const channels = new Set<string>();
-  for (const [id, project] of Object.entries(config.projects)) {
-    for (const channel of project.channels) {
+  for (const [id, project] of Object.entries(config.projects ?? {})) {
+    for (const channel of project.channels ?? []) {
       if (channels.has(channel)) throw new SetupError("Invalid config: projects.channels must be unique.");
       channels.add(channel);
     }
-    projects[id] = { ...project, path: relative(project.path) };
+    projects[id] = { channels: project.channels ?? [], path: relative(project.path) };
   }
-  return { ...config, projects, stateFile: relative(config.stateFile),
-    botTokenFile: config.botTokenFile && relative(config.botTokenFile),
-    appTokenFile: config.appTokenFile && relative(config.appTokenFile) };
+  const resolved = { ...config, projects, blockedUsers: config.blockedUsers ?? [],
+    otherUserReplyRate: config.otherUserReplyRate ?? {}, stateFile: relative(config.stateFile ?? "~/.local/state/ein/inbound.sqlite"),
+    ...(config.botTokenFile && { botTokenFile: relative(config.botTokenFile) }),
+    ...(config.appTokenFile && { appTokenFile: relative(config.appTokenFile) }) };
+  return { contents, config, resolved };
+}
+
+export function loadConfig(file: string) {
+  return configSnapshot(file).resolved;
 }
 
 export function requireOrchestration(config: Config): Runner {

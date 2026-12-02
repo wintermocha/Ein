@@ -8,6 +8,7 @@ import { cleanupTranscript, resolveCleanupConfig } from "./cleanup";
 import { expandPath, loadVoiceConfig, useEinModel, type VoiceConfig } from "./config";
 import { captureHerdrTarget, createHerdrPaneEditor, deliverHerdrText, pickHerdrTarget, prepareHerdrText, type HerdrPaneEditor } from "./herdr";
 import { recordWithLiveTranscription } from "./live-transcription";
+import { projectVocabulary, reviewTerm } from "./terms";
 import { recordAudio } from "./record";
 import { createPrompt } from "./prompt";
 import { transcribe, type SttConfig } from "./stt";
@@ -186,6 +187,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
     }
     if (command === "doctor" || command === "record") await checkDependencies(config, command);
     if (command === "doctor") return;
+    const { project, hints } = projectVocabulary(target ? target.cwd : process.cwd(), config.hints, reviewEnabled);
     if (paneRecording && target) paneEditor = await createHerdrPaneEditor(target, signal);
     const pipedPreview = Boolean(einInvocation && !target && !process.stdout.isTTY);
     const status = pipedPreview ? console.error : console.log;
@@ -217,7 +219,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
           const previewModel = editor && await localPreviewModel(config.stt);
           if (editor && previewModel) {
             await recordWithLiveTranscription(audio, maxSeconds, recorder, previewModel,
-              { hints: config.hints, timeoutMs: config.timeoutMs, signal }, async partial => {
+              { hints, timeoutMs: config.timeoutMs, signal }, async partial => {
                 const text = validateTranscript(partial);
                 showLivePreview("듣는 중 · Enter로 마치기 · Ctrl+C로 취소", text);
                 await editor.update(text, signal);
@@ -230,7 +232,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
         }
       } else audio = expandPath(values.audio!);
       status(`전사 중: ${config.stt.kind}`);
-      transcript = await transcribe(audio, config.stt, { hints: config.hints, timeoutMs: config.timeoutMs, signal });
+      transcript = await transcribe(audio, config.stt, { hints, timeoutMs: config.timeoutMs, signal });
     }
     transcript = validateTranscript(transcript);
     status(`문장 정리: ${config.cleanup.kind}${"model" in config.cleanup && config.cleanup.model ? ` / ${config.cleanup.model}` : ""}`);
@@ -239,7 +241,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
       await paneEditor.update(transcript, signal);
     }
     let draft = validateTranscript(await cleanupTranscript(transcript, config.cleanup, {
-      hints: config.hints, timeoutMs: config.timeoutMs, signal, ...(paneEditor?.context ? { paneContext: paneEditor.context } : {}),
+      hints, timeoutMs: config.timeoutMs, signal, ...(paneEditor?.context ? { paneContext: paneEditor.context } : {}),
     }));
     const mode = delivery === "agent-prompt" ? "submit" : "draft";
     const show = () => {
@@ -275,8 +277,12 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
     const review = createPrompt(process.stdin, process.stdout, signal, interrupt);
     try {
       while (true) {
-        const action = (await review.question(`\n[${!target ? "s 미리보기 확정" : mode === "submit" ? "s 제출·실행" : "p 초안 삽입"}] [e 수정] [q 취소] > `)).trim().toLowerCase();
+        const action = (await review.question(`\n[${!target ? "s 미리보기 확정" : mode === "submit" ? "s 제출·실행" : "p 초안 삽입"}] [e 수정]${project ? " [t 프로젝트 용어 저장]" : ""} [q 취소] > `)).trim().toLowerCase();
         if (action === "q" || !action) { console.log("취소했습니다."); return; }
+        if (action === "t" && project) {
+          await reviewTerm(review, project, draft);
+          continue;
+        }
         if (action === "e") {
           console.log("새 초안을 입력하고 마지막 줄에 . 하나를 입력하세요. 빈 입력은 기존 초안을 유지합니다.");
           const lines: string[] = [];

@@ -37,31 +37,10 @@ engine verifies the references and supplies canonical stored text.
 
 ## Runtime integration notes
 
-This file is a reviewable example. Sniffer creates an equivalent agent and a
-project-bound MCP configuration in one private runtime workspace per memory
-session. It pins `gemini-4-hydrogen-low` with the CLI's `--model` flag and keeps
-`--input-format stream-json --output-format stream-json` open across requests.
-The `.agents/hooks.json` PreToolUse guard permits only the three reader tools;
-its approval result still respects the product's explicit deny rules.
+This file is a reference example. At runtime, Sniffer generates an equivalent agent definition and a project-bound MCP configuration inside a private runtime workspace for each memory session. It pins `gemini-4-hydrogen-low` via `--model` and keeps `--input-format stream-json --output-format stream-json` open across requests. The `.agents/hooks.json` `PreToolUse` guard allows only the three reader tools while still respecting any explicit deny rules configured in the CLI.
 
-`inheritCustomizations: true` is necessary for that workspace guard. Antigravity
-does not document a per-process flag that disables all global customizations
-while retaining this hook. Existing user/global customizations can therefore
-load. Sniffer verifies the advertised tool inventory before sending an
-observation and rejects shell, write, delegation and unrelated MCP tools.
-The native `send_message` and `ask_permission` control tools may be advertised,
-but their execution is denied by the guard. Installed-CLI hook compatibility
-still needs a real integration check; this configuration is not an OS sandbox
-for the CLI or user-supplied hook programs.
+`inheritCustomizations: true` is required so the workspace guard is loaded. Because Antigravity has no documented per-process flag to disable user/global customizations while keeping this hook active, existing global customizations may also load. Before sending an observation, Sniffer inspects the advertised tool inventory and rejects sessions with shell, write, delegation, or unrelated MCP tools. Built-in control tools (`send_message`, `ask_permission`) may still appear in the inventory, but the guard blocks them at execution time. Note that this guard operates at the CLI hook layer rather than as an OS-level sandbox, so hook compatibility should be verified on the target installation.
 
-Cancellation terminates the owned headless process group because agy's stream
-protocol has no interrupt control message. The next request starts a new
-conversation. In the integrated worker path, the coordinator creates a fresh
-Session and seeds it with the most recent 24 KiB of main observations plus an
-explicit recovery label. The adapter also has an internal restart path bounded
-to 32 batches / 256 KiB; the worker does not rely on that retained state. Earlier
-model reasoning and tool results are not fabricated or silently restored; the agent searches and reads again. Ordinary successful turns
-retain one process and conversation ID. Session usage is accumulated from the
-CLI's cumulative counters using deltas.
+Cancellation terminates the owned headless process group because `agy`'s stream protocol has no interrupt control message, and the next request starts a fresh conversation. In the integrated worker path, the coordinator seeds the new session with the most recent 24 KiB of main observations labeled as recovery context (the standalone adapter also keeps an internal restart buffer of up to 32 batches / 256 KiB). Prior model reasoning and tool outputs are not carried over across restarts; the agent searches and reads memories again. Normal turns reuse the same process and conversation ID, accumulating session usage via deltas from the CLI's cumulative counters.
 
-No global configuration or credential files are written by this adapter.
+This adapter does not modify global configuration or credential files.

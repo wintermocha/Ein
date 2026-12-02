@@ -1,0 +1,533 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Config } from "../src/config";
+import { processSlackVoice } from "../src/slack/voice-worker";
+import { ReceiverState } from "../src/state";
+
+function makePcm16kMonoWav(seconds: number): Buffer {
+  const sampleRate = 16_000;
+  const channels = 1;
+  const bitsPerSample = 16;
+  const byteRate = sampleRate * channels * (bitsPerSample / 8);
+  const dataBytes = Math.round(seconds * byteRate);
+  const alignedDataBytes = dataBytes - (dataBytes % 2);
+  const buffer = Buffer.alloc(44 + alignedDataBytes);
+  buffer.write("RIFF", 0, "ascii");
+  buffer.writeUInt32LE(36 + alignedDataBytes, 4);
+  buffer.write("WAVE", 8, "ascii");
+  buffer.write("fmt ", 12, "ascii");
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(channels, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(byteRate, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(bitsPerSample, 34);
+  buffer.write("data", 36, "ascii");
+  buffer.writeUInt32LE(alignedDataBytes, 40);
+  return buffer;
+}
+
+const baseConfig: Config = {
+  team: "TTEAM",
+  appId: "AEIN",
+  botUser: "UBOT",
+  ownerUser: "UOWNER",
+  watchChannels: ["CWATCH"],
+  blockedUsers: [],
+  otherUserReplyRate: {},
+  stateFile: ":memory:",
+  projects: {},
+  slackVoice: {
+    enabled: true,
+    maxBytes: 1_000_000,
+    maxSeconds: 10,
+    timeoutMs: 5_000,
+  },
+};
+
+let dir: string;
+let tempRoot: string;
+let states: ReceiverState[];
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "ein-slack-voice-test-"));
+  tempRoot = join(dir, "tmp");
+  writeFileSync(join(dir, ".keep"), "");
+  rmSync(join(dir, ".keep"));
+  Bun.spawnSync(["mkdir", "-p", tempRoot]);
+  states = [];
+});
+
+afterEach(() => {
+  for (const state of states) state.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function openState(mode: "listen" | "orchestrate" | { readonly session: string } = "orchestrate", dbPath = ":memory:") {
+  const state = new ReceiverState(dbPath, baseConfig.team, baseConfig.botUser, mode);
+  states.push(state);
+  return state;
+}
+
+describe("Slack voice transcription worker", () => {
+  test("ignores non-owner audio uploads and disabled slackVoice without downloading or transcribing", async () => {
+    const state = openState("orchestrate");
+    let fetches = 0;
+    let transcribes = 0;
+    const fetchMock = (async () => {
+      fetches++;
+      return new Response(new Uint8Array(makePcm16kMonoWav(0.5)), { status: 200, headers: { "content-type": "audio/wav" } });
+    }) as unknown as typeof globalThis.fetch;
+
+    state.consume({
+      type: "message",
+      channel: "DDM",
+      user: "UOTHER",
+      ts: "1730000001.000001",
+      text: "",
+      files: [{ name: "other.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/other.wav" }],
+    }, baseConfig);
+
+    await processSlackVoice(state, baseConfig, {
+      botToken: "xoxb-secret-token",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: fetchMock,
+      transcribe: async () => {
+        transcribes++;
+        return "should not run";
+      },
+    });
+    expect(fetches).toBe(0);
+    expect(transcribes).toBe(0);
+    expect(state.jobs.ready()).toEqual([]);
+    expect(state.jobs.claimDelivery(Date.now())).toBeNull();
+
+    // Disabled config leaves owner audio out of the voice queue.
+    const disabledConfig: Config = { ...baseConfig, slackVoice: { enabled: false } };
+    state.consume({
+      type: "message",
+      channel: "DDM",
+      user: "UOWNER",
+      ts: "1730000002.000001",
+      text: "",
+      files: [{ name: "owner.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/owner.wav" }],
+    }, disabledConfig);
+    await processSlackVoice(state, disabledConfig, {
+      botToken: "xoxb-secret-token",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: fetchMock,
+      transcribe: async () => {
+        transcribes++;
+        return "should not run";
+      },
+    });
+    expect(fetches).toBe(0);
+    expect(transcribes).toBe(0);
+    expect(state.jobs.ready().map(j => j.text)).toEqual(["[file] owner.wav"]);
+  });
+
+  test("downloads with bot token, transcribes once per event, delivers across modes, and cleans temp files", async () => {
+    const wav = makePcm16kMonoWav(1);
+    const authHeaders: Array<string | null> = [];
+    let transcribeCalls = 0;
+    const fetchMock = (async (_url: string | URL | Request, init?: RequestInit) => {
+      authHeaders.push(new Headers(init?.headers).get("authorization"));
+      return new Response(new Uint8Array(wav), { status: 200, headers: { "content-type": "audio/wav" } });
+    }) as unknown as typeof globalThis.fetch;
+
+    // 1. Orchestrate mode (including duplicate Slack event and credential redaction).
+    const orchestrate = openState("orchestrate");
+    const event = {
+      type: "app_mention",
+      channel: "CWATCH",
+      user: "UOWNER",
+      ts: "1730000010.000001",
+      text: "<@UBOT> 배포 확인",
+      files: [{
+        name: "clip.wav",
+        subtype: "slack_audio",
+        mimetype: "audio/wav",
+        url_private_download: "https://files.slack.com/files-pri/T1/clip.wav",
+      }],
+    };
+    orchestrate.consume(event, baseConfig);
+    orchestrate.consume(event, baseConfig);
+    let deliveredCount = 0;
+    await processSlackVoice(orchestrate, baseConfig, {
+      botToken: "xoxb-owner-token",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: fetchMock,
+      transcribe: async () => {
+        transcribeCalls++;
+        return "토큰 xoxb-leaked-in-speech 빼고 상태 확인해줘";
+      },
+      onDelivered: () => { deliveredCount++; },
+    });
+    expect(authHeaders).toEqual(["Bearer xoxb-owner-token"]);
+    expect(transcribeCalls).toBe(1);
+    expect(deliveredCount).toBe(1);
+    expect(readdirSync(tempRoot)).toEqual([]);
+    const jobs = orchestrate.jobs.ready();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.source).toBe("mention");
+    expect(jobs[0]?.text).toBe("<@UBOT> 배포 확인\n토큰 [REDACTED] 빼고 상태 확인해줘");
+
+    // 2. Attached session mode (slack connect).
+    const attached = openState({ session: JSON.stringify(["UOWNER", dir, "pane-1"]) });
+    attached.consume({
+      type: "message",
+      channel: "DDM",
+      user: "UOWNER",
+      ts: "1730000011.000001",
+      text: "",
+      files: [{ name: "dm.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/dm.wav" }],
+    }, baseConfig);
+    await processSlackVoice(attached, baseConfig, {
+      botToken: "xoxb-owner-token",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: fetchMock,
+      transcribe: async () => "빌드 결과 알려줘",
+    });
+    const claimed = attached.inbox?.claim(false);
+    expect(claimed?.text).toBe("빌드 결과 알려줘");
+    expect(claimed?.channel).toBe("DDM");
+    expect(claimed?.threadTs).toBeNull();
+
+    // 3. Listen mode (outbox stdout line).
+    const listenState = openState("listen");
+    listenState.consume({
+      type: "message",
+      channel: "DDM",
+      user: "UOWNER",
+      ts: "1730000012.000001",
+      text: "",
+      files: [{ name: "listen.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/listen.wav" }],
+    }, baseConfig);
+    const earlyLines: string[] = [];
+    listenState.drain(line => earlyLines.push(line));
+    expect(earlyLines).toEqual([]);
+    await processSlackVoice(listenState, baseConfig, {
+      botToken: "xoxb-owner-token",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: fetchMock,
+      transcribe: async () => "리슨 모드 테스트",
+    });
+    const lines: string[] = [];
+    listenState.drain(line => lines.push(line));
+    expect(lines).toEqual(['INBOUND dm DDM 1730000012.000001 1730000012.000001 UOWNER "리슨 모드 테스트"']);
+    expect(readdirSync(tempRoot)).toEqual([]);
+  });
+
+  test("invokes the real stt.ts Whisper adapter with a mock whisper-cli binary", async () => {
+    const modelFile = join(dir, "ggml-test.bin");
+    const fakeWhisper = join(dir, "whisper-cli");
+    const argsLog = join(dir, "whisper-args.txt");
+    writeFileSync(modelFile, "dummy-whisper-model");
+    writeFileSync(fakeWhisper, `#!/bin/sh
+printf '%s\n' "$@" > ${JSON.stringify(argsLog)}
+echo "로컬 위스퍼 전사 성공"
+`, { mode: 0o700 });
+
+    const cfg: Config = {
+      ...baseConfig,
+      slackVoice: {
+        enabled: true,
+        modelPath: modelFile,
+        binary: fakeWhisper,
+        language: "ko",
+        maxBytes: 1_000_000,
+        maxSeconds: 10,
+        timeoutMs: 5_000,
+      },
+    };
+    const state = openState("orchestrate");
+    state.consume({
+      type: "message",
+      channel: "DDM",
+      user: "UOWNER",
+      ts: "1730000020.000001",
+      text: "",
+      files: [{ name: "speech.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/speech.wav" }],
+    }, cfg);
+
+    await processSlackVoice(state, cfg, {
+      botToken: "xoxb-owner-token",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: (async () => new Response(new Uint8Array(makePcm16kMonoWav(0.5)), {
+        status: 200,
+        headers: { "content-type": "audio/wav" },
+      })) as unknown as typeof globalThis.fetch,
+    });
+
+    const args = (await Bun.file(argsLog).text()).trim().split("\n");
+    expect(args).toContain("-m");
+    expect(args).toContain(modelFile);
+    expect(args).toContain("-l");
+    expect(args).toContain("ko");
+    expect(args).toContain("-np");
+    expect(args).toContain("-nt");
+    expect(state.jobs.ready().map(j => j.text)).toEqual(["로컬 위스퍼 전사 성공"]);
+    expect(readdirSync(tempRoot)).toEqual([]);
+  });
+
+  test("converts non-WAV audio files and rejects converted audio exceeding maxSeconds", async () => {
+    const state = openState("orchestrate");
+    state.consume({
+      type: "message",
+      channel: "DDM",
+      user: "UOWNER",
+      ts: "1730000030.000001",
+      text: "",
+      files: [{ name: "voice.m4a", subtype: "slack_audio", mimetype: "audio/mp4", url_private_download: "https://files.slack.com/voice.m4a" }],
+    }, baseConfig);
+
+    await processSlackVoice(state, baseConfig, {
+      botToken: "xoxb-owner-token",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: (async () => new Response(new Uint8Array([1, 2, 3, 4]), {
+        status: 200,
+        headers: { "content-type": "audio/mp4" },
+      })) as unknown as typeof globalThis.fetch,
+      convertAudio: async ({ wavPath }) => {
+        writeFileSync(wavPath, makePcm16kMonoWav(1));
+      },
+      transcribe: async (audioPath) => {
+        expect(audioPath.endsWith(".wav")).toBe(true);
+        return "변환된 음성";
+      },
+    });
+    expect(state.jobs.ready().map(j => j.text)).toEqual(["변환된 음성"]);
+
+    // Exceeds maxSeconds (10s) after conversion.
+    state.consume({
+      type: "message",
+      channel: "DDM",
+      user: "UOWNER",
+      ts: "1730000031.000001",
+      text: "",
+      files: [{ name: "too-long.m4a", mimetype: "audio/mp4", url_private_download: "https://files.slack.com/too-long.m4a" }],
+    }, baseConfig);
+    await processSlackVoice(state, baseConfig, {
+      botToken: "xoxb-owner-token",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: (async () => new Response(new Uint8Array([1, 2, 3, 4]), {
+        status: 200,
+        headers: { "content-type": "audio/mp4" },
+      })) as unknown as typeof globalThis.fetch,
+      convertAudio: async ({ wavPath }) => {
+        writeFileSync(wavPath, makePcm16kMonoWav(11));
+      },
+      transcribe: async () => "should not transcribe",
+    });
+    const notice = state.jobs.claimDelivery(Date.now());
+    expect(notice?.text).toContain("10초 제한");
+    expect(notice?.text).not.toContain("\n");
+    expect(state.jobs.ready()).toHaveLength(1);
+    expect(readdirSync(tempRoot)).toEqual([]);
+  });
+
+  test("enforces Slack URL safety, strips auth on redirect, detects missing files:read, and bounds size/duration", async () => {
+    const state = openState("orchestrate");
+
+    // 1. Untrusted host never triggers fetch.
+    let fetchCalls = 0;
+    state.consume({
+      type: "message", channel: "DDM", user: "UOWNER", ts: "1730000040.000001", text: "",
+      files: [{ name: "evil.wav", mimetype: "audio/wav", url_private_download: "https://evil.example.com/evil.wav" }],
+    }, baseConfig);
+    await processSlackVoice(state, baseConfig, {
+      botToken: "xoxb-secret",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: (async () => { fetchCalls++; return new Response(); }) as unknown as typeof globalThis.fetch,
+    });
+    expect(fetchCalls).toBe(0);
+    const untrustedNotice = state.jobs.claimDelivery(Date.now());
+    expect(untrustedNotice?.text).toContain("차단");
+    state.jobs.settleDelivery(untrustedNotice!.id, { kind: "sent", ts: "1730000040.000002" });
+
+    // 2. Redirect strips Authorization header on non-files.slack.com CDN target.
+    const seenHeaders: Array<{ url: string; auth: string | null }> = [];
+    state.consume({
+      type: "message", channel: "DDM", user: "UOWNER", ts: "1730000041.000001", text: "",
+      files: [{ name: "redir.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/redir.wav" }],
+    }, baseConfig);
+    await processSlackVoice(state, baseConfig, {
+      botToken: "xoxb-secret",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+        const target = String(url);
+        seenHeaders.push({ url: target, auth: new Headers(init?.headers).get("authorization") });
+        if (target === "https://files.slack.com/redir.wav") {
+          return new Response(null, { status: 302, headers: { location: "https://cdn.example-storage.test/audio.wav" } });
+        }
+        return new Response(new Uint8Array(makePcm16kMonoWav(0.5)), { status: 200, headers: { "content-type": "audio/wav" } });
+      }) as unknown as typeof globalThis.fetch,
+      transcribe: async () => "리다이렉트 성공",
+    });
+    expect(seenHeaders).toEqual([
+      { url: "https://files.slack.com/redir.wav", auth: "Bearer xoxb-secret" },
+      { url: "https://cdn.example-storage.test/audio.wav", auth: null },
+    ]);
+    expect(state.jobs.ready().map(j => j.text)).toEqual(["리다이렉트 성공"]);
+
+    // 3. HTTP 200 text/html (missing files:read scope) posts single-line permission notice.
+    state.consume({
+      type: "message", channel: "DDM", user: "UOWNER", ts: "1730000042.000001", text: "",
+      files: [{ name: "login.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/login.wav" }],
+    }, baseConfig);
+    await processSlackVoice(state, baseConfig, {
+      botToken: "xoxb-secret",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: (async () => new Response("<html>Sign in</html>", {
+        status: 200, headers: { "content-type": "text/html; charset=utf-8" },
+      })) as unknown as typeof globalThis.fetch,
+    });
+    const scopeNotice = state.jobs.claimDelivery(Date.now());
+    expect(scopeNotice?.text).toContain("files:read");
+    expect(scopeNotice?.text).not.toContain("\n");
+    state.jobs.settleDelivery(scopeNotice!.id, { kind: "sent", ts: "1730000042.000002" });
+
+    // 4. Streaming response exceeding maxBytes aborts and cleans up temp files.
+    const smallLimitConfig: Config = { ...baseConfig, slackVoice: { enabled: true, maxBytes: 2048, maxSeconds: 10, timeoutMs: 5000 } };
+    state.consume({
+      type: "message", channel: "DDM", user: "UOWNER", ts: "1730000043.000001", text: "",
+      files: [{ name: "huge.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/huge.wav" }],
+    }, smallLimitConfig);
+    await processSlackVoice(state, smallLimitConfig, {
+      botToken: "xoxb-secret",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: (async () => new Response(new Uint8Array(4096), {
+        status: 200, headers: { "content-type": "audio/wav" },
+      })) as unknown as typeof globalThis.fetch,
+    });
+    const sizeNotice = state.jobs.claimDelivery(Date.now());
+    expect(sizeNotice?.text).toContain("2048바이트");
+    expect(readdirSync(tempRoot)).toEqual([]);
+  });
+
+  test("posts single-line failure notice on empty transcript or transcriber failure without forwarding empty text", async () => {
+    const state = openState("orchestrate");
+    const wav = makePcm16kMonoWav(0.5);
+    const fetchMock = (async () => new Response(new Uint8Array(wav), {
+      status: 200, headers: { "content-type": "audio/wav" },
+    })) as unknown as typeof globalThis.fetch;
+
+    state.consume({
+      type: "app_mention",
+      channel: "CWATCH",
+      user: "UOWNER",
+      ts: "1730000050.000002",
+      thread_ts: "1730000050.000001",
+      text: "",
+      files: [{ name: "silence.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/silence.wav" }],
+    }, baseConfig);
+
+    await processSlackVoice(state, baseConfig, {
+      botToken: "xoxb-secret-abc",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: fetchMock,
+      transcribe: async () => "   \n  ",
+    });
+
+    expect(state.jobs.ready()).toEqual([]);
+    const emptyNotice = state.jobs.claimDelivery(Date.now());
+    expect(emptyNotice?.channel).toBe("CWATCH");
+    expect(emptyNotice?.threadTs).toBe("1730000050.000001");
+    expect(emptyNotice?.text).toContain("음성 전사에 실패했습니다:");
+    expect(emptyNotice?.text).not.toMatch(/[\r\n]/);
+    state.jobs.settleDelivery(emptyNotice!.id, { kind: "sent", ts: "1730000050.000003" });
+
+    // Listen mode calls onFailureNotice with safe single-line message when Whisper fails.
+    const listenState = openState("listen");
+    listenState.consume({
+      type: "message",
+      channel: "DDM",
+      user: "UOWNER",
+      ts: "1730000051.000001",
+      text: "",
+      files: [{ name: "err.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/err.wav" }],
+    }, baseConfig);
+    const notices: Array<{ channel: string; threadTs: string; text: string }> = [];
+    await processSlackVoice(listenState, baseConfig, {
+      botToken: "xoxb-secret-abc",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: fetchMock,
+      transcribe: async () => {
+        throw new Error("whisper-cli crashed\nwith Bearer secret-123 at /private/path");
+      },
+      onFailureNotice: (notice) => { notices.push(notice); },
+    });
+    const outboxLines: string[] = [];
+    listenState.drain(line => outboxLines.push(line));
+    expect(outboxLines).toEqual([]);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.channel).toBe("DDM");
+    expect(notices[0]?.threadTs).toBe("1730000051.000001");
+    expect(notices[0]?.text).not.toMatch(/[\r\n]/);
+    expect(notices[0]?.text).not.toContain("/private/path");
+    expect(notices[0]?.text).not.toContain("secret-123");
+    expect(readdirSync(tempRoot)).toEqual([]);
+  });
+
+  test("preserves pending voice work on abort so a restarted receiver finishes it", async () => {
+    const dbPath = join(dir, "restart.sqlite");
+    const first = openState("orchestrate", dbPath);
+    first.consume({
+      type: "message",
+      channel: "DDM",
+      user: "UOWNER",
+      ts: "1730000060.000001",
+      text: "",
+      files: [{ name: "resume.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/resume.wav" }],
+    }, baseConfig);
+
+    const abortController = new AbortController();
+    const wav = makePcm16kMonoWav(0.5);
+    await processSlackVoice(first, baseConfig, {
+      botToken: "xoxb-secret",
+      signal: abortController.signal,
+      tempRoot,
+      fetch: (async () => new Response(new Uint8Array(wav), {
+        status: 200, headers: { "content-type": "audio/wav" },
+      })) as unknown as typeof globalThis.fetch,
+      transcribe: async () => {
+        abortController.abort();
+        throw new Error("Transcription cancelled.");
+      },
+    });
+    expect(readdirSync(tempRoot)).toEqual([]);
+    expect(first.jobs.ready()).toEqual([]);
+    expect(first.nextVoice(baseConfig.ownerUser)).toBeDefined();
+    first.close();
+
+    const second = openState("orchestrate", dbPath);
+    await processSlackVoice(second, baseConfig, {
+      botToken: "xoxb-secret",
+      signal: AbortSignal.timeout(5000),
+      tempRoot,
+      fetch: (async () => new Response(new Uint8Array(wav), {
+        status: 200, headers: { "content-type": "audio/wav" },
+      })) as unknown as typeof globalThis.fetch,
+      transcribe: async () => "재시작 후 전사 완료",
+    });
+    expect(second.nextVoice(baseConfig.ownerUser)).toBeUndefined();
+    expect(second.jobs.ready().map(j => j.text)).toEqual(["재시작 후 전사 완료"]);
+  });
+});

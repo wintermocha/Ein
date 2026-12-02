@@ -32,6 +32,18 @@ export type Project = { path: string; channels: string[] };
 export const mainHost = z.enum(["codex", "claude", "omo", "agy"]);
 export const mainSession = z.strictObject({ runner: mainHost, model: modelId.optional() });
 export type MainSession = z.infer<typeof mainSession>;
+const voiceString = z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f]+$/u);
+const whisperLanguage = z.string().regex(/^(?:auto|[a-z]{2,3})$/);
+export const slackVoiceSchema = z.strictObject({
+  enabled: z.boolean(),
+  voiceConfig: voiceString.optional(),
+  modelPath: voiceString.optional(),
+  binary: voiceString.optional(),
+  language: whisperLanguage.optional(),
+  maxBytes: z.number().int().min(1024).max(25_000_000).optional(),
+  maxSeconds: z.number().int().min(1).max(600).optional(),
+  timeoutMs: z.number().int().min(1000).max(600_000).optional(),
+});
 
 const configSchema = z.strictObject({
   team: z.string().regex(/^T[A-Z0-9]+$/),
@@ -49,6 +61,7 @@ const configSchema = z.strictObject({
   runner: runnerSchema.optional(),
   models: sessionModels.optional(),
   taskVerification: z.strictObject({ enabled: z.boolean(), verifierModel: modelId.optional(), verifierRunner: runnerSchema.optional() }).optional(),
+  slackVoice: slackVoiceSchema.optional(),
   projects: projectsSchema.optional(),
 });
 
@@ -108,8 +121,16 @@ export function configSnapshot(file: string) {
     }
     projects[id] = { channels: project.channels ?? [], path: relative(project.path) };
   }
+  const slackVoice = config.slackVoice && {
+    ...config.slackVoice,
+    ...(config.slackVoice.voiceConfig && { voiceConfig: relative(config.slackVoice.voiceConfig) }),
+    ...(config.slackVoice.modelPath && { modelPath: relative(config.slackVoice.modelPath) }),
+    ...(config.slackVoice.binary && (config.slackVoice.binary.includes("/") || config.slackVoice.binary.includes("\\"))
+      ? { binary: relative(config.slackVoice.binary) } : {}),
+  };
   const resolved = { ...config, projects, blockedUsers: config.blockedUsers ?? [],
     otherUserReplyRate: config.otherUserReplyRate ?? {}, stateFile: relative(config.stateFile ?? "~/.local/state/ein/inbound.sqlite"),
+    ...(slackVoice && { slackVoice }),
     ...(config.botTokenFile && { botTokenFile: relative(config.botTokenFile) }),
     ...(config.appTokenFile && { appTokenFile: relative(config.appTokenFile) }) };
   return { contents, config, resolved };

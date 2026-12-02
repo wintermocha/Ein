@@ -1,0 +1,12 @@
+id = "ein.voice"
+name = "Ein Cue"
+version = "0.2.0"
+min_herdr_version = "0.9.5"
+description = "Transcribe with configurable providers and deliver to a Herdr agent pane"
+platforms = ["macos", "linux"]
+
+[[panes]]
+id = "dictate"
+title = "Ein Cue"
+placement = "popup"
+command = ["bun", "../../src/cue/voice.ts", "record", "--config", "voice.local.json", "--plugin-target"]

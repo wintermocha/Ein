@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { JobQueue, threadCutoff, type JobInput } from "../src/job-queue";
+import { JobQueue, threadCutoff, type JobInput } from "../src/orchestrator/job-queue";
 
 let directory: string;
 let database: Database;

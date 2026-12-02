@@ -2,12 +2,27 @@
 set -eu
 
 install_release() {
-  case "$#:${1:-}" in
-    0:|1:--with-hooks) ;;
-    *) echo 'Usage: sh install-release.sh [--with-hooks]' >&2; exit 1 ;;
-  esac
-
   tag='@RELEASE_TAG@'
+  usage='Usage: sh install-release.sh [--with-hooks] [--with-cue | --without-cue]'
+  if [ "$#" = 1 ] && [ "$1" = --help ]; then echo "$usage"; return; fi
+  if [ "${1:-}" = --update ]; then
+    if [ -z "${EIN_UPDATE_FROM:-}" ] || [ "${EIN_UPDATE_TO:-}" != "$tag" ]; then
+      echo 'The installer does not match the requested Ein update.' >&2
+      exit 1
+    fi
+    shift
+  fi
+  cue_option=
+  for option do
+    case "$option" in
+      --with-hooks) ;;
+      --with-cue|--with-voice|--without-cue|--without-voice)
+        if [ -n "$cue_option" ]; then echo 'Choose one Ein Cue installation option.' >&2; exit 1; fi
+        cue_option=$option ;;
+      *) echo "$usage" >&2; exit 1 ;;
+    esac
+  done
+
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) platform=darwin-arm64; checksum='@SHA256_ARM64@' ;;
     Darwin-x86_64) platform=darwin-amd64; checksum='@SHA256_AMD64@' ;;
@@ -30,7 +45,7 @@ install_release() {
       --retry 3 --output "$archive" "$url"
     printf '%s  %s\n' "$checksum" "$archive" | shasum -a 256 -c -
     tar -xzf "$archive"
-    sh "$bundle/install.sh" "$@"
+    sh "$bundle/install.sh" "$@" </dev/null
   )
 }
 

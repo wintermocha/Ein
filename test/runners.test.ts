@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HerdrRunner, type SessionRef } from "../src/runners";
+import { HerdrRunner, type SessionRef } from "../src/herdr/runners";
 
 // Only the herdr process boundary is simulated. Check the pane, native launch and accepted
 // input as a CLI consumer sees them, including a pane disappearing between deliveries.
@@ -106,7 +106,7 @@ type Data = {
   sequence: number; tabs: {tab_id: string; label: string; workspace_id: string}[];
   panes: {pane_id: string; tab_id: string; cwd: string}[];
   agents: {pane_id: string; name: string; agent: string; agent_status?: string;
-    interactive_ready?: boolean; reportsNativeId?: boolean}[];
+    interactive_ready?: boolean; reportsNativeId?: boolean; agent_session?: {agent: string; kind: string; value: string}}[];
   launches: {kind: string; target: string; nativeArgs: string[]}[];
   replaceAfterGet?: boolean; renameNativeId?: string; suppressResumeReport?: boolean;
   workspaces: { workspace_id: string; label: string }[];
@@ -164,7 +164,7 @@ test("a new reservation uses the Ein server, workspace and label without inherit
 
 test("concurrent setup and reservations reuse exactly one named workspace and reject duplicate labels", async () => {
   const client = adapter("installation-a", { workspaceLabel: "Ein-A" });
-  const program = `import { HerdrRunner } from "./src/runners";
+  const program = `import { HerdrRunner } from "./src/herdr/runners";
     console.log(await new HerdrRunner({ workspaceLabel: "Ein-A" }).ensureWorkspace(process.cwd(), AbortSignal.timeout(4000)));`;
   const ids = await Promise.all(["a", "b"].map(async peer => {
     const child = Bun.spawn([process.execPath, "-e", program], {
@@ -343,6 +343,32 @@ test("a lost pane without a verified native ID holds the job without opening ano
   await expect(adapter().ensure(ref, signal, nop)).rejects.toThrow("native session ID");
   expect(load().launches).toHaveLength(1);
   expect(load().panes).toHaveLength(0);
+});
+
+test("a health probe distinguishes a waiting, replaced and vanished worker without relaunching it", async () => {
+  const client = adapter();
+  const ref = await client.ensure(reservation(), signal, nop);
+  const [agent] = load().agents;
+  if (!agent) throw new Error("missing fixture agent");
+  patch({ agents: [{ ...agent, agent_status: "blocked" }] });
+  expect(await client.probe(ref, signal)).toBe("blocked");
+  patch({ agents: [{ ...agent, agent_status: "working" }] });
+  expect(await client.probe(ref, signal)).toBe("present");
+  patch({ agents: [{ ...agent, agent_status: "unknown" }] });
+  expect(await client.probe(ref, signal)).toBe("unknown");
+  const renamed = { ...agent, name: "different-name" };
+  patch({ agents: [renamed] });
+  expect(await client.probe(ref, signal)).toBe("unknown");
+  patch({ agents: [{ ...renamed, agent_session: { agent: "codex", kind: "id", value: nativeId } }] });
+  expect(await client.probe(ref, signal)).toBe("present");
+  patch({ agents: [{ ...agent, agent_session: { agent: "codex", kind: "id", value: crypto.randomUUID() } }] });
+  expect(await client.probe(ref, signal)).toBe("gone");
+  patch({ agents: [] });
+  expect(await client.probe(ref, signal)).toBe("gone");
+  patch({ panes: [] });
+  expect(await client.probe(ref, signal)).toBe("gone");
+  expect(load().launches).toHaveLength(1);
+  expect(load().messages).toEqual([]);
 });
 
 test("a working pane settles before one prompt with literal multiline content is delivered", async () => {

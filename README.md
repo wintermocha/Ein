@@ -8,9 +8,11 @@
 
 ## 지금 쓸 수 있는 도구
 
-**Ein Slack CLI**는 Slack 대화를 로컬 코딩 에이전트에 연결합니다. 채널에서 봇을 멘션해 `project:ein 테스트 결과를 확인해 줘`라고 보내면, 아인이 등록된 프로젝트 폴더에서 작업 세션을 열고 결과를 같은 스레드에 답합니다. 같은 스레드에서 “실패한 테스트만 다시 봐 줘”라고 이어서 물으면 기존 세션이 작업을 이어갑니다. [Slack CLI 운영 가이드](docs/slack-cli.md)
+**Ein Cue**는 대화 중인 Herdr 창에서 음성으로 글을 씁니다. Claude·Codex·Antigravity 입력창에서 **F8**을 누르고 말하면 Mac의 Whisper가 받아쓰는 내용이 보입니다. **Enter**로 녹음을 마치면 최근 대화와 작성 중이던 글을 참고해 방금 말한 부분을 다듬습니다. 기본 설정에서는 같은 입력창에서 결과를 확인하고 **Enter**로 보냅니다. 설치할 때 켜거나 나중에 `ein cue enable`을 실행하세요. [설치와 사용법](docs/voice.md) · [샘플 설명서](examples/herdr-voice/README.md) · [검증 기록](examples/herdr-voice/VALIDATION.md)
 
-Slack 작업을 맡길 실행기는 설정 파일의 `runner` 항목에서 Claude Code(`claude`), Codex CLI(`codex`), OMO(`omo`) 중 하나로 지정합니다. Antigravity CLI에서 프로젝트 기억을 쓰려면 등록된 폴더의 터미널에서 `ein run agy`를 실행하세요.
+**Ein Slack CLI**는 Slack 대화를 로컬 코딩 에이전트에 연결합니다. 소유자가 채널에서 봇을 멘션해 `project:ein 테스트 결과를 확인해 줘`라고 보내면, 아인이 등록된 프로젝트 폴더에서 작업 세션을 열고 결과를 같은 스레드에 답합니다. 그 스레드에서 “실패한 테스트만 다시 봐 줘”라고 하면 같은 세션이 작업을 이어갑니다. [Slack CLI 운영 가이드](docs/slack-cli.md)
+
+이미 열어 둔 에이전트와 대화하려면 `ein slack connect`를 사용하세요. Slack 연결과 서브 에이전트 위임은 독립적으로 켤 수 있습니다. 기존 `ein orchestrate`로 Slack 요청을 프로젝트별 세션에 자동 배정할 때는 설정의 `runner`에서 Claude Code(`claude`), Codex CLI(`codex`), OMO(`omo`) 중 하나를 고릅니다. Antigravity CLI에서 프로젝트 기억을 사용하려면 등록한 폴더의 터미널에서 `ein run agy`를 실행하세요.
 
 새 작업 세션의 기본 모델은 다음과 같습니다.
 
@@ -23,28 +25,82 @@ Slack 작업을 맡길 실행기는 설정 파일의 `runner` 항목에서 Claud
 
 **Sniffer**는 프로젝트별 장기 기억을 저장하고 검색하는 도구입니다. Slack에서 내린 결정을 같은 프로젝트의 터미널 세션에서 바로 찾아볼 수 있습니다. Slack 없이 먼저 써 보려면 작업 폴더를 등록하고 첫 기억을 저장해 보세요. [Sniffer에서 첫 기억 저장·검색하기](sniffer/README.md#slack-없이-프로젝트-기억-사용하기)
 
+진행 중인 조사를 다른 에이전트에서 이어가려면 같은 작업 폴더에서 `ein handoff`를 실행하세요. 브랜치, 변경 파일, 이전 세션이 기록한 테스트 결과와 다음 작업을 검토한 뒤 새 세션에 전달할 수 있습니다. [인수인계 사용법](sniffer/README.md#다른-에이전트에-작업-인수인계하기)
+
+**Ein Code Mode**는 여러 조회를 묶고 결과를 집계하는 스킬입니다. Mac 설치기가 `~/.agents/skills/codemode`에 등록하므로, 설치 후 어느 프로젝트에서든 새 Codex 세션을 열고 “설정 파일마다 타임아웃 값을 찾아 비교해 줘”라고 요청하면 작업에 맞춰 선택할 수 있습니다. 직접 지정하려면 `$codemode`를 사용하세요. Codex CLI에서 `code_mode` 기능이 꺼져 있으면 설치기가 `codex features enable code_mode`를 안내합니다. [Code Mode 스킬](.agents/skills/codemode/SKILL.md)
+
 ## 에이전트 실행 흐름
 
-![소유자의 Slack 요청은 대화 담당 세션으로 전달됩니다. 프로젝트가 모호하면 메인 세션이 배정을 돕고, 담당 세션은 필요에 따라 Sniffer 기억을 조회하거나 다른 프로젝트 세션에 작업을 맡깁니다. 결과는 원래 DM이나 스레드로 돌아옵니다.](docs/assets/agent-flow.png)
+### 열려 있는 아인에 연결하기 · `ein slack connect`
+
+Task Verification을 켜면 아인(메인 세션)은 목표와 완료 조건을 정해 업무를 위임합니다. 수신기가 작업을 접수하는 순간 아인은 다음 요청을 받을 수 있습니다. 프로젝트 워커가 답변을 작성하고 Task Runner가 검수를 마치면 Slack 발송기가 원래 대화에 답합니다.
+
+```mermaid
+flowchart TD
+    S["Slack 요청자<br/>(DM 또는 스레드)"] -->|"요청 전달"| R["Slack 수신기"]
+    R -->|"접수 번호 전달"| M["아인 (메인 세션)"]
+    M -->|"ein slack delegate<br/>목표·완료 조건 제출"| Q["수신기 · SQLite<br/>(작업 저장 · 수신 슬롯 해제)"]
+    Q -.->|"작업 ID 반환<br/>다음 요청 즉시 수신"| M
+    Q -->|"대기 작업 꺼냄"| T["Task Runner<br/>(백그라운드 실행·검수)"]
+    T <-->|"memoryQuery 지정 시 조회"| G[("Sniffer<br/>프로젝트 기억")]
+    T -->|"read / write worktree 실행"| W["프로젝트 워커<br/>(작업 수행 · 답변 작성)"]
+    W -->|"산출물·답변 제출"| T
+    T -->|"criteria(정성 기준) 있을 때"| V["Verifier Session<br/>(읽기 전용 검수 · 기본 메인 모델)"]
+    V -->|"통과 / 보완 / 이관 판정"| T
+    T -.->|"보완 실패(최대 2회) 또는<br/>상위 판단 필요 시 이관"| M
+    T -->|"검수 통과 답변 등록"| D["Slack 발송기"]
+    D -->|"원래 DM 또는 스레드 게시"| S
+```
+
+[위임 전후 비교와 검수·재작업 상세 흐름](docs/task-verification/README.md) · [활성화와 모델 설정](docs/slack-cli.md#task-verification)
+
+### 프로젝트별 세션에 배정하기 · `ein orchestrate`
+
+```mermaid
+flowchart TD
+    S["Slack 소유자<br/>(DM 또는 채널 멘션)"] -->|"요청 수신"| O["오케스트레이터<br/>(프로젝트·전용 채널 확인)"]
+    O -->|"프로젝트 확정"| C["대화 담당 세션<br/>(등록 폴더 · 설정된 실행기)"]
+    O -->|"배정이 모호할 때"| M["메인 세션<br/>(문맥 판단 · 필요 시 소유자 질문)"]
+    M -->|"프로젝트 배정"| C
+    C <-->|"필요 시 이전 결정·인수인계 조회"| G[("Sniffer<br/>프로젝트 기억")]
+    C <-->|"다른 프로젝트 작업 위임·결과 수신"| P["다른 프로젝트 세션"]
+    C -->|"답변 제출"| D["Slack 발송기"]
+    D -->|"원래 DM 또는 스레드 게시"| S
+```
+
+같은 스레드에서 “실패한 테스트만 다시 봐 줘”처럼 후속 질문을 보내면 저장된 대화 담당 세션이 작업을 이어갑니다.
 
 ## Mac에 설치하기
 
-터미널에서 아래 명령을 실행하면 현재 Mac(Apple Silicon 또는 Intel)에 맞는 최신 릴리스 패키지를 받아 SHA-256을 검증한 뒤 `~/.ein`에 설치합니다. 이미 설치되어 있다면 같은 명령으로 업데이트할 수 있습니다. 로컬에 Git만 있으면 되며, Bun이나 Go는 따로 설치하지 않아도 됩니다.
+**처음 설치할 때는** Mac 터미널에서 아래 한 줄을 실행하세요. 최신 릴리스의 Apple Silicon 또는 Intel 패키지를 자동으로 골라 SHA-256을 확인하고 `~/.ein`에 설치합니다. 로컬 Git이 필요하며, Bun과 Go는 따로 설치할 필요가 없습니다.
 
 ```sh
 curl -fsSL https://github.com/wintermocha/Ein/releases/latest/download/install-release.sh | sh
 ```
 
-설치를 마친 뒤에는 아래 순서대로 확인하고 설정하세요.
+설치를 마친 뒤에는 `~/.ein/bin/ein --help`로 동작을 확인하고, `~/.ein/bin/ein setup`으로 Slack에 연결하세요. 어느 폴더에서든 `ein`으로 실행하려면 `~/.zshrc`에 `export PATH="$HOME/.ein/bin:$PATH"`를 추가하고 새 터미널을 열면 됩니다. Codex·Antigravity CLI의 자동 회상 hook까지 함께 등록하려면 위 명령 끝의 `| sh`를 `| sh -s -- --with-hooks`로 바꿔 실행하세요.
 
-- **설치 확인**: `~/.ein/bin/ein --help`
-- **Slack 연결**: `~/.ein/bin/ein setup`
-- **PATH 등록**: 어느 폴더에서나 `ein`을 바로 쓰려면 `~/.zshrc`에 `export PATH="$HOME/.ein/bin:$PATH"`를 추가하고 새 터미널을 여세요.
-- **자동 회상 hook 포함 설치**: Codex와 Antigravity CLI의 자동 회상 hook까지 함께 등록하려면 위 설치 명령 끝의 `| sh`를 `| sh -s -- --with-hooks`로 바꿔 실행하세요.
+Ein Cue도 함께 설치됩니다. 터미널에 처음 표시되는 활성화 질문에 `y`로 답하면 Herdr 단축키와 로컬 전사를 준비하며, 나중에 쓰려면 Enter를 누르세요. 자동 설치에서는 `--with-cue`로 켜거나 `--without-cue`로 끌 수 있고(`--with-hooks`와 함께 사용 가능), 구버전에서 업데이트할 때도 처음 한 번만 선택하면 이후 업데이트에서는 기존 선택을 유지합니다.
+
+**업데이트할 때는 `ein update`를 실행하세요.** 새 릴리스가 있으면 패키지를 검증해 설치하고, 이미 최신이면 현재 버전을 출력합니다. `EIN_HOME`을 지정해 설치했다면 업데이트할 때도 같은 값을 사용하세요. `update` 명령이 없는 구버전은 위 설치 명령을 한 번 실행하면 됩니다.
 
 **수동 설치**: [GitHub Releases](https://github.com/wintermocha/Ein/releases)에서 `ein-darwin-arm64.tar.gz`(Apple Silicon) 또는 `ein-darwin-amd64.tar.gz`(Intel)를 직접 내려받아 압축을 푼 뒤, 해당 폴더에서 `sh install.sh`를 실행하면 됩니다. `main` 브랜치가 갱신될 때마다 GitHub Actions가 두 패키지를 빌드하고 설치 테스트를 통과한 결과물을 릴리스합니다.
 
 **소스에서 배포본 만들기**: Git, Bun, Go 1.26 이상이 설치된 Mac에서 저장소 루트로 이동해 `bun run package`를 실행하세요. `dist/` 아래에 현재 Mac CPU에 맞는 압축 파일이 생성되며, 압축을 풀고 위와 같은 방식으로 설치할 수 있습니다.
+
+## 처음 설치한 뒤 기억 가져오기
+
+터미널에서 `ein setup`을 열면 Codex·Claude Code·Antigravity 중 가져올 도구를 고를 수 있습니다. 기억만 가져오거나 나중에 다시 검토하려면 `ein setup --memory`를 실행하세요. 추가로 살펴볼 작업 폴더도 지정할 수 있습니다.
+
+```sh
+ein setup --memory ~/work/shop-api ~/work/shop-web
+```
+
+아인은 선택한 도구의 로컬 기억 파일과 사용자 발화를 읽습니다. 대화에서는 한국어·영어로 명시한 선호, 이유가 있는 결정, 확인된 반복 문제의 해결책을 찾아 원문과 출처를 보여줍니다. 설치돼 있어도 읽을 자료가 없는 도구는 후보가 생기지 않습니다.
+
+폴더마다 기존 또는 새 프로젝트 ID를 입력하세요. 두 폴더에서 같은 ID를 선택하면 프로젝트 기억을 공유합니다. Enter를 누르면 폴더 전용으로 쓸 수 있습니다. `shop@commerce`는 새 프로젝트 `shop`을 `commerce` 그룹 아래에 만듭니다.
+
+마지막 화면에서 저장할 번호를 한 번에 선택합니다. `기본`은 폴더에 둘 기존 기억을 선택하고, `기본 +2,5`는 두 후보를 추가합니다. `보기 2`로 본문을 펼치거나 `범위 2 group:commerce`로 저장 범위를 바꾼 뒤 선택할 수 있습니다. Enter로 취소하면 폴더 연결과 기억을 저장하지 않습니다.
 
 ## 소스에서 첫 Slack 이벤트 받아 보기
 
@@ -71,6 +127,18 @@ ein setup
 Codex에서 이 저장소를 열고 **“`$ein-setup`으로 Slack 연결해 줘”**라고 요청해 진행할 수도 있습니다. 에이전트가 단계별로 안내를 해 주며, 토큰은 내 터미널에서 직접 비공개로 입력합니다. [온보딩 스킬](.agents/skills/ein-setup/SKILL.md)
 
 **DM 수신 확인**: `ein listen`을 실행한 상태에서 Ein에게 새 DM을 보내면, 터미널에 `INBOUND dm`으로 시작하는 줄과 메시지 본문이 출력됩니다.
+
+### 지금 열어 둔 에이전트와 대화하기
+
+| 원하는 사용 방식 | 시작 방법 |
+| --- | --- |
+| Slack에서 현재 에이전트와 대화 | 처음 한 번 `ein setup --slack`으로 Slack을 연결합니다. 에이전트와 같은 작업 폴더의 다른 터미널에서 `ein slack connect --pane w1:p2`를 실행하세요. `w1:p2`는 `herdr agent list`에 나온 실제 Codex 또는 Claude Code pane ID로 바꿉니다. |
+| CLI에서 서브 에이전트에 위임 | 현재 에이전트에 “이 폴더에서 `ein orchestration enable codex`를 실행하고, 앞으로 나눌 수 있는 작업은 위임해 줘”라고 요청하세요. Slack 설정 없이 쓸 수 있습니다. |
+| Slack 대화 중에도 위임 | 같은 작업 폴더에서 위 두 기능을 켜세요. 연결된 에이전트가 `ein task "테스트 실패 원인을 조사해 줘"`로 자식 에이전트의 결과를 받아 원래 DM이나 스레드에 답합니다. |
+
+herdr 밖에서도 연결할 수 있습니다. 같은 작업 폴더에서 `ein slack connect --session my-agent`를 실행해 둔 뒤, 열려 있는 에이전트에 “`ein slack next --session my-agent`로 메시지를 기다리고 답한 뒤 다시 기다려 줘”라고 요청하세요. 폴더의 위임 설정은 `ein orchestration status`로 확인하고 `ein orchestration disable`로 끕니다. [세션 연결 및 재시작 방법](docs/slack-cli.md#열어-둔-에이전트와-slack-대화하기)
+
+위임한 작업이 끝날 때까지 메인 에이전트가 기다리지 않고 바로 다음 Slack 요청을 받으려면 온보딩이나 설정에서 **Task Verification**을 켜세요. 연결된 에이전트가 `ein slack delegate`로 목표와 완료 조건을 넘기면, 백그라운드의 Task Runner가 작업 실행·완료 조건 검수·필요 시 보완 재작업을 마친 뒤 원래 DM이나 스레드에 대신 답장합니다. [Task Verification 상세 가이드](docs/task-verification/README.md) · [활성화와 모델 설정](docs/slack-cli.md#task-verification)
 
 ### Slack에서 프로젝트 작업 맡기기
 

@@ -169,9 +169,10 @@ func (a app) serve(args []string) error {
 	factory := func(conversation string) (native.Session, error) {
 		hash := sha256.Sum256([]byte(name + "\x00" + conversation))
 		dir := filepath.Join(runDir, "agents", hex.EncodeToString(hash[:]))
-		return native.New(native.Config{Host: name, Executable: c.Agents[name].Executable, Agent: c.Agents[name].Agent, Cwd: cwd, RuntimeDir: dir, SnifferExecutable: self, EinHome: a.paths.Home, ProjectID: *pid})
+		return native.New(native.Config{Host: name, Executable: c.Agents[name].Executable, Agent: c.Agents[name].Agent, Cwd: cwd, RuntimeDir: dir, SnifferExecutable: self, EinHome: a.paths.Home, ProjectID: *pid, FolderScope: binding.folder})
 	}
 	engine := worker.New(ctx, a.paths, c, name, *pid, *run, func(ctx context.Context) (model.Snapshot, error) { return a.projectSnapshot(ctx, binding) }, factory)
+	engine.Core.ExpectedFolder = binding.folder
 	defer engine.Close()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -200,7 +201,7 @@ func (a app) serve(args []string) error {
 	}
 }
 
-const delegationGuide = `For ordinary delegated agents that need Ein memory, run "$EIN_SNIFFER_BIN" delegate [--cwd DIR] [--project ID] -- COMMAND ARG... from the parent's bound workspace. Omit --project to inherit the parent project. Select another project only when the task explicitly assigns it. For a native spawn API, omit the command to get JSON and apply workingDirectory and env together after removing inherited EIN_SNIFFER_* settings and Slack tokens. Never pass the parent's worker endpoint, token file or memory tools to a child. If the host cannot apply the binding, give the child only the relevant context retrieved by the parent with direct Sniffer tools disabled. Where a child environment can be set, use EIN_SNIFFER_DELEGATION=none for this context-only mode. If the host cannot isolate a child from direct Sniffer access, keep the work in the parent. This applies to task agents; the private read-only Sniffer helper is managed by the host.`
+const delegationGuide = `For ordinary delegated agents that need Ein memory, run "$EIN_SNIFFER_BIN" delegate [--cwd DIR] [--project ID] -- COMMAND ARG... from the parent's bound workspace. Omit --project to inherit the parent project. Select another project only when the task explicitly assigns it. For a native spawn API, omit the command to get JSON and apply workingDirectory and env together after removing inherited EIN_SNIFFER_* settings and Slack tokens. Never pass the parent's worker endpoint, token file or memory tools to a child. If the host cannot apply the binding, give the child only the relevant context retrieved by the parent with direct Sniffer tools disabled. Where a child environment can be set, use EIN_SNIFFER_DELEGATION=none for this context-only mode. If the host cannot isolate a child from direct Sniffer access, keep the work in the parent. This applies to task agents; the private read-only Sniffer helper is managed by the host.` + "\n\n" + handoffGuide
 
 func (a app) launch(args []string) error {
 	if len(args) == 0 {
@@ -246,7 +247,7 @@ func (a app) launch(args []string) error {
 	if err != nil {
 		return err
 	}
-	childEnv := append(cleanSnifferEnv(os.Environ()), "EIN_CONFIG="+configPath, expectedProjectEnv+"="+pid)
+	childEnv := append(cleanSnifferEnv(os.Environ()), "EIN_CONFIG="+configPath, expectedProjectEnv+"="+pid, expectedFolderEnv+"="+binding.folder)
 	nativeArgs = sessionModelArgs(name, c.SessionModels[name], nativeArgs)
 	if name == "claude" {
 		mod := filepath.Join(a.paths.Adapters, "claude-mod")

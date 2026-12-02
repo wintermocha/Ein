@@ -48,7 +48,11 @@ func (a app) delegate(args []string) error {
 	if err := parse(f, args); err != nil {
 		return err
 	}
-	b, err := a.resolveDelegation(project, cwd)
+	c, err := config.Load(a.paths)
+	if err != nil {
+		return err
+	}
+	b, err := a.resolveDelegation(c, project, cwd)
 	if err != nil {
 		return err
 	}
@@ -58,17 +62,13 @@ func (a app) delegate(args []string) error {
 	return b.exec(command)
 }
 
-func (a app) resolveDelegation(project, directory string) (delegatedProject, error) {
+func (a app) resolveDelegation(c config.Config, project, directory string) (delegatedProject, error) {
 	var b delegatedProject
-	c, err := config.Load(a.paths)
-	if err != nil {
-		return b, err
-	}
 	parentDir, err := config.CanonicalDir(".")
 	if err != nil {
 		return b, err
 	}
-	parent, err := (projectBinding{id: os.Getenv(expectedProjectEnv), workspace: parentDir}).resolve(c)
+	parent, err := (projectBinding{id: os.Getenv(expectedProjectEnv), workspace: parentDir, folder: os.Getenv(expectedFolderEnv)}).resolve(c)
 	if err != nil {
 		return b, fmt.Errorf("delegating parent: %w", err)
 	}
@@ -118,6 +118,16 @@ func (a app) resolveDelegation(project, directory string) (delegatedProject, err
 	}
 	b.ProjectID = project
 	b.Env = map[string]string{"EIN_CONFIG": configPath, "EIN_HOME": a.paths.Home, expectedProjectEnv: project}
+	f, err := c.Folder(b.Directory)
+	if err != nil {
+		return b, err
+	}
+	if f.Bound {
+		b.Env[expectedFolderEnv] = f.Scope()
+	}
+	if lock := os.Getenv(expectedFolderEnv); os.Getenv(delegationEnv) == "assigned" && lock != "" && lock != b.Env[expectedFolderEnv] {
+		return b, errors.New("assigned parent cannot delegate to a different folder")
+	}
 	if policy := os.Getenv(delegationEnv); policy != "" {
 		b.Env[delegationEnv] = policy
 	}

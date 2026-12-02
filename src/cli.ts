@@ -22,7 +22,7 @@ const help = `Ein (아인) — Slack orchestration and project memory
   ${einCommand} slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]
   ${einCommand} slack task status ID
   ${einCommand} orchestration enable [codex|claude|omo] | disable | status
-  ${einCommand} task [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT]
+  ${einCommand} task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT]
   ${einCommand} orchestrate
   ${einCommand} project add --id ID --path DIRECTORY
   ${einCommand} folder bind --path DIRECTORY [--project ID]

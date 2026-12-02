@@ -143,20 +143,16 @@ herdr 밖에서도 연결할 수 있습니다. 같은 작업 폴더에서 `ein s
 ### Slack에서 프로젝트 작업 맡기기
 
 1. Mac에 `herdr`와 사용할 실행기(`claude`, `codex`, `omo` 중 하나)를 설치해 `PATH`에서 찾을 수 있게 준비합니다.
-2. 온보딩으로 생성된 `~/.config/ein/config.json`(별도 경로를 쓴다면 `EIN_CONFIG`)에 아래 두 항목을 추가합니다. 아래는 `codex`로 `ein` 프로젝트를 여는 예시이므로, `path`는 실제 프로젝트 폴더의 절대 경로로 바꿔 주세요.
+2. `ein setup`을 마친 뒤 작업할 프로젝트 폴더에서 `ein project connect`를 실행합니다. 실제 경로와 프로젝트 ID를 확인하고 Slack 전체에서 사용할 실행기를 고르세요. DM만 쓰려면 전용 채널 질문에서 Enter를 누르면 됩니다. 채널에서도 작업하려면 채널 상세 정보의 ID를 입력하고 Ein을 채널에 초대하세요. 아래 명령은 같은 선택을 질문 없이 저장합니다.
 
-   ```json
-   {
-     "runner": "codex",
-     "projects": {
-       "ein": { "path": "/Users/me/work/ein" }
-     }
-   }
+   ```sh
+   ein project connect --id ein --runner codex --channel C0123456789 --yes
    ```
 
+   `--channel`을 생략하면 채널을 추가하지 않으며, 기존 프로젝트의 전용 채널은 그대로 유지됩니다.
 3. `ein check`로 설정에 오류가 없는지 확인합니다.
    - 온보딩 과정에서 `herdr` 서버 준비를 건너뛰었거나 Mac을 재시작했다면 서버부터 먼저 띄워 주세요. [herdr 서버 시작 방법](docs/slack-cli.md#작업-세션과-slack-답변-연결)
    - `ein listen`이 켜져 있다면 `Ctrl-C`로 끈 뒤 `ein orchestrate`를 실행합니다. 두 명령을 동시에 켜 두면 Slack 이벤트가 두 연결로 나뉘어 전달됩니다.
 4. 소유자 계정으로 Ein에게 `project:ein 테스트 결과를 확인해 줘`라고 DM을 보내면 등록된 폴더에서 작업을 시작하고 같은 DM에 결과를 답합니다. 작업 중인 세션 화면을 보려면 다른 터미널에서 `herdr session attach ein`을 실행해 `ein setup --status`에 나온 워크스페이스를 선택하세요.
 
-채널에서 봇 멘션을 받으려면 해당 채널에 봇을 초대한 뒤 채널 ID를 `watchChannels`에 넣고 수신기를 다시 시작하면 됩니다. 특정 프로젝트 전용 채널이라면 같은 채널 ID를 `projects.ein.channels`에도 넣어 두세요. 그러면 매번 `project:ein`을 붙이지 않아도 자동으로 해당 프로젝트로 연결됩니다. [전체 설정 예제](examples/config.json)
+연결한 전용 채널에서는 Ein을 멘션하기만 하면 `project:ein` 지정을 생략할 수 있습니다. [전체 설정 예제](examples/config.json)

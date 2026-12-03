@@ -8,6 +8,7 @@ import { join } from "node:path";
 type HistoryMethod = "conversations.history" | "conversations.replies";
 type PeerOptions = {
   readonly appId?: string;
+  readonly tokens?: { bot: string; app: string };
   readonly afterHello?: unknown;
   readonly onAck?: (id: string, connection: number) => void;
   readonly onPost?: (request: Request) => Promise<Response>;
@@ -32,6 +33,12 @@ function servePeer(options: PeerOptions, caFile: string, key: string, cleanup: (
       if (url.pathname === "/ws" && server.upgrade(req, { data: nextConnection++ })) return;
       const method = url.pathname.replace(/^\/api\//, "");
       calls.push({ method, params: url.searchParams });
+      if (options.tokens && (method === "auth.test" || method === "apps.connections.open")) {
+        const token = method === "auth.test" ? options.tokens.bot : options.tokens.app;
+        if (req.headers.get("authorization") !== `Bearer ${token}`) {
+          return Response.json({ ok: false, error: "invalid_auth" });
+        }
+      }
       switch (method) {
         case "apps.connections.open":
           return Response.json({ ok: true, url: `wss://127.0.0.1:${server.port}/ws` });

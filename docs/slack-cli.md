@@ -138,7 +138,7 @@ ein task --runner codex --model gpt-6.2-astra --effort ultra "실패한 테스�
 
 1. 새 앱을 만들 때는 [Ein 앱 매니페스트](../examples/slack-manifest.json)를 그대로 사용합니다. 기존 Slack 앱을 계속 쓰려면 현재 매니페스트에 있는 구독과 권한만 추가하세요. 기존 앱을 쓰면 봇 ID와 예전 DM 대화가 그대로 이어지고, 새 앱을 만들면 새 봇 ID와 새 DM이 생깁니다.
 2. Socket Mode를 켜고 **Basic Information → App-Level Tokens**에서 `connections:write` 권한의 앱 토큰(`xapp-`)을 발급합니다. 봇 이벤트로는 `app_mention`, `message.im`, `message.channels`, `message.groups`, `reaction_added`를 구독합니다. [Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/)
-3. 봇에 `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `reactions:read` 권한을 줍니다. `chat:write`는 오케스트레이터가 원래 대화에 답변을 올릴 때도 사용합니다. 권한을 바꾼 뒤에는 워크스페이스에 앱을 설치하거나 재설치하고, 감시할 공개·비공개 채널에 봇을 초대하세요. [Slack App Home](https://docs.slack.dev/surfaces/app-home/#using-the-messages-tab)
+3. 봇에 `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `reactions:read`, `reactions:write` 권한을 줍니다. `chat:write`는 오케스트레이터가 원래 대화에 답변을 올리고 진행 상태 메시지를 갱신할 때도 사용합니다. 권한을 바꾼 뒤에는 워크스페이스에 앱을 설치하거나 재설치하고, 감시할 공개·비공개 채널에 봇을 초대하세요. [Slack App Home](https://docs.slack.dev/surfaces/app-home/#using-the-messages-tab)
 4. [예제 설정](../examples/config.json)을 `~/.config/ein/config.json`에 복사한 뒤 예시 ID를 실제 값으로 바꿉니다.
    - `team`: 워크스페이스 ID
    - `appId`: 앱 설정의 App ID

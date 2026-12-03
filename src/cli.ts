@@ -30,6 +30,7 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} project add --id ID --path DIRECTORY
   ${einCommand} folder bind --path DIRECTORY [--project ID]
   ${einCommand} memory search --query TEXT
+  ${einCommand} history search --query TEXT
   ${einCommand} run claude|codex|agy [-- NATIVE_ARGUMENTS]
   ${einCommand} handoff [claude|codex|agy]
   ${einCommand} handoff prepare [--test-result TEXT] [--question TEXT] [--next TEXT]
@@ -69,6 +70,10 @@ async function main(args: string[], debug: boolean) {
   if (command === "jobs") {
     const { jobsCommand } = await import("./orchestrator/jobs");
     return jobsCommand(configPath, args.slice(1));
+  }
+  if (command === "history") {
+    const { historyCommand } = await import("./memory/history");
+    return historyCommand(args.slice(1));
   }
   if (command === "cue" || command === "voice") {
     const { cueCommand } = await import("./cue/command");

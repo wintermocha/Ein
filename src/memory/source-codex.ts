@@ -2,15 +2,17 @@ import { Database, SQLiteError } from "bun:sqlite";
 import { pathToFileURL } from "node:url";
 import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod";
+import { SessionFolders } from "./history-session-folders";
+import { requestParts, requestText } from "./history-request-text";
 import {
-  absoluteFolder, codexHome, memoryItem, sourceEntries, sourceFiles, sourceJson, sourceRows, sourceText, userText, type SourceItem,
+  absoluteFolder, codexHome, memoryItem, sourceEntries, sourceFiles, sourceJson, sourceRows, sourceText, type SourceItem,
 } from "./sources";
 
 const payloadType = z.record(z.string(), z.unknown());
 const inputParts = z.array(z.object({ type: z.string(), text: z.string().optional() }));
 const scope = (folder?: string) => folder ? { folder, suggestedScope: "project" as const } : {};
 
-async function sessionMessages(file: string, sessions: Map<string, string>, roots: Set<string>) {
+async function sessionMessages(file: string, sessions: SessionFolders, roots: Set<string>) {
   let folder: string | undefined;
   let session: string | undefined;
   const events: SourceItem[] = [];
@@ -22,13 +24,18 @@ async function sessionMessages(file: string, sessions: Map<string, string>, root
     if (row.type === "session_meta" || row.type === "turn_context") {
       if (row.type === "session_meta") {
         // Subagent prompts are written by their parent agent.
-        if (payload.source === "subagent" || (payload.source && typeof payload.source === "object" && "subagent" in payload.source)) return [];
         if (typeof payload.id === "string") session = payload.id;
+        if (payload.source === "subagent" || (payload.source && typeof payload.source === "object" && "subagent" in payload.source)) {
+          if (session) sessions.markSubagent(session);
+          return [];
+        }
+        if (sessions.isSubagent(session)) return [];
+        folder = undefined;
       }
-      folder = absoluteFolder(payload.cwd) ?? folder ?? (session && sessions.get(session));
-      if (folder) {
-        roots.add(folder);
-        if (session) sessions.set(session, folder);
+      if ("cwd" in payload) {
+        folder = absoluteFolder(payload.cwd);
+        if (session) sessions.observe(session, payload.cwd);
+        if (folder) roots.add(folder);
       }
       continue;
     }
@@ -39,10 +46,10 @@ async function sessionMessages(file: string, sessions: Map<string, string>, root
       messages.length = 0;
     }
     if (!event && (!response || hasEvents)) continue;
-    const text = event ? payload.message :
-      inputParts.safeParse(payload.content).data?.filter(p => p.type === "input_text").map(p => p.text).join("\n");
-    const body = userText(text);
-    if (body) (event ? events : messages).push({ tool: "codex", kind: "conversation", ...(folder && { folder }), source: file + "#" + line, body });
+    const body = event ? requestText(payload.message) : requestParts(
+      inputParts.safeParse(payload.content).data?.flatMap(p => p.type === "input_text" && p.text ? [p.text] : []) ?? []);
+    if (body) (event ? events : messages).push({ tool: "codex", kind: "conversation", ...(folder && { folder }),
+      ...(session && { sessionId: session }), source: file + "#" + line, body });
   }
   return hasEvents ? events : messages;
 }
@@ -85,7 +92,7 @@ async function codexMemories(dir: string, roots: Set<string>) {
 }
 
 async function indexedSessions(home: string, roots: Set<string>) {
-  const sessions = new Map<string, string>();
+  const sessions = new SessionFolders();
   const names = (await sourceEntries(home)).filter(entry => entry.isFile() && /^state_\d+\.sqlite$/.test(entry.name))
     .map(entry => entry.name).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
   const database = names[0];
@@ -99,11 +106,14 @@ async function indexedSessions(home: string, roots: Set<string>) {
       }
     }
     for (const row of db.query<{ id: unknown; cwd: unknown; source: unknown }, []>("SELECT id, cwd, source FROM threads").iterate()) {
-      if (typeof row.source === "string" && row.source.includes("subagent")) continue;
+      if (typeof row.id !== "string") continue;
+      if (typeof row.source === "string" && row.source.includes("subagent")) {
+        sessions.markSubagent(row.id);
+        continue;
+      }
       const folder = absoluteFolder(row.cwd);
-      if (!folder || typeof row.id !== "string") continue;
-      sessions.set(row.id, folder);
-      roots.add(folder);
+      sessions.observe(row.id, row.cwd);
+      if (folder) roots.add(folder);
     }
   } catch (error) {
     if (!(error instanceof SQLiteError)) throw error;
@@ -112,23 +122,23 @@ async function indexedSessions(home: string, roots: Set<string>) {
   return sessions;
 }
 
-async function indexedTurns(home: string, sessions: ReadonlyMap<string, string>) {
+async function indexedTurns(home: string, sessions: SessionFolders) {
   const output: SourceItem[] = [];
   const path = join(home, "thread_history_1.sqlite");
-  if (!sessions.size || !(await sourceEntries(home)).some(entry => entry.isFile() && entry.name === basename(path))) return output;
+  if (!(await sourceEntries(home)).some(entry => entry.isFile() && entry.name === basename(path))) return output;
   try {
     using db = new Database(pathToFileURL(path).href + "?immutable=1", { readonly: true });
     const turns = db.query<{ thread_id: string; turn_id: string; item_json: string }, []>(`
       SELECT t.thread_id, t.turn_id, i.item_json FROM thread_turns t JOIN thread_items i
         ON i.thread_id = t.thread_id AND i.item_id = t.first_user_item_id AND i.turn_id = t.turn_id`);
     for (const row of turns.iterate()) {
-      const folder = sessions.get(row.thread_id);
+      const folder = sessions.folder(row.thread_id);
       if (!folder || typeof row.item_json !== "string") continue;
       const item = sourceJson(row.item_json);
       if (item.type !== "userMessage") continue;
       const parts = inputParts.safeParse(item.content).data;
-      const body = userText(parts?.filter(p => p.type === "text").map(p => p.text).join("\n"));
-      if (body) output.push({ tool: "codex", kind: "conversation", folder, source: path + "#" + row.thread_id + "/" + row.turn_id, body });
+      const body = requestParts(parts?.flatMap(p => p.type === "text" && p.text ? [p.text] : []) ?? []);
+      if (body) output.push({ tool: "codex", kind: "conversation", folder, sessionId: row.thread_id, source: path + "#" + row.thread_id + "/" + row.turn_id, body });
     }
   } catch (error) {
     if (!(error instanceof SQLiteError)) throw error;
@@ -136,11 +146,11 @@ async function indexedTurns(home: string, sessions: ReadonlyMap<string, string>)
   return output;
 }
 
-export async function readCodex(folders: readonly string[]): Promise<SourceItem[]> {
+export async function readCodex(folders: readonly string[], mode: "all" | "conversation" = "all"): Promise<SourceItem[]> {
   const home = codexHome();
   const roots = new Set(folders.filter(path => absoluteFolder(path)));
   let items: SourceItem[] = [];
-  const config = await sourceText(join(home, "config.toml"));
+  const config = mode === "all" ? await sourceText(join(home, "config.toml")) : "";
   if (config) {
     try {
       const projects = z.object({ projects: z.record(z.string(), z.unknown()).optional() }).safeParse(Bun.TOML.parse(config)).data?.projects;
@@ -158,14 +168,19 @@ export async function readCodex(folders: readonly string[]): Promise<SourceItem[
     for await (const file of sourceFiles(join(home, root), ".jsonl", true))
       for (const item of await sessionMessages(file, sessions, roots)) items.push(item);
   }
-  items = items.concat(await indexedTurns(home, sessions));
   const history = join(home, "history.jsonl");
+  const journal: SourceItem[] = [];
   for await (const { row, line } of sourceRows(history)) {
-    const folder = absoluteFolder(row.cwd) ?? (typeof row.session_id === "string" ? sessions.get(row.session_id) : undefined);
-    const body = userText(row.text);
+    if (sessions.isSubagent(row.session_id)) continue;
+    const sessionId = typeof row.session_id === "string" ? row.session_id : undefined;
+    const folder = absoluteFolder(row.cwd);
+    if (sessionId && "cwd" in row) sessions.observe(sessionId, row.cwd);
+    const body = requestText(row.text);
     if (folder) roots.add(folder);
-    if (body) items.push({ tool: "codex", kind: "conversation", ...(folder && { folder }), source: history + "#" + line, body });
+    if (body) journal.push({ tool: "codex", kind: "conversation", ...(folder && { folder }), ...(sessionId && { sessionId }), source: history + "#" + line, body });
   }
+  items = sessions.locate(items.concat(await indexedTurns(home, sessions), journal));
+  if (mode === "conversation") return items;
   for (const name of ["memories", "memories_v2"]) items = items.concat(await codexMemories(join(home, name), roots));
   for (const folder of new Set([home, ...roots])) {
     for (const name of ["AGENTS.override.md", "AGENTS.md"]) {

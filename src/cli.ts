@@ -16,7 +16,7 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} doctor
   ${einCommand} replay < events.jsonl
   ${einCommand} listen
-  ${einCommand} jobs [show NUMBER]
+  ${einCommand} jobs [show NUMBER | recheck NUMBER]
   ${einCommand} slack connect [--pane PANE_ID | --session NAME]
   ${einCommand} slack next [--pane PANE_ID | --session NAME]
   ${einCommand} slack read RECEIPT
@@ -68,7 +68,7 @@ async function main(args: string[], debug: boolean) {
   const configPath = process.env["EIN_CONFIG"] ?? "~/.config/ein/config.json";
   if (command === "jobs") {
     const { jobsCommand } = await import("./orchestrator/jobs");
-    return jobsCommand(configPath, args.slice(1));
+    return withShutdown(controller => jobsCommand(configPath, args.slice(1), controller.signal));
   }
   if (command === "cue" || command === "voice") {
     const { cueCommand } = await import("./cue/command");

@@ -18,7 +18,7 @@ type PeerOptions = {
 
 function servePeer(options: PeerOptions, caFile: string, key: string, cleanup: () => void) {
   const acks: { id: string; connection: number }[] = [];
-  const calls: { method: string; params: URLSearchParams }[] = [];
+  const calls: { method: string; verb: string; params: URLSearchParams }[] = [];
   const sockets = new Map<number, ServerWebSocket<number>>();
   const pings: number[] = [];
   const pongs: number[] = [];
@@ -32,7 +32,7 @@ function servePeer(options: PeerOptions, caFile: string, key: string, cleanup: (
       const url = new URL(req.url);
       if (url.pathname === "/ws" && server.upgrade(req, { data: nextConnection++ })) return;
       const method = url.pathname.replace(/^\/api\//, "");
-      calls.push({ method, params: url.searchParams });
+      calls.push({ method, verb: req.method, params: url.searchParams });
       if (options.tokens && (method === "auth.test" || method === "apps.connections.open")) {
         const token = method === "auth.test" ? options.tokens.bot : options.tokens.app;
         if (req.headers.get("authorization") !== `Bearer ${token}`) {

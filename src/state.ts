@@ -66,7 +66,7 @@ export class ReceiverState {
     } catch (error) {
       this.close();
       if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
-        throw new StateError("Another Ein receiver has this state file open.");
+        throw new StateError("다른 Ein 수신기가 이 상태 파일을 사용 중입니다.", { cause: error });
       }
       throw error;
     }

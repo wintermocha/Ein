@@ -82,7 +82,7 @@ test.each(["omo", "claude", "codex"])("accepts the global %s runner without exec
 
 test("reports invalid runner and disallows project and role overrides", () => {
   expect(() => config({ runner: "private-invalid-value" })).toThrow("runner");
-  expect(() => config({ mainRunner: "claude" })).toThrow("Invalid config");
+  expect(() => config({ mainRunner: "claude" })).toThrow("설정 파일의 항목 이름");
   expect(() => config({ projects: { app: { path: ".", runner: "omo" } } })).toThrow("projects");
 });
 

@@ -62,6 +62,9 @@ switch (${JSON.stringify(runner)}) {
       expect((await run(folder, ["orchestration", "enable", runner])).code).toBe(0);
       const result = runner === "omo" ? await run(alias, ["task"], task) : await run(alias, ["task", task]);
       expect(result).toEqual({ code: 0, out: folder + "\n" + task + "\n", err: "" });
+      if (runner === "codex") expect(await run(alias, ["--debug", "task", "--debug"])).toEqual({
+        code: 0, out: folder + "\n--debug\n", err: "",
+      });
       if (runner === "codex") {
         const truncated = await run(folder, ["task", "partial"]);
         expect(truncated).toEqual({ code: 1, out: "", err: "Ein: codex returned no final reply.\n" });

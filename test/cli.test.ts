@@ -54,7 +54,7 @@ test("invalid config diagnostics identify the field without echoing values", asy
 test("replay reports malformed input by line without echoing private text", async () => {
   const result = await cli(["replay"], "private-payload-marker");
   expect(result.code).toBe(1);
-  expect(result.err).toContain("line 1");
+  expect(result.err).toContain("1번째 줄");
   expect(result.err).not.toContain("private-payload-marker");
 });
 
@@ -170,7 +170,7 @@ test("jobs refuses to display a different Slack identity or a non-private state 
   const wrongBot = await cli(["jobs"]);
   expect(wrongBot.code).toBe(1);
   expect(wrongBot.out).toBe("");
-  expect(wrongBot.err).toContain("another Slack workspace or bot");
+  expect(wrongBot.err).toContain("다른 Slack 워크스페이스 또는 봇");
   chmodSync(path, 0o644);
   expect((await cli(["jobs"])).err).toContain("chmod 600");
 });

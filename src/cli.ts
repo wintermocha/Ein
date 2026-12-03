@@ -1,17 +1,19 @@
-import { loadConfig, SetupError } from "./config";
+import { loadConfig, PublicSetupError, SetupError } from "./config";
 import { replay } from "./slack/input";
 import { listen } from "./slack/live";
 import { SocketFailure } from "./slack/socket";
 import { StateError } from "./state";
 import { cueInvocation, einCommand } from "./cli-invocation";
+import { debugTrace } from "./debug";
 import { runSniffer } from "./memory/sniffer";
 
-const help = `Ein (아인) — Slack orchestration and project memory
+const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기억
   ${einCommand} update
   ${cueInvocation} setup | enable | disable | status
   ${cueInvocation} demo | doctor | record | file | text [--help]
   ${einCommand} setup [--help]
-  ${einCommand} check
+  ${einCommand} [--debug] check
+  ${einCommand} doctor
   ${einCommand} replay < events.jsonl
   ${einCommand} listen
   ${einCommand} jobs [show NUMBER]
@@ -34,12 +36,13 @@ const help = `Ein (아인) — Slack orchestration and project memory
   ${einCommand} delegate [--cwd DIRECTORY] [--project ID] [-- COMMAND ARG...]
   ${einCommand} sniffer help
 
-EIN_CONFIG selects the JSON config (default ~/.config/ein/config.json).
-EIN_HOME selects the Sniffer installation and memory store (default ~/.ein).
-EIN_TASK_SILENCE_MS and EIN_TASK_TIMEOUT_MS set the task warning and execution limit (defaults: 900000 and 3600000 ms).
-listen writes INBOUND records to stdout and diagnostics to stderr.
-slack connect links Slack to an open agent. Enable orchestration in its directory to delegate from Slack or the CLI.
-orchestrate runs the configured agent sessions and sends replies to Slack.`;
+환경 변수 EIN_CONFIG로 JSON 설정 파일을 지정합니다 (기본 ~/.config/ein/config.json).
+EIN_HOME으로 Sniffer 설치 및 기억 저장 폴더를 지정합니다 (기본 ~/.ein).
+EIN_TASK_SILENCE_MS와 EIN_TASK_TIMEOUT_MS로 작업 경고와 실행 제한 시간을 지정합니다 (기본 900000ms, 3600000ms).
+명령 앞에 --debug를 붙이거나 EIN_DEBUG=1로 실행하면 오류 원인과 호출 위치를 표준 오류로 출력합니다.
+doctor는 설치와 설정 상태를 점검합니다. listen은 표준 출력으로 INBOUND 레코드를 보냅니다.
+slack connect로 열린 에이전트에 연결하고, 해당 폴더에서 orchestration enable로 작업 위임을 켭니다.
+orchestrate는 설정된 에이전트 세션을 실행하고 Slack으로 답장을 보냅니다.`;
 
 async function withShutdown(run: (controller: AbortController) => Promise<void>) {
   const controller = new AbortController();
@@ -56,7 +59,7 @@ async function withShutdown(run: (controller: AbortController) => Promise<void>)
   }
 }
 
-async function main(args: string[]) {
+async function main(args: string[], debug: boolean) {
   const [command] = args;
   if (!command || command === "--help" || command === "-h") {
     console.log(help);
@@ -109,13 +112,17 @@ async function main(args: string[]) {
     const { setup } = await import("./setup/setup");
     return setup(configPath, args.slice(1));
   }
-  if (args.length !== 1 || !["check", "listen", "replay", "orchestrate"].includes(command)) {
-    throw new SetupError("Invalid command or arguments. Run with --help.");
+  if (args.length !== 1 || !["check", "doctor", "listen", "replay", "orchestrate"].includes(command)) {
+    throw new PublicSetupError("명령이나 인자를 확인하세요. 사용법은 --help로 볼 수 있습니다.");
+  }
+  if (command === "doctor") {
+    const { doctor } = await import("./doctor");
+    return doctor(configPath, debug);
   }
   const config = loadConfig(configPath);
   switch (command) {
     case "check":
-      console.log("Ein config OK (offline).");
+      console.log("Ein 설정을 확인했습니다 (오프라인).");
       return;
     case "replay":
       return replay(config);
@@ -125,10 +132,14 @@ async function main(args: string[]) {
   }
 }
 
+const argv = process.argv.slice(2);
+const debugFlag = argv[0] === "--debug";
+const debug = debugFlag || process.env.EIN_DEBUG === "1";
 try {
-  await main(process.argv.slice(2));
+  await main(debugFlag ? argv.slice(1) : argv, debug);
 } catch (error) {
-  const safe = error instanceof SetupError || error instanceof StateError || error instanceof SocketFailure;
-  console.error(`Ein: ${safe ? error.message : "Local I/O failed. Check config, state permissions and the output pipe."}`);
+  const safe = (error instanceof SetupError && (!debug || error instanceof PublicSetupError)) || error instanceof StateError || error instanceof SocketFailure;
+  console.error(`Ein: ${safe ? error.message : "명령을 실행하지 못했습니다. 설정 파일, 상태 저장 권한과 출력 연결을 확인하세요."}`);
+  if (debug) console.error(debugTrace(error));
   process.exitCode = 1;
 }

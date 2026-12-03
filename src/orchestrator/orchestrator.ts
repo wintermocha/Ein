@@ -6,6 +6,8 @@ import { Dispatcher } from "./dispatch";
 import type { JobQueue } from "./job-queue";
 import { ensurePrivateDirectory } from "../private-directory";
 import { HerdrRunner } from "../herdr/runners";
+import { startProgress, type ProgressHandle } from "../slack/progress";
+import type { ProgressStore } from "../slack/progress-store";
 import { runSender } from "../slack/sender";
 import { fetchThreadHistory } from "../slack/thread-history";
 
@@ -13,6 +15,7 @@ type ServiceOptions = {
   readonly config: Config;
   readonly runner: Runner;
   readonly queue: JobQueue;
+  readonly progress?: ProgressStore | undefined;
   readonly botToken: string;
   readonly signal: AbortSignal;
   readonly onFatal: () => void;
@@ -37,8 +40,11 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, options.signal]);
   const onIssue = (reason: string) => console.error(`Ein: ${reason}`);
+  let sender: Promise<void> | undefined;
+  let progress: ProgressHandle | undefined;
   const dispatcher = new Dispatcher({
     config, queue, runner, neutralDirectory, onFatal, onIssue,
+    onChange: () => progress?.wake(),
     runTurn: createRunTurn(new HerdrRunner({ stateDir, installationId, workspaceLabel: config.herdrWorkspace, models: config.models }), turnDir, {
       onIssue,
       readThread: (window, signal) => fetchThreadHistory({
@@ -46,9 +52,9 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
       }),
     }),
   });
-  let sender: Promise<void> | undefined;
   function wake() {
     if (sender && !signal.aborted) dispatcher.wake();
+    progress?.wake();
   }
   return {
     start() {
@@ -56,12 +62,22 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
       sender = runSender({
         queue, signal, botUser: config.botUser, botToken: options.botToken, onIssue, onSettled: wake,
       }).catch(() => { if (!signal.aborted) onFatal(); });
+      if (options.progress) {
+        progress = startProgress({
+          store: options.progress,
+          scope: "orchestrate",
+          botUser: config.botUser,
+          botToken: options.botToken,
+          signal,
+          onIssue,
+        });
+      }
       wake();
     },
     wake,
     async stop() {
       controller.abort();
-      await Promise.all([dispatcher.stop().catch(onFatal), sender]);
+      await Promise.all([dispatcher.stop().catch(onFatal), sender, progress?.stop()]);
     },
   };
 }

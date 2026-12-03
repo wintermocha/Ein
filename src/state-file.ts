@@ -10,7 +10,7 @@ export function hasPrivateStateFile(path: string): boolean {
   const file = lstatSync(path, { throwIfNoEntry: false });
   if (!file) return false;
   if (!file.isFile() || (file.mode & 0o077) !== 0) {
-    throw new StateError("State must be a private regular file (chmod 600).");
+    throw new StateError("상태 파일은 소유자만 접근 가능한 일반 파일이어야 합니다 (chmod 600).");
   }
   return true;
 }
@@ -41,5 +41,5 @@ export function lockReceiver(path: string): Database {
 
 export function checkReceiverIdentity(db: Database, team: string, botUser: string): void {
   const match = db.query("SELECT 1 FROM receiver WHERE id = 1 AND team = ? AND botUser = ?").get(team, botUser);
-  if (!match) throw new StateError("This state file belongs to another Slack workspace or bot.");
+  if (!match) throw new StateError("이 상태 파일은 다른 Slack 워크스페이스 또는 봇의 기록입니다.");
 }

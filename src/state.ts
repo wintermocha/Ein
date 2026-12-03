@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { JobQueue } from "./orchestrator/job-queue";
 import { AttachedInbox } from "./slack/attached-inbox";
 import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
+import { ProgressStore } from "./slack/progress-store";
 import { formatInboundRecord, route, type Policy, type RoutedEvent } from "./slack/routing";
 import { VoiceStore, type PendingVoiceInput } from "./slack/voice-store";
 import { checkReceiverIdentity, lockReceiver, prepareStateFile, StateError } from "./state-file";
@@ -34,6 +35,7 @@ export class ReceiverState {
   readonly inbox?: AttachedInbox;
   readonly bookmarks?: BookmarkStore;
   readonly voice: VoiceStore;
+  readonly progress?: ProgressStore;
   #closed = false;
 
   constructor(path: string, private readonly team: string, botUser: string,
@@ -56,8 +58,12 @@ export class ReceiverState {
       }).immediate();
       this.jobs = new JobQueue(this.#db);
       this.voice = new VoiceStore(this.#db);
-      if (mode !== "listen") this.bookmarks = new BookmarkStore(this.#db, this.jobs);
-      if (typeof mode === "object") this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session);
+      if (mode !== "listen") {
+        this.progress = new ProgressStore(this.#db, this.jobs.installationId);
+        this.jobs.setProgress(this.progress);
+        this.bookmarks = new BookmarkStore(this.#db, this.jobs);
+      }
+      if (typeof mode === "object") this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session, this.progress);
       // A confirmed Slack post is authoritative even if the corresponding Socket Mode echo is lost.
       this.#db.exec(`CREATE TRIGGER IF NOT EXISTS track_confirmed_delivery AFTER UPDATE OF status ON slack_deliveries
         WHEN NEW.status = 'sent' AND OLD.status != 'sent' BEGIN
@@ -69,7 +75,7 @@ export class ReceiverState {
     } catch (error) {
       this.close();
       if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
-        throw new StateError("Another Ein receiver has this state file open.");
+        throw new StateError("다른 Ein 수신기가 이 상태 파일을 사용 중입니다.", { cause: error });
       }
       throw error;
     }
@@ -139,12 +145,15 @@ export class ReceiverState {
     const { key, channel, source, user, text, ts } = inbound;
     if (user === policy.ownerUser && this.bookmarks?.consume(inbound, policy)) return;
     if (this.inbox && source !== "reaction" && user === policy.ownerUser) {
-      this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, text });
+      this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, ts, text });
     }
     if (this.mode === "orchestrate" && source !== "reaction" && inbound.allowReply) {
       const threadTs = source === "dm" ? null : inbound.threadTs;
       const conversation = JSON.stringify([this.team, channel, threadTs]);
-      this.jobs.enqueue({ key, conversation, channel, threadTs, ts, source, user, text });
+      const outcome = this.jobs.enqueue({ key, conversation, channel, threadTs, ts, source, user, text });
+      if (outcome === "queued" && user === policy.ownerUser) {
+        this.progress?.register({ key: "job:" + key, scope: "orchestrate", channel, threadTs, messageTs: ts });
+      }
     }
   }
 

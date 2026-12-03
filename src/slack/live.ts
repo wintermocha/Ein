@@ -3,7 +3,7 @@ import ky from "ky";
 import { z } from "zod";
 import { Checkpoints } from "./checkpoints";
 import { processBookmarks } from "./bookmark-worker";
-import { credentials, requireOrchestration, type Config, SetupError } from "../config";
+import { credentials, requireOrchestration, type Config, PublicSetupError, SetupError } from "../config";
 import { writeRecord } from "./input";
 import type { Orchestration } from "../orchestrator/orchestrator";
 import { recover } from "./recovery";
@@ -17,7 +17,7 @@ class Outage {
   #timer: ReturnType<typeof setTimeout> | undefined;
   fail(reason: string): void {
     if (this.#timer) return;
-    this.#timer = setTimeout(() => console.error(`Ein: ${reason} (2 min); retrying.`), 120_000);
+    this.#timer = setTimeout(() => console.error(`Ein: ${reason} (2분째). 다시 시도합니다.`), 120_000);
   }
   clear(): void {
     clearTimeout(this.#timer);
@@ -43,27 +43,27 @@ async function verifyIdentity(config: Config, botToken: string, signal: AbortSig
         });
         if (response.ok) {
           const parsed = identity.safeParse(await response.json());
-          if (!parsed.success) throw new SetupError("Slack returned an unexpected auth.test response.");
+          if (!parsed.success) throw new PublicSetupError("Slack auth.test 응답 형식을 확인할 수 없습니다.", { cause: parsed.error });
           if (parsed.data.ok) {
             if (parsed.data.user_id !== config.botUser || parsed.data.team_id !== config.team) {
-              throw new SetupError("The bot token identity does not match team and botUser in config.");
+              throw new PublicSetupError("봇 토큰의 워크스페이스와 사용자 정보가 설정 파일의 team 또는 botUser와 다릅니다.");
             }
             return;
           }
           if (!["internal_error", "service_unavailable", "ratelimited"].includes(parsed.data.error)) {
-            throw new SetupError("Slack rejected the configured bot token (auth.test).");
+            throw new PublicSetupError("Slack이 봇 토큰을 거부했습니다. 토큰을 확인하세요 (auth.test).");
           }
         } else if (response.status === 429) {
           const seconds = Number(response.headers.get("Retry-After"));
           if (Number.isFinite(seconds)) retryMs = Math.max(retryMs, seconds * 1_000);
         } else if (response.status < 500) {
-          throw new SetupError(`Slack auth.test returned HTTP ${response.status}.`);
+          throw new PublicSetupError(`Slack 인증 요청에 실패했습니다 (auth.test HTTP ${response.status}).`);
         }
       } catch (error) {
         if (error instanceof SetupError) throw error;
         if (signal.aborted) return;
       }
-      outage.fail("Slack auth.test unavailable");
+      outage.fail("Slack 인증 서비스에 연결할 수 없습니다");
       await delay(retryMs, undefined, { signal });
     }
   } finally {
@@ -101,10 +101,10 @@ export async function listen(config: Config, controller: AbortController, mode: 
   let orchestration: Orchestration | undefined;
   let attached: Awaited<ReturnType<typeof import("./session").serveAttached>> | undefined;
   let failure: SetupError | undefined;
-  function failLocal() {
-    failure ??= new SetupError(mode === "listen"
-      ? "Local persistence or stdout failed. Check state storage and the lead's input pipe."
-      : "Orchestration stopped. Check local state storage and permissions.");
+  function failLocal(cause?: unknown) {
+    failure ??= new PublicSetupError(mode === "listen"
+      ? "수신 기록을 저장하거나 출력할 수 없습니다. 상태 파일 권한과 출력 파이프를 확인하세요."
+      : "오케스트레이션을 중단했습니다. 상태 파일과 저장 권한을 확인하세요.", { cause });
     controller.abort();
   }
   function deliverReady() {
@@ -116,7 +116,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
       delivery = setImmediate(() => {
         delivery = undefined;
         try { state.drain(writeRecord); }
-        catch { failLocal(); }
+        catch (cause) { failLocal(cause); }
       });
     }
   }
@@ -183,14 +183,16 @@ export async function listen(config: Config, controller: AbortController, mode: 
     }
     if (runner && !signal.aborted) {
       const { prepareOrchestration } = await import("../orchestrator/orchestrator");
-      orchestration = prepareOrchestration({ config, queue: state.jobs, runner, botToken, signal, onFatal: failLocal });
+      orchestration = prepareOrchestration({
+        config, queue: state.jobs, progress: state.progress, runner, botToken, signal, onFatal: failLocal,
+      });
     }
     if (!signal.aborted) await listenSocket({
       appToken, appId: config.appId, signal,
       onRateLimited: (minute, team) => {
         if (team === config.team) {
           checkpoints.rateLimited(minute);
-          history.fail("Slack event delivery rate limited");
+          history.fail("Slack 이벤트 수신이 일시적으로 제한됐습니다");
         }
       },
       onEvent: (event, team) => { if (team === config.team) receive(event); },

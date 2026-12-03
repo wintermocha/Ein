@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
 import { writeSync } from "node:fs";
 import { z } from "zod";
-import { SetupError, type Config } from "../config";
+import { PublicSetupError, type Config } from "../config";
 import { ReceiverState } from "../state";
 
 const callback = z.object({ type: z.literal("event_callback"), team_id: z.string(), event: z.object({ type: z.string() }).passthrough() });
@@ -23,9 +23,9 @@ export async function replay(config: Config): Promise<void> {
       if (!line.trim()) continue;
       let raw: unknown;
       try { raw = JSON.parse(line); }
-      catch { throw new SetupError(`Invalid JSON at line ${number}.`); }
+      catch (cause) { throw new PublicSetupError(`입력 ${number}번째 줄의 JSON 문법을 확인하세요.`, { cause }); }
       const result = callback.safeParse(raw);
-      if (!result.success) throw new SetupError(`Expected an Events API callback at line ${number}.`);
+      if (!result.success) throw new PublicSetupError(`입력 ${number}번째 줄에 Events API 콜백이 필요합니다.`, { cause: result.error });
       if (result.data.team_id === config.team) {
         state.consume(result.data.event, config);
         state.drain(writeRecord);

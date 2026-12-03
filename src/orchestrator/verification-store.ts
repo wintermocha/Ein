@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { mainSession, SetupError, type MainSession, type Runner } from "../config";
 import type { DeliveryStore } from "../slack/delivery-store";
+import type { ProgressStore } from "../slack/progress-store";
 import { redactCredentials } from "../redaction";
 import { taskSpec, type TaskSpec } from "./task-spec";
 
@@ -17,7 +18,8 @@ export type VerificationEvidence = {
 };
 
 export class VerificationStore {
-  constructor(private db: Database, private deliveries: DeliveryStore, private session: string) {
+  constructor(private db: Database, private deliveries: DeliveryStore, private session: string,
+    private progress?: ProgressStore) {
     db.exec(`CREATE TABLE IF NOT EXISTS verified_tasks (
       id TEXT PRIMARY KEY, session TEXT NOT NULL, receipt TEXT UNIQUE NOT NULL, spec TEXT NOT NULL,
       cwd TEXT NOT NULL, runner TEXT NOT NULL, phase TEXT NOT NULL DEFAULT 'pending',
@@ -49,6 +51,7 @@ export class VerificationStore {
       if (!claimed.changes) throw new SetupError("위임할 수 있는 미응답 Slack 요청이 없습니다.");
       this.db.query("INSERT INTO verified_tasks(id, session, receipt, spec, cwd, runner, mainSession) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(id, this.session, receipt, body, cwd, runner, main ? JSON.stringify(main) : null);
+      this.progress?.transition("attached:" + receipt, { phase: "running" });
       return id;
     })();
   }
@@ -60,6 +63,8 @@ export class VerificationStore {
         WHERE t.session = ? AND phase = 'pending' ORDER BY t.rowid LIMIT 1`).get(this.session);
       if (!row) return;
       this.db.query("UPDATE verified_tasks SET phase = 'running' WHERE id = ?").run(row.id);
+      this.progress?.transition("attached:" + row.receipt,
+        row.attempt > 1 ? { phase: "rework", attempt: row.attempt - 1 } : { phase: "running" });
       const { mainSession: main, ...task } = row;
       return { ...task, spec: taskSpec.parse(JSON.parse(row.spec)), main: main ? mainSession.parse(JSON.parse(main)) : null };
     })();
@@ -71,12 +76,24 @@ export class VerificationStore {
         typeof value === "string" ? redactCredentials(value) : value) : null);
   }
 
+  markVerifying(task: VerificationTask): void {
+    const active = this.db.query<{ id: string }, [string, string, number]>(
+      "SELECT id FROM verified_tasks WHERE session = ? AND id = ? AND phase = 'running' AND attempt = ?",
+    ).get(this.session, task.id, task.attempt);
+    if (active) {
+      this.progress?.transition("attached:" + task.receipt, { phase: "verifying", attempt: task.attempt });
+    }
+  }
+
   retry(task: VerificationTask, feedback: string, evidence?: VerificationEvidence) {
     this.db.transaction(() => {
       const updated = this.db.query(`UPDATE verified_tasks SET phase = 'pending', attempt = attempt + 1, feedback = ?
         WHERE session = ? AND id = ? AND phase = 'running' AND attempt = ?`)
         .run(redactCredentials(feedback), this.session, task.id, task.attempt);
-      if (updated.changes) this.record(task.id, task.attempt, "rework", feedback, evidence);
+      if (updated.changes) {
+        this.record(task.id, task.attempt, "rework", feedback, evidence);
+        this.progress?.transition("attached:" + task.receipt, { phase: "rework", attempt: task.attempt });
+      }
     })();
   }
 
@@ -92,6 +109,7 @@ export class VerificationStore {
       if (!message) throw new Error("Task lost its Slack destination");
       this.deliveries.queueDelivery("attached:" + task.receipt, this.session, message.channel, message.threadTs, answer);
       this.db.query("UPDATE attached_inbox SET answerHash = ?, text = NULL WHERE receipt = ?").run(digest, task.receipt);
+      this.progress?.transition("attached:" + task.receipt, { phase: "completed" });
     })();
   }
 
@@ -103,6 +121,7 @@ export class VerificationStore {
           AND phase IN ('running','pending') RETURNING receipt, spec`).get(receipt, this.session, id, attempt);
       if (!row) return;
       this.record(id, attempt, "escalated", reason, evidence);
+      this.progress?.transition("attached:" + row.receipt, { phase: "held" });
       const spec = taskSpec.parse(JSON.parse(row.spec));
       const artifact = spec.mode === "write" ? "\n작업 브랜치: codex/ein-task-" + id : "";
       const context = "\n\nTask Verification " + id + " · " + attempt + "차 · " + spec.goal + artifact + "\n" + redactCredentials(reason);

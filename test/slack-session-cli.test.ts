@@ -39,6 +39,18 @@ function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.", agentE
     const complete = Promise.withResolvers<void>();
     const posts: unknown[] = [];
     const acks: string[] = [];
+    const reactions: { channel: string; name: string; timestamp: string }[] = [];
+    const statusPosts: { channel: string; thread?: string; text: string; ts: string }[] = [];
+    const statusUpdates: { channel: string; ts: string; text: string }[] = [];
+    const waiters: { check: () => boolean; resolve: () => void }[] = [];
+    const checkWaiters = () => {
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        if (waiters[i]!.check()) {
+          waiters[i]!.resolve();
+          waiters.splice(i, 1);
+        }
+      }
+    };
     const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", wire, cli, "slack", "connect", ...target], {
       cwd: folder, env: { ...env, FIXTURE: folder, FIXTURE_ROOT_TEXT: rootText, FIXTURE_PARALLEL: parallel ? "1" : "",
         EIN_APP_TOKEN: "xapp-test", EIN_BOT_TOKEN: "xoxb-test" },
@@ -47,17 +59,32 @@ function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.", agentE
         if (typeof message === "string") {
           acks.push(message);
           if (message === "root") ready.resolve();
+        } else if (message && typeof message === "object" && "kind" in message) {
+          const typed = message as { kind: string; [key: string]: unknown };
+          if (typed.kind === "reaction") reactions.push(typed as unknown as (typeof reactions)[number]);
+          else if (typed.kind === "status_post") statusPosts.push(typed as unknown as (typeof statusPosts)[number]);
+          else if (typed.kind === "status_update") statusUpdates.push(typed as unknown as (typeof statusUpdates)[number]);
         } else {
           posts.push(message);
           if (posts.length === expectedPosts) complete.resolve();
         }
+        checkWaiters();
       },
     });
     const diagnostics = new Response(child.stderr).text();
     const until = (event: Promise<void>) => Promise.race([event, child.exited.then(async code => {
       throw new Error(`Receiver exited (${code}): ${await diagnostics}`);
     })]);
-    return { child, posts, acks, ready: () => until(ready.promise), complete: () => until(complete.promise) };
+    const waitFor = (check: () => boolean) => {
+      if (check()) return Promise.resolve();
+      const pending = Promise.withResolvers<void>();
+      waiters.push({ check, resolve: pending.resolve });
+      return until(pending.promise);
+    };
+    return {
+      child, posts, acks, reactions, statusPosts, statusUpdates,
+      ready: () => until(ready.promise), complete: () => until(complete.promise), waitFor,
+    };
   }
 
   mkdirSync(bin);
@@ -88,6 +115,10 @@ console.log(JSON.stringify({ type: "turn.completed" }));
     const first = readTurn(await next());
     expect(first.message).toBe("<@UBOT> Stand by for the inventory.");
     expect(receiver.acks).toEqual(["outsider", "root"]);
+    await receiver.waitFor(() => receiver!.reactions.length === 1 && receiver!.statusPosts.length === 1);
+    expect(receiver.reactions).toEqual([{ kind: "reaction", channel: "CPROJECT", name: "eyes", timestamp: "1810000000.000001" } as unknown as (typeof receiver.reactions)[number]]);
+    const initialStatus = receiver.statusPosts[0]!;
+    expect(initialStatus.thread).toBe("1810000000.000001");
     receiver.child.kill("SIGKILL");
     await receiver.child.exited;
 
@@ -116,9 +147,16 @@ console.log(JSON.stringify({ type: "turn.completed" }));
     expect((await run(["task", last.message])).code).toBe(1);
     await reply(last.receipt, "Handoff confirmed.");
     await receiver.complete();
+    await receiver.waitFor(() =>
+      receiver!.statusUpdates.filter(update => update.text.startsWith("완료")).length === 3,
+    );
     expect(receiver.posts).toEqual([confirmation, "Ready items: 2", "Handoff confirmed."].map(text =>
       ({ channel: "CPROJECT", thread: "1810000000.000001", text })));
     expect(receiver.acks).toEqual(["outsider", "root", "followup-1", "followup-2"]);
+    // After restart, the first request must NOT post a duplicate status message or reaction.
+    expect(receiver.statusPosts).toHaveLength(2);
+    expect(receiver.reactions.map(item => item.timestamp)).toEqual(["1810000001.000000", "1810000002.000000"]);
+    expect(receiver.statusUpdates.some(update => update.ts === initialStatus.ts && update.text.startsWith("완료"))).toBe(true);
     receiver.child.kill("SIGTERM");
     expect(await receiver.child.exited).toBe(0);
   } finally {
@@ -169,6 +207,19 @@ test.each(["checks", "default verifier", "configured verifier", "Claude main", "
     await success(["slack", "reply", second.receipt, "B answered"]);
     writeFileSync(join(folder, "continue"), "");
     await receiver.complete();
+    await receiver.waitFor(() =>
+      receiver.statusUpdates.filter(update => update.text.startsWith("완료")).length === 2,
+    );
+    const reactionTargets = receiver.reactions.map(item => item.timestamp);
+    expect(reactionTargets).toContain("1810000000.000001");
+    expect(reactionTargets).toContain("1810000010.000001");
+    expect(reactionTargets).not.toContain("1810000000.000000");
+    expect(receiver.statusPosts.length).toBeGreaterThanOrEqual(2);
+    const firstStatus = receiver.statusPosts.find(post => post.thread === first.thread)!;
+    const firstUpdates = receiver.statusUpdates.filter(update => update.ts === firstStatus.ts).map(update => update.text);
+    expect(firstUpdates.some(text => text.startsWith("검수 중"))).toBe(true);
+    expect(firstUpdates.some(text => text.startsWith("보완 재작업 1차"))).toBe(true);
+    expect(firstUpdates.at(-1)?.startsWith("완료")).toBe(true);
     expect(receiver.posts[0]).toEqual({ channel: "CPROJECT", thread: second.thread, text: "B answered" });
     const posted = z.object({ thread: z.string(), text: z.string() }).parse(receiver.posts[1]);
     expect(posted.thread).toBe(first.thread);
@@ -217,10 +268,17 @@ test("invalid verifier verdict retries verification alone and returns the issue 
     expect(escalation.receipt).not.toBe(first.receipt);
     expect(escalation.message).toContain("유효한 판정");
     expect(receiver.posts).toEqual([]);
+    await receiver.waitFor(() =>
+      receiver.statusPosts.length === 1 &&
+      receiver.statusUpdates.some(update => update.text.startsWith("보류/이관")),
+    );
     const calls = readFileSync(join(folder, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line).reviewer);
     expect(calls).toEqual([false, true, true]);
     await success(["slack", "reply", escalation.receipt, "Resolved by lead"]);
     await receiver.complete();
+    await receiver.waitFor(() => receiver.statusUpdates.some(update => update.text.startsWith("완료")));
+    expect(receiver.statusPosts).toHaveLength(1);
+    expect(receiver.statusUpdates.filter(update => update.ts === receiver.statusPosts[0]!.ts).at(-1)?.text.startsWith("완료")).toBe(true);
     expect(receiver.posts).toEqual([{ channel: first.channel, thread: first.thread, text: "Resolved by lead" }]);
   } finally {
     receiver.child.kill("SIGTERM");

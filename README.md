@@ -116,6 +116,8 @@ EIN_CONFIG=examples/config.json bun run ein replay < examples/events.jsonl
 
 ## 내 Slack에 연결하기
 
+이미 설치한 환경에서 연결이 끊기거나 작업이 시작되지 않으면 `ein doctor`를 실행하세요. 설정과 권한, Slack 연결, Herdr 서버, 실행기, Sniffer, Cue를 항목별로 점검하고 필요한 조치를 표시합니다. 명령이 실패한 위치를 확인하려면 `ein --debug check`처럼 명령 앞에 `--debug`를 붙이세요. [진단 결과 읽기](docs/slack-cli.md#설치와-연결-진단)
+
 아래 명령은 배포본 설치 기준입니다. 소스에서 실행할 때는 저장소 루트에서 `ein` 대신 `bun run ein`을 사용하세요.
 
 ```sh

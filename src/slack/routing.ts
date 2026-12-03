@@ -91,12 +91,16 @@ type Reaction = z.infer<typeof reactionSchema>;
 type SlackFile = z.infer<typeof slackFileSchema>;
 
 const AUDIO_EXTENSIONS = new Set(["wav", "mp3", "m4a", "ogg", "oga", "opus", "flac", "aac", "mpga"]);
+const GENERIC_BINARY_MIMES = new Set(["application/octet-stream", "binary/octet-stream"]);
 
 function isAudioFile(file: SlackFile): boolean {
   if (file.is_external === true) return false;
   if (file.subtype?.toLowerCase() === "slack_audio") return true;
-  const mimetype = file.mimetype?.toLowerCase().trim();
-  if (mimetype) return mimetype.startsWith("audio/");
+  const mimetype = file.mimetype?.split(";")[0]?.toLowerCase().trim();
+  if (mimetype) {
+    if (mimetype.startsWith("audio/")) return true;
+    if (!GENERIC_BINARY_MIMES.has(mimetype)) return false;
+  }
   const filetype = file.filetype?.toLowerCase().trim();
   if (filetype && AUDIO_EXTENSIONS.has(filetype)) return true;
   const ext = file.name ? extname(file.name).toLowerCase().replace(/^\./, "") : "";

@@ -79,6 +79,13 @@ test("orchestrate recovers an ACKed mention and an accepted POST, then sends onl
     expect(rows("posts.jsonl").map(post => [post.channel, post.thread_ts, post.text])).toEqual(
       turns.map(turn => ["CPROJECT", "1000000000.000001", `verified job ${turn.jobId}`]),
     );
+    const reactions = rows("reactions.jsonl") as { name: string; timestamp: string }[];
+    expect(reactions.every(reaction => reaction.name === "eyes")).toBe(true);
+    expect(reactions.map(reaction => reaction.timestamp)).toEqual(["1000000001.000001", "1000000002.000001"]);
+    const statusPosts = rows("status-posts.jsonl") as { metadata?: { event_payload?: { status_id?: string } } }[];
+    const statusIds = statusPosts.map(post => post.metadata?.event_payload?.status_id).filter(Boolean);
+    expect(statusIds.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(statusIds).size).toBe(statusIds.length);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -16,6 +16,11 @@ export type DeliverySettlement =
   | { readonly kind: "uncertain"; readonly at: number; readonly cursor?: string; readonly readLimited?: true }
   | { readonly kind: "held"; readonly reason: string };
 
+export function saveDeliveryLimit(db: Database, method: "post" | "history" | "replies", until: number): void {
+  db.query(`INSERT INTO slack_delivery_limits(method, untilMs) VALUES (?, ?)
+    ON CONFLICT(method) DO UPDATE SET untilMs = MAX(untilMs, excluded.untilMs)`).run(method, until);
+}
+
 export class DeliveryStore {
   readonly #db: Database;
 
@@ -85,7 +90,7 @@ export class DeliveryStore {
           const updated = this.#db.query(`UPDATE slack_deliveries SET status = 'queued', dueAt = ?
             WHERE id = ? AND status = 'sending'`).run(result.at, id);
           if (updated.changes > 0) {
-            this.saveLimit("post", result.at);
+            saveDeliveryLimit(this.#db, "post", result.at);
           }
         }).immediate();
         return;
@@ -96,7 +101,7 @@ export class DeliveryStore {
             WHERE id = ? AND status IN ('sending', 'checking') RETURNING threadTs
           `).get(result.at, result.cursor ?? null, id);
           if (result.readLimited && updated) {
-            this.saveLimit(updated.threadTs === null ? "history" : "replies", result.at);
+            saveDeliveryLimit(this.#db, updated.threadTs === null ? "history" : "replies", result.at);
           }
         }).immediate();
         return;
@@ -105,10 +110,5 @@ export class DeliveryStore {
           WHERE id = ? AND status IN ('sending', 'checking')`).run(result.reason, id);
         return;
     }
-  }
-
-  private saveLimit(method: "post" | "history" | "replies", until: number): void {
-    this.#db.query(`INSERT INTO slack_delivery_limits(method, untilMs) VALUES (?, ?)
-      ON CONFLICT(method) DO UPDATE SET untilMs = MAX(untilMs, excluded.untilMs)`).run(method, until);
   }
 }

@@ -113,9 +113,11 @@ export class SessionRouting {
 
   request(job: Job, target: Target, session: SessionRef): TurnRequest {
     const projects = Object.entries(this.config.projects).map(([id, project]) => ({ id, channels: project.channels }));
+    const corrections = this.queue.corrections.prior(job.id, job.attempt);
     const fields = {
       text: job.text, sender: job.user, channel: job.channel, thread: job.threadTs,
       context: job.context, project: job.project, registeredProjects: projects,
+      ...(corrections.length > 0 && { corrections }),
     };
     const answers = jobClarifications(job);
     const legacyInput = () => JSON.stringify({

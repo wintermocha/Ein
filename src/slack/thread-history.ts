@@ -2,11 +2,13 @@ import type { KyInstance } from "ky";
 import { z } from "zod";
 import { redactCredentials } from "../redaction";
 import { readMessages } from "./api";
+import { jobCorrectionCommand } from "./job-correction-command";
 
 export type ThreadMessage = { ts: string; user: string; text: string };
 
 type Options = {
   readonly botToken: string;
+  readonly botUser: string;
   readonly channel: string;
   readonly threadTs: string;
   readonly after: string | null;
@@ -108,6 +110,7 @@ export async function fetchThreadHistory(options: Options): Promise<ThreadMessag
     const author = user ?? bot_profile?.user_id ?? bot_id;
     if (!author || blocked.has(author) || (bot_profile?.user_id && blocked.has(bot_profile.user_id))) continue;
     const body = messageText(parsed.data);
+    if (jobCorrectionCommand(body, options.botUser)) continue;
     if (body) messages.set(row.ts, { ts: row.ts, user: author, text: redactCredentials(body) });
   }
   // readMessages also serves recovery, which intentionally allows an aborted scan to return early.

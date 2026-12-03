@@ -5,6 +5,7 @@ import { resolveAttachedPane, type AttachedPane } from "../herdr/attached-pane";
 import { agentEinCommand, einCommand } from "../cli-invocation";
 import { loadConfig, mainHost, mainSession, sessionModel, SetupError, type Config, type MainSession } from "../config";
 import { listen } from "./live";
+import { startProgress } from "./progress";
 import { runSender } from "./sender";
 import { sessionRequest, startSessionSocket, type SessionRequest } from "./session-ipc";
 import type { ReceiverState } from "../state";
@@ -58,7 +59,19 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
   const lifetime = new AbortController();
   const active = AbortSignal.any([signal, lifetime.signal]);
   const events = new EventEmitter();
-  const wake = () => { events.emit("change"); };
+  let progress: ReturnType<typeof startProgress> | undefined;
+  const wake = () => {
+    events.emit("change");
+    progress?.wake();
+  };
+  progress = state.progress ? startProgress({
+    store: state.progress,
+    scope: inbox.sessionId,
+    botToken,
+    botUser: config.botUser,
+    signal: active,
+    onIssue: reason => console.error("Ein: " + reason),
+  }) : undefined;
   const defaultMain: MainSession = { runner: target.pane?.runner ?? config.runner ?? "codex" };
   let pulling = false;
   const handle = async (request: SessionRequest, clientSignal: AbortSignal) => {
@@ -92,7 +105,10 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
       for (;;) {
         waiting.throwIfAborted();
         const message = inbox.claim(true);
-        if (message) return turnPrompt(message, Boolean(target.pane), command, config);
+        if (message) {
+          progress?.wake();
+          return turnPrompt(message, Boolean(target.pane), command, config);
+        }
         await once(events, "change", { signal: waiting });
       }
     } finally { pulling = false; }
@@ -112,7 +128,10 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
       const message = inbox.claim(false);
       // If the foreground agent exits during submission, this line is a shell no-op.
       // The actual Slack input only travels over the private socket.
-      if (message) await pane.prompt(`: Ein received a Slack message. Read it using this shell command and follow its reply instructions. ${command} slack read ${message.receipt}`, active);
+      if (message) {
+        progress?.wake();
+        await pane.prompt(`: Ein received a Slack message. Read it using this shell command and follow its reply instructions. ${command} slack read ${message.receipt}`, active);
+      }
       else await once(events, "change", { signal: active });
     }
   };
@@ -128,7 +147,7 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
     "Ein: Slack을 연결했습니다. 같은 에이전트에서 slack next를 실행하세요.");
   return { wake, async stop() {
     lifetime.abort();
-    await Promise.all([ipc.close(), sender, pushing, working]);
+    await Promise.all([ipc.close(), sender, pushing, working, progress?.stop()]);
   } };
 }
 

@@ -1,5 +1,5 @@
 import { installLocalSlack } from "./cli-slack-wire";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const sandbox = process.env["FIXTURE_ROOT"]!;
@@ -36,16 +36,38 @@ async function localSlack(input: RequestInfo | URL, init?: RequestInit): Promise
         return Response.json({ ok: true, messages: [root, prior, mention, update, followup, later] });
       }
       log("reconciled.jsonl", [searchParams.get("channel"), searchParams.get("ts")]);
-      const posted = JSON.parse(readFileSync(join(sandbox, "posts.jsonl"), "utf8").trimEnd().split("\n")[0]!);
-      const inWindow = Number(posted.ts) >= Number(searchParams.get("oldest"));
-      return Response.json({ ok: true, messages: inWindow ? [
-        { ts: posted.ts, user: "UBOT", thread_ts: posted.thread_ts, metadata: posted.metadata },
-      ] : [] });
+      const readRows = (file: string) => {
+        const full = join(sandbox, file);
+        return existsSync(full)
+          ? readFileSync(full, "utf8").trimEnd().split("\n").filter(Boolean).map(line => JSON.parse(line))
+          : [];
+      };
+      const oldest = Number(searchParams.get("oldest"));
+      const messages = [...readRows("posts.jsonl"), ...readRows("status-posts.jsonl")]
+        .filter(item => Number(item.ts) >= oldest)
+        .map(item => ({
+          ts: item.ts, user: "UBOT", thread_ts: item.thread_ts, text: item.text, metadata: item.metadata,
+        }));
+      return Response.json({ ok: true, messages });
+    }
+    case "/api/reactions.add": {
+      const body = await request.json();
+      log("reactions.jsonl", body);
+      return Response.json({ ok: true });
+    }
+    case "/api/chat.update": {
+      const body = await request.json() as { channel: string; ts: string; text: string };
+      log("status-updates.jsonl", body);
+      return Response.json({ ok: true, channel: body.channel, ts: body.ts });
     }
     case "/api/chat.postMessage": {
       const body = request.headers.get("content-type")?.includes("application/json")
         ? await request.json() : Object.fromEntries(new URLSearchParams(await request.text()));
       const ts = (Date.now() / 1_000).toFixed(6);
+      if (body.metadata?.event_type === "ein_status") {
+        log("status-posts.jsonl", { ...body, ts });
+        return Response.json({ ok: true, channel, ts });
+      }
       log("posts.jsonl", { ...body, ts });
       // Slack accepted the message, but the process never sees the response.
       if (phase === "recover") process.exit(43);

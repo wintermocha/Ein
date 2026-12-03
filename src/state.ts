@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { JobQueue } from "./orchestrator/job-queue";
 import { AttachedInbox } from "./slack/attached-inbox";
 import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
+import { ProgressStore } from "./slack/progress-store";
 import { route, type Policy, type RoutedEvent } from "./slack/routing";
 import { checkReceiverIdentity, lockReceiver, prepareStateFile, StateError } from "./state-file";
 export { StateError } from "./state-file";
@@ -32,6 +33,7 @@ export class ReceiverState {
   readonly jobs: JobQueue;
   readonly inbox?: AttachedInbox;
   readonly bookmarks?: BookmarkStore;
+  readonly progress?: ProgressStore;
   #closed = false;
 
   constructor(path: string, private readonly team: string, botUser: string,
@@ -53,8 +55,12 @@ export class ReceiverState {
         checkReceiverIdentity(this.#db, team, botUser);
       }).immediate();
       this.jobs = new JobQueue(this.#db);
-      if (mode !== "listen") this.bookmarks = new BookmarkStore(this.#db, this.jobs);
-      if (typeof mode === "object") this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session);
+      if (mode !== "listen") {
+        this.progress = new ProgressStore(this.#db, this.jobs.installationId);
+        this.jobs.setProgress(this.progress);
+        this.bookmarks = new BookmarkStore(this.#db, this.jobs);
+      }
+      if (typeof mode === "object") this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session, this.progress);
       // A confirmed Slack post is authoritative even if the corresponding Socket Mode echo is lost.
       this.#db.exec(`CREATE TRIGGER IF NOT EXISTS track_confirmed_delivery AFTER UPDATE OF status ON slack_deliveries
         WHEN NEW.status = 'sent' AND OLD.status != 'sent' BEGIN
@@ -107,12 +113,15 @@ export class ReceiverState {
           .run(key, this.mode === "listen" ? inbound.line : null);
         if (marker.changes && user === policy.ownerUser && this.bookmarks?.consume(inbound, policy)) return track;
         if (marker.changes && this.inbox && source !== "reaction" && user === policy.ownerUser) {
-          this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, text });
+          this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, ts, text });
         }
         if (marker.changes && this.mode === "orchestrate" && source !== "reaction" && inbound.allowReply) {
           const threadTs = source === "dm" ? null : inbound.threadTs;
           const conversation = JSON.stringify([this.team, channel, threadTs]);
-          this.jobs.enqueue({ key, conversation, channel, threadTs, ts, source, user, text });
+          const outcome = this.jobs.enqueue({ key, conversation, channel, threadTs, ts, source, user, text });
+          if (outcome === "queued" && user === policy.ownerUser) {
+            this.progress?.register({ key: "job:" + key, scope: "orchestrate", channel, threadTs, messageTs: ts });
+          }
         }
         // Recovery can discover this mention after the live socket has already skipped a follow-up.
         if (this.mode !== "listen" && (source === "mention" || source === "thread-mention")

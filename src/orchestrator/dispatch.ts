@@ -118,6 +118,7 @@ export class Dispatcher {
           });
           if (!claimed) continue;
           active = claimed;
+          this.options.onChange?.();
         } else if (job.sessionId !== session.id) {
           throw new DispatchHold("The interrupted turn has a different session reservation.");
         }

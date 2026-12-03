@@ -21,6 +21,7 @@ export async function cueCommand(args: string[]) {
       process.exitCode = 130;
       return;
     }
-    throw new SetupError(error instanceof Error ? error.message : "음성 입력을 완료할 수 없습니다.");
+    if (error instanceof SetupError) throw error;
+    throw new SetupError(error instanceof Error ? error.message : "음성 입력을 완료할 수 없습니다.", { cause: error });
   }
 }

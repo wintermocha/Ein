@@ -133,6 +133,7 @@ cmp sniffer-version.json ein-sniffer-version.json
 ein --help
 "$bun_bin" "$root/test/fixtures/onboarding-memory.ts" "$EIN_HOME/bin/ein"
 "$bun_bin" "$root/test/fixtures/bookmark-memory.ts" "$EIN_HOME/bin/ein"
+"$bun_bin" "$root/test/fixtures/history-search.ts" "$EIN_HOME/bin/ein"
 ein setup --manifest > manifest.json
 ruby -rjson -e 'abort unless JSON.parse(File.read(ARGV[0])) == JSON.parse(File.read(ARGV[1]))' \
   manifest.json "$root/examples/slack-manifest.json"

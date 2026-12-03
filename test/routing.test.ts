@@ -225,4 +225,20 @@ describe("Slack inbound contract", () => {
     expect(nonOwnerWithDoc?.voice).toBeUndefined();
     expect(nonOwnerWithDoc?.text).toBe("[file] spec.pdf");
   });
+
+  test("falls back to filetype and extension when Slack labels audio as generic octet-stream", () => {
+    const voicePolicy: Policy = { ...policy, slackVoice: { enabled: true } };
+    const octetM4a = { name: "clip.m4a", mimetype: "application/octet-stream", url_private_download: "https://files.slack.com/clip.m4a" };
+    const octetOpus = { name: "note.opus", mimetype: "application/octet-stream; charset=binary", url_private_download: "https://files.slack.com/note.opus" };
+    const octetFiletype = { name: "recording", filetype: "ogg", mimetype: "application/octet-stream", url_private_download: "https://files.slack.com/rec" };
+    const binaryMp3 = { name: "memo.mp3", mimetype: "binary/octet-stream", url_private_download: "https://files.slack.com/memo.mp3" };
+    const octetPdf = { name: "spec.pdf", mimetype: "application/octet-stream", url_private_download: "https://files.slack.com/spec.pdf" };
+    const octetBin = { name: "blob.bin", mimetype: "application/octet-stream", url_private_download: "https://files.slack.com/blob.bin" };
+
+    expect(route({ ...msg, channel: "DDM", text: "", files: [octetM4a] }, voicePolicy, context).inbound?.voice?.files[0]?.name).toBe("clip.m4a");
+    expect(route({ ...msg, channel: "DDM", text: "", files: [octetOpus] }, voicePolicy, context).inbound?.voice?.files[0]?.name).toBe("note.opus");
+    expect(route({ ...msg, channel: "DDM", text: "", files: [octetFiletype] }, voicePolicy, context).inbound?.voice?.files[0]?.filetype).toBe("ogg");
+    expect(route({ ...msg, channel: "DDM", text: "", files: [binaryMp3] }, voicePolicy, context).inbound?.voice?.files[0]?.name).toBe("memo.mp3");
+    expect(route({ ...msg, channel: "DDM", text: "", files: [octetPdf, octetBin] }, voicePolicy, context).inbound?.voice).toBeUndefined();
+  });
 });

@@ -22,6 +22,12 @@ bun run typecheck
 
 Bun 1.4.2의 내장 `undici`에는 Slack SDK 3.2.0이 연결 상태를 확인할 때 쓰는 `ping()`이 빠져 있습니다. 위의 `bun install --frozen-lockfile` 명령은 `package.json`에 등록된 패치를 적용해 SDK가 npm의 `undici`를 쓰도록 맞춰 줍니다. SDK나 Bun 버전을 올릴 때는 `bun test test/sdk-socket-integration.test.ts`로 실제 소켓의 heartbeat와 재연결 동작도 함께 확인하세요.
 
+## 설치와 연결 진단
+
+`ein doctor`는 현재 `EIN_CONFIG`와 `EIN_HOME`을 기준으로 진단한다. 설정 파일을 열 수 없는 경우에도 실행기와 로컬 도구의 상태를 확인할 수 있다. Slack 토큰이 설정되어 있으면 Slack API에 연결해 확인한다. 실패한 항목의 조치 방법을 따른 뒤 같은 명령을 다시 실행한다. 실패 항목이 있으면 종료 코드는 1이다.
+
+명령을 실행한 위치와 예외 종류가 필요하면 `ein --debug check` 또는 `EIN_DEBUG=1 ein check`를 사용한다. 디버그 정보는 표준 오류로 출력된다.
+
 ## 처음 Slack에 연결하기
 
 1. `ein setup`을 실행한다. Sniffer가 설치된 환경에서 처음 실행할 때는 먼저 기존 도구의 기억 가져오기 여부를 묻고 이어서 Slack 연결로 넘어간다(Slack 연결만 바로 진행하려면 `ein setup --slack`을 실행한다). 기본 설정 경로는 `~/.config/ein/config.json`이다. 다른 위치를 쓰려면 `EIN_CONFIG`에 새 설정 파일의 경로를 지정한다. 새 앱이면 CLI가 보여주는 JSON을 Slack의 **Create New App → From a manifest**에 붙여넣는다. 기존 앱이면 필요한 구독과 권한을 확인한다. 앱의 **Basic Information**에서 App ID를 복사해 입력한다.
@@ -138,7 +144,7 @@ ein task --runner codex --model gpt-6.2-astra --effort ultra "실패한 테스�
 
 1. 새 앱을 만들 때는 [Ein 앱 매니페스트](../examples/slack-manifest.json)를 그대로 사용합니다. 기존 Slack 앱을 계속 쓰려면 현재 매니페스트에 있는 구독과 권한만 추가하세요. 기존 앱을 쓰면 봇 ID와 예전 DM 대화가 그대로 이어지고, 새 앱을 만들면 새 봇 ID와 새 DM이 생깁니다.
 2. Socket Mode를 켜고 **Basic Information → App-Level Tokens**에서 `connections:write` 권한의 앱 토큰(`xapp-`)을 발급합니다. 봇 이벤트로는 `app_mention`, `message.im`, `message.channels`, `message.groups`, `reaction_added`를 구독합니다. [Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/)
-3. 봇에 `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `reactions:read`, `files:read` 권한을 줍니다. `files:read`는 소유자가 보낸 Slack 음성 클립과 오디오 첨부 파일을 내려받을 때 필요하고, `chat:write`는 오케스트레이터가 원래 대화에 답변을 올릴 때도 사용합니다. 권한을 바꾼 뒤에는 워크스페이스에 앱을 설치하거나 재설치하고, 감시할 공개·비공개 채널에 봇을 초대하세요. [Slack App Home](https://docs.slack.dev/surfaces/app-home/#using-the-messages-tab)
+3. 봇에 `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `reactions:read`, `reactions:write`, `files:read` 권한을 줍니다. `files:read`는 소유자가 보낸 Slack 음성 클립과 오디오 첨부 파일을 내려받을 때 필요하고, `chat:write`는 오케스트레이터가 원래 대화에 답변을 올리고 진행 상태 메시지를 갱신할 때도 사용합니다. 권한을 바꾼 뒤에는 워크스페이스에 앱을 설치하거나 재설치하고, 감시할 공개·비공개 채널에 봇을 초대하세요. [Slack App Home](https://docs.slack.dev/surfaces/app-home/#using-the-messages-tab)
 4. [예제 설정](../examples/config.json)을 `~/.config/ein/config.json`에 복사한 뒤 예시 ID를 실제 값으로 바꿉니다.
    - `team`: 워크스페이스 ID
    - `appId`: 앱 설정의 App ID
@@ -214,6 +220,8 @@ ein orchestrate
 ```
 
 Slack 답장이 늦어지면 다른 터미널에서 같은 `EIN_CONFIG`로 `ein jobs`를 실행한다. 최근 오케스트레이션 작업 20건이 최신순으로 표시된다. `ein jobs show 42`처럼 목록의 번호를 지정하면 실행 단계와 Slack 전송 상태를 함께 볼 수 있다. 실행 보류 시에는 담당 세션을, 전송 보류 시에는 원래 DM이나 스레드와 봇 권한을 확인한다. 두 명령은 수신기 실행 중에도 읽기 전용으로 동작한다.
+
+**Slack 답장 전송 보류**라면 봇의 대화 기록 조회 권한을 복구한 뒤 `ein jobs recheck 42`를 실행한다. 이 명령은 봇 토큰으로 원래 DM이나 스레드의 게시 기록을 조회한다. 해당 답장의 전송 식별자가 확인되면 원본 게시 시각을 기록하고, 수신기는 같은 대화의 다음 답장을 순서대로 보낸다. 원본을 확인할 수 없으면 답장은 계속 보류되며 명령이 사유와 확인할 곳을 표시한다. Slack이 조회를 제한한 경우에는 표시된 시간이 지난 뒤 같은 명령을 다시 실행한다. 재확인은 답장을 다시 보내거나 에이전트를 재실행하지 않는다.
 
 진행 중인 작업을 보려면 다른 터미널에서 `herdr session attach ein`을 실행한다. `ein setup --status`에 표시된 워크스페이스를 고르면 메인 세션과 Slack 대화·프로젝트 세션이 각각 탭으로 열린다. 새 탭이 생겨도 보고 있던 탭의 포커스는 유지된다. Codex와 Claude Code 탭에는 대화형 CLI가, OMO 탭에는 응답과 도구 실행 상황이 표시된다.
 

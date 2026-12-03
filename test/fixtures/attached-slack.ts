@@ -5,6 +5,8 @@ const channel = "CPROJECT";
 const rootTs = "1810000000.000001";
 let sendEvent: ((id: string, event: object) => void) | undefined;
 let posts = 0;
+let statusSeq = 0;
+const statusPosts: { ts: string; thread_ts?: string | undefined; metadata: unknown; text: string }[] = [];
 
 installLocalSlack({
   url,
@@ -29,9 +31,38 @@ installLocalSlack({
       case "/api/auth.test": return Response.json({ ok: true, team_id: "TTEST", user_id: "UBOT" });
       case "/api/apps.connections.open": return Response.json({ ok: true, url });
       case "/api/conversations.history":
-      case "/api/conversations.replies": return Response.json({ ok: true, messages: [] });
+      case "/api/conversations.replies": {
+        const includeMeta = new URL(request.url).searchParams.get("include_all_metadata") === "true";
+        if (!includeMeta) return Response.json({ ok: true, messages: [] });
+        const thread = new URL(request.url).searchParams.get("ts");
+        return Response.json({
+          ok: true,
+          messages: statusPosts
+            .filter(item => !thread || item.thread_ts === thread)
+            .map(item => ({ ts: item.ts, user: "UBOT", thread_ts: item.thread_ts, text: item.text, metadata: item.metadata })),
+        });
+      }
+      case "/api/reactions.add": {
+        const body = await request.json() as { channel: string; name: string; timestamp: string };
+        process.send?.({ kind: "reaction", channel: body.channel, name: body.name, timestamp: body.timestamp });
+        return Response.json({ ok: true });
+      }
+      case "/api/chat.update": {
+        const body = await request.json() as { channel: string; ts: string; text: string };
+        process.send?.({ kind: "status_update", channel: body.channel, ts: body.ts, text: body.text });
+        return Response.json({ ok: true, channel: body.channel, ts: body.ts });
+      }
       case "/api/chat.postMessage": {
-        const body = await request.json();
+        const body = await request.json() as {
+          channel: string; thread_ts?: string; text: string; metadata?: { event_type?: string };
+        };
+        if (body.metadata?.event_type === "ein_status") {
+          statusSeq++;
+          const ts = (1810000100 + statusSeq).toFixed(6);
+          statusPosts.push({ ts, thread_ts: body.thread_ts, metadata: body.metadata, text: body.text });
+          process.send?.({ kind: "status_post", channel: body.channel, thread: body.thread_ts, text: body.text, ts });
+          return Response.json({ ok: true, channel, ts });
+        }
         process.send?.({ channel: body.channel, thread: body.thread_ts, text: body.text });
         posts++;
         const ts = (1810000000 + posts).toFixed(6);

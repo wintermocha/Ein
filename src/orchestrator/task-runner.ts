@@ -21,6 +21,7 @@ export class TaskRunner {
   async run(task: VerificationTask) {
     let cleanup: (() => Promise<void>) | undefined;
     let receipt: VerificationEvidence | undefined;
+    this.wake();
     try {
       const project = task.spec.project;
       const assigned = project ? this.config.projects[project]?.path : process.cwd();
@@ -38,6 +39,8 @@ export class TaskRunner {
           "Work only on the assigned task and branch. Do not push, merge, switch branches or deliver externally.",
           JSON.stringify(inputs),
         ].join("\n") });
+      this.store.markVerifying(task);
+      this.wake();
       const revision = await snapshot(task, cwd, this.signal);
       const review = await reviewWorkspace(cwd, revision, this.signal);
       cleanup = review.close;

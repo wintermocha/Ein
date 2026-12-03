@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { DeliveryStore, type DeliverySettlement } from "../slack/delivery-store";
+import type { ProgressStore } from "../slack/progress-store";
 import { jobDeliveryId, jobsSchema, type Job, type JobInput } from "./job-schema";
 import { redactCredentials } from "../redaction";
 import type { SessionRef } from "../herdr/runners";
@@ -33,28 +34,36 @@ export function threadCutoff(job: Job, answers = jobClarifications(job)): string
 
 export class JobQueue extends DeliveryStore {
   readonly installationId: string;
+  private progress: ProgressStore | undefined;
 
-  constructor(private readonly db: Database) {
+  constructor(private readonly db: Database, progress?: ProgressStore) {
     super(db);
+    this.progress = progress;
     db.exec(jobsSchema);
     db.query("INSERT INTO installation (id, uuid) VALUES (1, ?) ON CONFLICT(id) DO NOTHING").run(randomUUID());
     this.installationId = db.query<{ uuid: string }, []>("SELECT uuid FROM installation WHERE id = 1").get()!.uuid;
   }
 
+  setProgress(progress: ProgressStore): void {
+    this.progress = progress;
+  }
+
   /** Called inside the receiver's event transaction, before the Socket Mode ACK. */
-  enqueue(input: JobInput): void {
-    this.db.transaction(() => {
+  enqueue(input: JobInput): "queued" | "clarification" | "duplicate" {
+    return this.db.transaction(() => {
       const { key, conversation, channel, threadTs, ts, source, user, text } = input;
       const result = this.db.query(`INSERT INTO jobs (key, conversation, channel, threadTs, ts, source, user, text)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`)
         .run(key, conversation, channel, threadTs, ts, source, user, text);
-      if (!result.changes) return;
+      if (!result.changes) return "duplicate";
       const waiting = this.db.query<ConfirmedQuestion, [string, string]>(
         `${confirmedQuestion} AND jobs.conversation = ? AND jobs.user = ?`,
       ).get(conversation, user);
       if (waiting && compareSlackTs(ts, waiting.questionTs) > 0) {
-        this.consumeClarification(waiting, { id: Number(result.lastInsertRowid), text, ts });
+        this.consumeClarification(waiting, { id: Number(result.lastInsertRowid), key, text, ts });
+        return "clarification";
       }
+      return "queued";
     })();
   }
 
@@ -80,13 +89,21 @@ export class JobQueue extends DeliveryStore {
           step.project === undefined ? current.project : step.project,
           step.sessionId === undefined ? current.sessionId : step.sessionId,
           context === null ? null : redactCredentials(context), id);
+      const stage = step.stage.replace(/^running\//u, "");
+      const phase = stage === "review-conversation" || stage === "review-project" || stage === "summary"
+        ? "verifying"
+        : "running";
+      this.progress?.transition("job:" + current.key, { phase });
       return this.get(id);
     })();
   }
 
   hold(id: number, attempt: number, reason: string): void {
-    this.db.query(`UPDATE jobs SET status = 'held', reason = ?
-      WHERE id = ? AND attempt = ? AND status IN ('queued', 'active')`).run(reason, id, attempt);
+    this.db.transaction(() => {
+      const row = this.db.query<{ key: string }, [string, number, number]>(`UPDATE jobs SET status = 'held', reason = ?
+        WHERE id = ? AND attempt = ? AND status IN ('queued', 'active') RETURNING key`).get(reason, id, attempt);
+      if (row) this.progress?.transition("job:" + row.key, { phase: "held" });
+    })();
   }
 
   answer(id: number, attempt: number, text: string): void {
@@ -96,6 +113,7 @@ export class JobQueue extends DeliveryStore {
       const reply = redactCredentials(text);
       this.queueDelivery(jobDeliveryId(this.installationId, job, "reply"), job.conversation, job.channel, job.threadTs, reply);
       this.db.query("UPDATE jobs SET status = 'done', answer = ? WHERE id = ?").run(reply, id);
+      this.progress?.transition("job:" + job.key, { phase: "completed" });
     })();
   }
 
@@ -108,6 +126,7 @@ export class JobQueue extends DeliveryStore {
       this.queueDelivery(delivery, job.conversation, job.channel, job.threadTs, redacted);
       this.db.query("UPDATE jobs SET status = 'waiting', question = ?, questionDelivery = ? WHERE id = ?")
         .run(redacted, delivery, id);
+      this.progress?.transition("job:" + job.key, { phase: "held", detail: "추가 확인 대기" });
     })();
   }
 
@@ -123,21 +142,23 @@ export class JobQueue extends DeliveryStore {
       if (result.kind !== "sent") return;
       const waiting = this.db.query<ConfirmedQuestion, [string]>(`${confirmedQuestion} AND d.id = ?`).get(id);
       if (!waiting) return;
-      const candidates = this.db.query<Pick<Job, "id" | "ts" | "text">, [string, string, number]>(`
-        SELECT id, ts, text FROM jobs WHERE conversation = ? AND user = ? AND id > ? AND status = 'queued'
+      const candidates = this.db.query<Pick<Job, "id" | "key" | "ts" | "text">, [string, string, number]>(`
+        SELECT id, key, ts, text FROM jobs WHERE conversation = ? AND user = ? AND id > ? AND status = 'queued'
         ORDER BY id`).all(waiting.conversation, waiting.user, waiting.id);
       const response = candidates.find(row => compareSlackTs(row.ts, waiting.questionTs) > 0);
       if (response) this.consumeClarification(waiting, response);
     })();
   }
 
-  private consumeClarification(job: ConfirmedQuestion, response: Pick<Job, "id" | "text" | "ts">): void {
+  private consumeClarification(job: ConfirmedQuestion, response: Pick<Job, "id" | "key" | "text" | "ts">): void {
     const history = jobClarifications(job);
     history.push({ question: job.question!, answer: response.text, ts: response.ts });
     const stage = job.stage.replace(/^running\//u, "");
     this.db.query(`UPDATE jobs SET status = 'active', attempt = attempt + 1, stage = ?, clarification = ?,
       question = NULL, questionDelivery = NULL WHERE id = ?`).run(stage, JSON.stringify(history), job.id);
     this.db.query("UPDATE jobs SET status = 'done' WHERE id = ?").run(response.id);
+    this.progress?.transition("job:" + job.key, { phase: "running" });
+    this.progress?.suppress("job:" + response.key);
   }
 
   history(conversation: string, beforeJobId: number, ownerUser?: string): HistoryEntry[] {

@@ -160,7 +160,9 @@ export async function listen(config: Config, controller: AbortController, mode: 
     }
     if (runner && !signal.aborted) {
       const { prepareOrchestration } = await import("../orchestrator/orchestrator");
-      orchestration = prepareOrchestration({ config, queue: state.jobs, runner, botToken, signal, onFatal: failLocal });
+      orchestration = prepareOrchestration({
+        config, queue: state.jobs, progress: state.progress, runner, botToken, signal, onFatal: failLocal,
+      });
     }
     if (!signal.aborted) await listenSocket({
       appToken, appId: config.appId, signal,

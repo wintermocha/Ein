@@ -16,7 +16,7 @@ function fixture() {
     },
     run(command: string): unknown {
       const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e",
-        'import {readTool,discoverTools} from "./src/memory/sources"; console.log(JSON.stringify(await ' + command + "));"], { env });
+        'import {readTool,discoverTools} from "./src/memory/sources"; import {readHistory} from "./src/memory/history-sources"; console.log(JSON.stringify(await ' + command + "));"], { env });
       expect(child.stderr.toString()).toBe("");
       expect(child.exitCode).toBe(0);
       return JSON.parse(child.stdout.toString());
@@ -27,6 +27,57 @@ function fixture() {
 
 const items = z.array(z.object({ body: z.string(), folder: z.string().optional(), title: z.string().optional(), source: z.string(), kind: z.string(), suggestedScope: z.string().optional() }));
 const jsonl = (...rows: unknown[]) => rows.map(row => JSON.stringify(row)).join("\n");
+
+test("Codex history keeps original turns and only attributes index copies with unambiguous provenance", () => {
+  using f = fixture();
+  const a = join(f.home, "a"), b = join(f.home, "b");
+  mkdirSync(f.env.CODEX_HOME);
+  mkdirSync(a);
+  mkdirSync(join(b, "sub"), { recursive: true });
+  symlinkSync(join(b, "sub"), join(a, "link"));
+  {
+    using db = new Database(join(f.env.CODEX_HOME, "state_5.sqlite"));
+    db.exec("CREATE TABLE threads (id TEXT, cwd TEXT, source TEXT)");
+    db.query("INSERT INTO threads VALUES (?,?,?)").run("mixed", a, "cli");
+  }
+  const message = (message: string) => ({ type: "event_msg", payload: { type: "user_message", message } });
+  const body = "  build output?\non a second line  ";
+  f.put("codex/sessions/mixed.jsonl", jsonl({ type: "session_meta", payload: { id: "mixed" } },
+    message("no turn cwd"), { type: "turn_context", payload: { cwd: b } }, message(body), message(body)));
+  f.put("codex/sessions/uncertain.jsonl", jsonl({ type: "session_meta", payload: { cwd: a + "/link/.." } }, message("lexical alias")));
+  f.put("codex/history.jsonl", jsonl({ session_id: "mixed", text: "no journal cwd" },
+    { session_id: "mixed", cwd: b, text: body }, { session_id: "another", cwd: b, text: body }));
+  const result = items.parse(f.run('readHistory("codex")'));
+  expect(result.map(item => [item.body, item.folder, item.source])).toEqual([
+    [body, b, join(f.env.CODEX_HOME, "sessions/mixed.jsonl#4")],
+    [body, b, join(f.env.CODEX_HOME, "sessions/mixed.jsonl#5")],
+    [body, b, join(f.env.CODEX_HOME, "history.jsonl#3")],
+  ]);
+});
+
+test("Claude history withholds requests with split credentials and resolves missing cwd after scanning every location", () => {
+  using f = fixture();
+  const a = join(f.home, "a"), b = join(f.home, "b");
+  const file = "claude/projects/bucket/mixed.jsonl";
+  const user = (content: unknown, cwd?: string) => ({ type: "user", cwd, message: { role: "user", content } });
+  f.put("claude/projects/bucket/sessions-index.json", JSON.stringify({ originalPath: a,
+    entries: [{ sessionId: "broken", projectPath: "relative" }] }));
+  f.put("claude/projects/bucket/broken.jsonl", jsonl(user("conflicting index")));
+  f.put("claude/projects/invalid/sessions-index.json", JSON.stringify({ originalPath: "relative",
+    entries: [{ sessionId: "broken-root", projectPath: a }] }));
+  f.put("claude/projects/invalid/broken-root.jsonl", jsonl(user("conflicting root")));
+  f.put(file, jsonl(user("no cwd"), user([{ type: "text", text: "find ghp_" }, { type: "text", text: "a".repeat(23) }], a),
+    user("pick this", a), user("pick that", b)));
+  f.put("claude/history.jsonl", jsonl({ sessionId: "mixed", display: "no journal cwd" },
+    { sessionId: "mixed", display: "pick this", project: a }, { project: b, display: "another question" },
+    { project: b, display: "partial prompt", pastedContents: { "1": { type: "text", content: "api_key=fixture" } } }));
+  const result = items.parse(f.run('readHistory("claude")'));
+  expect(result.map(item => [item.body, item.folder, item.source])).toEqual([
+    ["pick this", a, join(f.home, file + "#3")],
+    ["pick that", b, join(f.home, file + "#4")],
+    ["another question", b, join(f.env.CLAUDE_CONFIG_DIR, "history.jsonl#3")],
+  ]);
+});
 
 test("Codex recovers project and memory origins, keeps human turns once, and excludes assistant, tool and secret text", () => {
   using f = fixture();

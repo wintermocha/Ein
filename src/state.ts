@@ -3,6 +3,7 @@ import { JobQueue } from "./orchestrator/job-queue";
 import { AttachedInbox } from "./slack/attached-inbox";
 import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
 import { ProgressStore } from "./slack/progress-store";
+import { jobCorrectionCommand } from "./slack/job-correction-command";
 import { route, type Policy, type RoutedEvent } from "./slack/routing";
 import { checkReceiverIdentity, lockReceiver, prepareStateFile, StateError } from "./state-file";
 export { StateError } from "./state-file";
@@ -117,6 +118,12 @@ export class ReceiverState {
         }
         if (marker.changes && this.mode === "orchestrate" && source !== "reaction" && inbound.allowReply) {
           const threadTs = source === "dm" ? null : inbound.threadTs;
+          const correction = jobCorrectionCommand(text, policy.botUser);
+          if (correction) {
+            if (user === policy.ownerUser) this.jobs.corrections.submit(correction.jobId,
+              { key, channel, threadTs, ts, user, text: correction.text });
+            return track;
+          }
           const conversation = JSON.stringify([this.team, channel, threadTs]);
           const outcome = this.jobs.enqueue({ key, conversation, channel, threadTs, ts, source, user, text });
           if (outcome === "queued" && user === policy.ownerUser) {

@@ -47,8 +47,10 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
     onChange: () => progress?.wake(),
     runTurn: createRunTurn(new HerdrRunner({ stateDir, installationId, workspaceLabel: config.herdrWorkspace, models: config.models }), turnDir, {
       onIssue,
+      corrections: queue.corrections,
+      onCorrectionChange: () => progress?.wake(),
       readThread: (window, signal) => fetchThreadHistory({
-        ...window, botToken: options.botToken, blockedUsers: config.blockedUsers, signal,
+        ...window, botToken: options.botToken, botUser: config.botUser, blockedUsers: config.blockedUsers, signal,
       }),
     }),
   });
@@ -59,6 +61,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
   return {
     start() {
       if (sender || signal.aborted) return;
+      queue.corrections.recover();
       sender = runSender({
         queue, signal, botUser: config.botUser, botToken: options.botToken, onIssue, onSettled: wake,
       }).catch(() => { if (!signal.aborted) onFatal(); });

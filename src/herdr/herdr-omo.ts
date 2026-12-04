@@ -1,15 +1,18 @@
 import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
 import { redactCredentials } from "../redaction";
+import { NativeRpcFailure, TurnSteering, type NativeCommand } from "./turn-steering";
 
 const nativeState = z.object({
   sessionId: z.string().uuid(), sessionFile: z.string(), isStreaming: z.boolean(),
-  isCompacting: z.boolean(), paused: z.boolean().optional(),
+  isCompacting: z.boolean(), paused: z.boolean().optional(), currentTurnId: z.string().optional(),
   pendingMessageCount: z.number().optional(), pendingDialogs: z.array(z.unknown()).optional(), pendingQuestions: z.array(z.unknown()).optional(),
 });
 const request = z.discriminatedUnion("command", [
   z.object({ command: z.literal("state") }),
-  z.object({ command: z.literal("prompt"), nativeId: z.string().uuid(), text: z.string().min(1) }),
+  z.object({ command: z.literal("prompt"), nativeId: z.string().uuid(), text: z.string().min(1), turnKey: z.uuid().optional() }),
+  z.object({ command: z.literal("steer"), nativeId: z.uuid(), turnKey: z.uuid(), id: z.int().positive(), text: z.string().min(1) }),
+  z.object({ command: z.literal("steer_status"), nativeId: z.uuid(), turnKey: z.uuid(), id: z.int().positive() }),
 ]);
 export const omoIdentity = z.object({ nativeId: z.string().uuid(), ready: z.boolean(), blocked: z.boolean() });
 
@@ -64,9 +67,10 @@ async function serve(executable: string, sessionFile: string, socketPath: string
   const child = Bun.spawn(command, {
     env, stdin: "pipe", stdout: "pipe", stderr: "inherit",
   });
-  type Reply = { success: boolean; data?: unknown };
+  type Reply = { success: boolean; data?: unknown; errorCode?: string | undefined };
+  const steering = new TurnSteering();
   const pending = new Map<string, PromiseWithResolvers<Reply>>();
-  async function rpc(payload: { type: string; message?: string }) {
+  async function rpc(payload: NativeCommand) {
     const id = crypto.randomUUID();
     const reply = Promise.withResolvers<Reply>();
     const timer = setTimeout(() => reply.reject(new Error("OMO RPC timed out.")), 25_000);
@@ -75,7 +79,7 @@ async function serve(executable: string, sessionFile: string, socketPath: string
       child.stdin.write(JSON.stringify({ id, ...payload }) + "\n");
       await child.stdin.flush();
       const result = await reply.promise;
-      if (!result.success) throw new Error("OMO refused RPC command.");
+      if (!result.success) throw new NativeRpcFailure(result.errorCode);
       return result.data;
     } finally {
       clearTimeout(timer);
@@ -92,15 +96,23 @@ async function serve(executable: string, sessionFile: string, socketPath: string
         const blocked = !!(state.paused || state.pendingDialogs?.length || state.pendingQuestions?.length);
         const ready = !blocked && !state.isStreaming && !state.isCompacting && !state.pendingMessageCount;
         if (input.command === "state") return Response.json({ nativeId: state.sessionId, ready, blocked });
-        if (!ready || input.nativeId !== state.sessionId) return new Response(null, { status: 409 });
-        await rpc({ type: "prompt", message: input.text });
+        if (input.nativeId !== state.sessionId) return new Response(null, { status: 409 });
+        if (input.command === "steer_status") return Response.json({ status: await steering.inspect(rpc, input.nativeId, input.turnKey, input.id) });
+        if (input.command === "steer") {
+          if (blocked || state.isCompacting) return Response.json({ status: "unavailable" });
+          return Response.json({ status: await steering.send(rpc, state, input.turnKey, input) });
+        }
+        if (!ready) return new Response(null, { status: 409 });
+        steering.begin(input.turnKey);
+        steering.admitted(input.turnKey, await rpc({ type: "prompt", message: input.text }));
         return Response.json({ accepted: true });
       } catch {
         return new Response(null, { status: 503 });
       }
     },
   });
-  const response = z.object({ type: z.literal("response"), id: z.string(), success: z.boolean(), data: z.unknown().optional() });
+  const response = z.object({ type: z.literal("response"), id: z.string(), success: z.boolean(), data: z.unknown().optional(),
+    errorCode: z.string().optional() });
   const observe = createPaneObserver();
   console.log("OMO · Ein 세션 모니터");
   try {

@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { JobQueue } from "./orchestrator/job-queue";
 import { AttachedInbox } from "./slack/attached-inbox";
 import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
+import { jobCorrectionCommand } from "./slack/job-correction-command";
 import { ProgressStore } from "./slack/progress-store";
 import { formatInboundRecord, route, type Policy, type RoutedEvent } from "./slack/routing";
 import { VoiceStore, type PendingVoiceInput } from "./slack/voice-store";
@@ -127,8 +128,8 @@ export class ReceiverState {
               caption: inbound.voice.caption,
               files: inbound.voice.files,
             });
-          } else {
-            this.deliverInbound(inbound, policy);
+          } else if (this.deliverInbound(inbound, policy) === "command") {
+            return track;
           }
         }
         // Recovery can discover this mention after the live socket has already skipped a follow-up.
@@ -141,14 +142,20 @@ export class ReceiverState {
     })();
   }
 
-  private deliverInbound(inbound: NonNullable<RoutedEvent["inbound"]>, policy: Policy & BookmarkPolicy): void {
+  private deliverInbound(inbound: NonNullable<RoutedEvent["inbound"]>, policy: Policy & BookmarkPolicy): "command" | void {
     const { key, channel, source, user, text, ts } = inbound;
-    if (user === policy.ownerUser && this.bookmarks?.consume(inbound, policy)) return;
+    if (user === policy.ownerUser && this.bookmarks?.consume(inbound, policy)) return "command";
     if (this.inbox && source !== "reaction" && user === policy.ownerUser) {
       this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, ts, text });
     }
     if (this.mode === "orchestrate" && source !== "reaction" && inbound.allowReply) {
       const threadTs = source === "dm" ? null : inbound.threadTs;
+      const correction = jobCorrectionCommand(text, policy.botUser);
+      if (correction) {
+        if (user === policy.ownerUser) this.jobs.corrections.submit(correction.jobId,
+          { key, channel, threadTs, ts, user, text: correction.text });
+        return "command";
+      }
       const conversation = JSON.stringify([this.team, channel, threadTs]);
       const outcome = this.jobs.enqueue({ key, conversation, channel, threadTs, ts, source, user, text });
       if (outcome === "queued" && user === policy.ownerUser) {

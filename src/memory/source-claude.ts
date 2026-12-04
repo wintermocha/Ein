@@ -1,16 +1,18 @@
 import { realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
+import { SessionFolders } from "./history-session-folders";
+import { requestParts, requestText } from "./history-request-text";
 import {
   absoluteFolder, claudeHome, memoryItem, sourceEntries, sourceFiles, sourceJson, sourceRows, sourceText,
-  userHome, userText, type SourceItem,
+  userHome, type SourceItem,
 } from "./sources";
 
 const userMessage = z.object({
   role: z.literal("user"),
   content: z.union([z.string(), z.array(z.object({ type: z.string(), text: z.string().optional() }))]),
 });
-const entries = z.array(z.object({ projectPath: z.string().optional(), sessionId: z.string().optional() }));
+const entries = z.array(z.object({ projectPath: z.unknown().optional(), sessionId: z.unknown().optional() }).catch({}));
 const scope = (folder?: string) => folder ? { folder, suggestedScope: "project" as const } : {};
 
 async function memoryDirectory(dir: string, folder?: string) {
@@ -48,12 +50,12 @@ async function configuredMemory(file: string, folder?: string) {
   return dir;
 }
 
-export async function readClaude(folders: readonly string[]): Promise<SourceItem[]> {
+export async function readClaude(folders: readonly string[], mode: "all" | "conversation" = "all"): Promise<SourceItem[]> {
   const home = claudeHome();
   const roots = new Set(folders.filter(path => absoluteFolder(path)));
-  const items: SourceItem[] = [];
+  let items: SourceItem[] = [];
   const buckets: { dir: string; paths: Set<string>; original?: string }[] = [];
-  const sessionFolders = new Map<string, string>();
+  const sessionFolders = new SessionFolders();
   for (const entry of await sourceEntries(join(home, "projects"))) {
     if (!entry.isDirectory()) continue;
     const dir = join(home, "projects", entry.name);
@@ -62,40 +64,50 @@ export async function readClaude(folders: readonly string[]): Promise<SourceItem
     const original = absoluteFolder(index.originalPath);
     if (original) roots.add(original);
     for (const row of entries.safeParse(index.entries).data ?? []) {
+      if (typeof row.sessionId === "string") {
+        if ("originalPath" in index) sessionFolders.observe(row.sessionId, index.originalPath);
+        if ("projectPath" in row) sessionFolders.observe(row.sessionId, row.projectPath);
+      }
       const folder = absoluteFolder(row.projectPath);
       if (!folder) continue;
       paths.add(folder);
       roots.add(folder);
-      if (row.sessionId) sessionFolders.set(row.sessionId, folder);
     }
     for await (const file of sourceFiles(dir, ".jsonl")) {
       const session = basename(file, ".jsonl");
+      if ("originalPath" in index) sessionFolders.observe(session, index.originalPath);
       for await (const { row, line } of sourceRows(file)) {
         if (row.isSidechain === true || row.isMeta === true || row.isCompactSummary === true) continue;
         const cwd = absoluteFolder(row.cwd);
+        if ("cwd" in row) sessionFolders.observe(session, row.cwd);
         if (cwd) {
           roots.add(cwd);
           paths.add(cwd);
-          sessionFolders.set(session, cwd);
         }
         if (row.type !== "user" || row.toolUseResult || row.sourceToolAssistantUUID) continue;
         const message = userMessage.safeParse(row.message).data;
         if (!message || (Array.isArray(message.content) && message.content.some(part => part.type === "tool_result"))) continue;
-        const content = typeof message.content === "string" ? message.content :
-          message.content.filter(part => part.type === "text").map(part => part.text).join("\n");
-        const body = userText(content);
-        const folder = cwd ?? sessionFolders.get(session) ?? original;
-        if (body) items.push({ tool: "claude", kind: "conversation", ...(folder && { folder }), source: file + "#" + line, body });
+        const body = typeof message.content === "string" ? requestText(message.content) :
+          requestParts(message.content.flatMap(part => part.type === "text" && part.text ? [part.text] : []));
+        if (!body) continue;
+        items.push({ tool: "claude", kind: "conversation", ...(cwd && { folder: cwd }), sessionId: session, source: file + "#" + line, body });
       }
     }
     buckets.push({ dir, paths, ...(original && { original }) });
   }
   for await (const { row, line } of sourceRows(join(home, "history.jsonl"))) {
-    const folder = absoluteFolder(row.project) ?? (typeof row.sessionId === "string" ? sessionFolders.get(row.sessionId) : undefined);
+    const sessionId = typeof row.sessionId === "string" ? row.sessionId : undefined;
+    const folder = absoluteFolder(row.project);
+    if (sessionId && "project" in row) sessionFolders.observe(sessionId, row.project);
     if (folder) roots.add(folder);
-    const body = userText(row.display);
-    if (body && !/^\/\S|\[Pasted text #\d+/.test(body)) items.push({ tool: "claude", kind: "conversation", ...(folder && { folder }), source: join(home, "history.jsonl") + "#" + line, body });
+    // The displayed journal text can omit the actual pasted input.
+    if (row.pastedContents && typeof row.pastedContents === "object" && Object.keys(row.pastedContents).length) continue;
+    const body = requestText(row.display);
+    if (body && !/^\s*\/\S|\[Pasted text #\d+/.test(body)) items.push({ tool: "claude", kind: "conversation", ...(folder && { folder }),
+      ...(sessionId && { sessionId }), source: join(home, "history.jsonl") + "#" + line, body });
   }
+  items = sessionFolders.locate(items);
+  if (mode === "conversation") return items;
   for (const bucket of buckets) {
     const matches = [...roots].filter(folder => folder.replace(/[^a-zA-Z0-9]/g, "-") === basename(bucket.dir));
     const evidence = [...bucket.paths];

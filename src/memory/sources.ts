@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { access, lstat, open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, normalize } from "node:path";
+import { basename, isAbsolute, join, normalize, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { readAgy } from "./source-agy";
@@ -14,6 +14,7 @@ export type SourceItem = {
   readonly tool: ToolName;
   readonly kind: "memory" | "conversation";
   readonly folder?: string;
+  readonly sessionId?: string;
   readonly source: string;
   readonly body: string;
   readonly title?: string;
@@ -25,7 +26,7 @@ export const codexHome = () => process.env.CODEX_HOME || join(userHome(), ".code
 export const claudeHome = () => process.env.CLAUDE_CONFIG_DIR || join(userHome(), ".claude");
 
 export function absoluteFolder(value: unknown) {
-  return typeof value === "string" && isAbsolute(value) && !value.includes("\0") ? normalize(value) : undefined;
+  return typeof value === "string" && isAbsolute(value) && !value.includes("\0") && !value.split(sep).includes("..") ? normalize(value) : undefined;
 }
 
 function unavailable(error: unknown) {

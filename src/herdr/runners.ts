@@ -8,6 +8,7 @@ import { sessionModel, type Config, type Runner } from "../config";
 import { withWorkspaceLock } from "./herdr-workspace-lock";
 import { herdrEnvironment } from "./herdr-environment";
 import { omoIdentity } from "./herdr-omo";
+import { steerStatus, type CorrectionInput, type SteerStatus } from "./turn-steering";
 import { findCodexSession } from "./herdr-codex-index";
 import { ensurePrivateDirectory } from "../private-directory";
 import { snifferPaneEnvironment } from "../memory/sniffer";
@@ -398,11 +399,11 @@ export class HerdrRunner {
     return ["idle", "working", "done"].includes(live.agent_status) ? "present" : "unknown";
   }
 
-  async prompt(ref: SessionRef, text: string, signal: AbortSignal): Promise<void> {
+  async prompt(ref: SessionRef, text: string, signal: AbortSignal, turnKey?: string): Promise<void> {
     if (!ref.paneId) throw new RunnerError("Session has no verified pane.");
     if (ref.runner === "omo") {
       if (!ref.nativeId) throw new RunnerError("Missing OMO native session identity.");
-      z.object({ accepted: z.literal(true) }).parse(await this.omoRequest(ref, { command: "prompt", nativeId: ref.nativeId, text }, signal));
+      z.object({ accepted: z.literal(true) }).parse(await this.omoRequest(ref, { command: "prompt", nativeId: ref.nativeId, text, turnKey }, signal));
       return;
     }
     await this.builtIn(ref, this.labelFor(ref.id), false, signal);
@@ -411,5 +412,25 @@ export class HerdrRunner {
     // This CLI parses a standalone "--" as prompt text. Keep leading dashes out of option position.
     const input = text.startsWith("-") ? "Ein\n" + text : text;
     await this.call(["agent", "prompt", this.labelFor(ref.id), input], signal, this.namespaceFor(ref.id));
+  }
+
+  private async correction(ref: SessionRef, input: object, signal: AbortSignal): Promise<SteerStatus> {
+    if (ref.runner !== "omo") return "unsupported";
+    if (!ref.nativeId || !ref.paneId) return "unavailable";
+    try {
+      const result = await this.omoRequest(ref, { ...input, nativeId: ref.nativeId }, signal);
+      return z.object({ status: steerStatus }).parse(result).status;
+    } catch {
+      signal.throwIfAborted();
+      return "uncertain";
+    }
+  }
+
+  steer(ref: SessionRef, turnKey: string, correction: CorrectionInput, signal: AbortSignal) {
+    return this.correction(ref, { command: "steer", turnKey, ...correction }, signal);
+  }
+
+  inspectSteer(ref: SessionRef, turnKey: string, id: number, signal: AbortSignal) {
+    return this.correction(ref, { command: "steer_status", turnKey, id }, signal);
   }
 }

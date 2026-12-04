@@ -6,6 +6,7 @@ import { jobDeliveryId, jobsSchema, type Job, type JobInput } from "./job-schema
 import { redactCredentials } from "../redaction";
 import type { SessionRef } from "../herdr/runners";
 import { compareSlackTs } from "../slack/thread-history";
+import { JobCorrections } from "./job-corrections";
 
 export type { DeliverySettlement, OutgoingDelivery } from "../slack/delivery-store";
 export type { Job, JobInput } from "./job-schema";
@@ -34,12 +35,14 @@ export function threadCutoff(job: Job, answers = jobClarifications(job)): string
 
 export class JobQueue extends DeliveryStore {
   readonly installationId: string;
+  readonly corrections: JobCorrections;
   private progress: ProgressStore | undefined;
 
   constructor(private readonly db: Database, progress?: ProgressStore) {
     super(db);
     this.progress = progress;
     db.exec(jobsSchema);
+    this.corrections = new JobCorrections(db, () => this.progress);
     db.query("INSERT INTO installation (id, uuid) VALUES (1, ?) ON CONFLICT(id) DO NOTHING").run(randomUUID());
     this.installationId = db.query<{ uuid: string }, []>("SELECT uuid FROM installation WHERE id = 1").get()!.uuid;
   }
@@ -83,6 +86,7 @@ export class JobQueue extends DeliveryStore {
     return this.db.transaction(() => {
       const current = this.editable(id, attempt);
       if (!current) return;
+      this.corrections.closeAttempt(id, attempt);
       const context = step.context === undefined ? current.context : step.context;
       this.db.query(`UPDATE jobs SET status = 'active', attempt = attempt + 1,
         stage = ?, project = ?, sessionId = ?, context = ? WHERE id = ?`).run(step.stage,
@@ -102,7 +106,10 @@ export class JobQueue extends DeliveryStore {
     this.db.transaction(() => {
       const row = this.db.query<{ key: string }, [string, number, number]>(`UPDATE jobs SET status = 'held', reason = ?
         WHERE id = ? AND attempt = ? AND status IN ('queued', 'active') RETURNING key`).get(reason, id, attempt);
-      if (row) this.progress?.transition("job:" + row.key, { phase: "held" });
+      if (row) {
+        this.corrections.closeAttempt(id, attempt);
+        this.progress?.transition("job:" + row.key, { phase: "held" });
+      }
     })();
   }
 
@@ -111,6 +118,7 @@ export class JobQueue extends DeliveryStore {
       const job = this.editable(id, attempt);
       if (!job) return;
       const reply = redactCredentials(text);
+      this.corrections.finishJob(id, attempt);
       this.queueDelivery(jobDeliveryId(this.installationId, job, "reply"), job.conversation, job.channel, job.threadTs, reply);
       this.db.query("UPDATE jobs SET status = 'done', answer = ? WHERE id = ?").run(reply, id);
       this.progress?.transition("job:" + job.key, { phase: "completed" });
@@ -123,6 +131,7 @@ export class JobQueue extends DeliveryStore {
       if (!job) return;
       const delivery = jobDeliveryId(this.installationId, job, "ask");
       const redacted = redactCredentials(question);
+      this.corrections.closeAttempt(id, attempt);
       this.queueDelivery(delivery, job.conversation, job.channel, job.threadTs, redacted);
       this.db.query("UPDATE jobs SET status = 'waiting', question = ?, questionDelivery = ? WHERE id = ?")
         .run(redacted, delivery, id);

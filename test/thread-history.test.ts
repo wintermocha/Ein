@@ -15,7 +15,7 @@ function setup(reply: (url: URL) => Response) {
     urls.push(url);
     return reply(url);
   } });
-  const options = { botToken: "test", channel: "CTEAM", threadTs: root, after: null,
+  const options = { botToken: "test", botUser: "UBOT", channel: "CTEAM", threadTs: root, after: null,
     before: at("200004"), blockedUsers: ["UBLOCK"], signal: new AbortController().signal, http };
   return { urls, options };
 }
@@ -55,6 +55,20 @@ test("follow-up returns only the interval after that session's previous turn", a
   expect(urls[0]?.searchParams.get("oldest")).toBe(at("1"));
   expect(compareSlackTs("999999999999.100001", "999999999999.1")).toBeGreaterThan(0);
   expect(compareSlackTs("9.0123", "9.012300")).toBe(0);
+});
+
+test("thread context never replays job corrections into a later turn", async () => {
+  const { options } = setup(() => page([
+    row(root, "ordinary request"),
+    row(at("010000"), "<@UBOT|Ein> 정정 #1 change target"),
+    row(at("020000"), "정정 18 choose another target", { user: "UPEER" }),
+    row(at("030000"), "정정 #not-a-number"),
+    row(at("040000"), "정정 내용을 따로 검토해 줘"),
+    row(at("050000"), "<@UOTHER> 정정 #2 different recipient"),
+  ]));
+  expect((await fetchThreadHistory(options)).map(message => message.text)).toEqual([
+    "ordinary request", "정정 내용을 따로 검토해 줘", "<@UOTHER> 정정 #2 different recipient",
+  ]);
 });
 
 test("preserves participant and bot context with redaction, but omits blocked users and hidden events", async () => {

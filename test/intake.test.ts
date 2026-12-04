@@ -69,6 +69,27 @@ test("only the owner's correction in the job's thread is claimed once and ordina
   expect(state.jobs.ready().map(next => next.text)).toEqual(["then report"]);
 });
 
+test("a transcribed correction reaches the running job once without queuing a follow-up", () => {
+  const [job] = state.jobs.ready();
+  if (!job) throw new Error("Expected queued mention");
+  const session = state.jobs.reserveSession({ id: "main", cwd: dir, runner: "omo" });
+  const active = state.jobs.advance(job.id, job.attempt, { stage: "running/main", sessionId: session.id });
+  if (!active) throw new Error("Expected active mention");
+
+  const voicePolicy = { ...policy, slackVoice: { enabled: true } };
+  state.consume({ ...followup, text: "", files: [{ name: "clip.wav", mimetype: "audio/wav" }] }, voicePolicy);
+  const pending = state.nextVoice(policy.ownerUser);
+  if (!pending) throw new Error("Expected pending voice input");
+  const transcript = `정정 #${job.id} use B`;
+  expect(state.completeVoice(pending.id, transcript, voicePolicy)).toBe(true);
+  expect(state.completeVoice(pending.id, transcript, voicePolicy)).toBe(false);
+
+  const target = { jobId: job.id, attempt: active.attempt, sessionId: session.id };
+  expect(state.jobs.corrections.claim(target)?.text).toBe("use B");
+  state.jobs.answer(job.id, active.attempt, "done");
+  expect(state.jobs.ready()).toEqual([]);
+});
+
 test("a confirmed post enrolls the thread and records the bot reaction target without a socket echo", () => {
   const [job] = state.jobs.ready();
   if (!job) throw new Error("Expected queued mention");

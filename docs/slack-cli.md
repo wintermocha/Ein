@@ -144,7 +144,7 @@ ein task --runner codex --model gpt-6.2-astra --effort ultra "실패한 테스�
 
 1. 새 앱을 만들 때는 [Ein 앱 매니페스트](../examples/slack-manifest.json)를 그대로 사용합니다. 기존 Slack 앱을 계속 쓰려면 현재 매니페스트에 있는 구독과 권한만 추가하세요. 기존 앱을 쓰면 봇 ID와 예전 DM 대화가 그대로 이어지고, 새 앱을 만들면 새 봇 ID와 새 DM이 생깁니다.
 2. Socket Mode를 켜고 **Basic Information → App-Level Tokens**에서 `connections:write` 권한의 앱 토큰(`xapp-`)을 발급합니다. 봇 이벤트로는 `app_mention`, `message.im`, `message.channels`, `message.groups`, `reaction_added`를 구독합니다. [Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/)
-3. 봇에 `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `reactions:read`, `reactions:write` 권한을 줍니다. `chat:write`는 오케스트레이터가 원래 대화에 답변을 올리고 진행 상태 메시지를 갱신할 때도 사용합니다. 권한을 바꾼 뒤에는 워크스페이스에 앱을 설치하거나 재설치하고, 감시할 공개·비공개 채널에 봇을 초대하세요. [Slack App Home](https://docs.slack.dev/surfaces/app-home/#using-the-messages-tab)
+3. 봇에 `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `reactions:read`, `reactions:write`, `files:read` 권한을 줍니다. `files:read`는 소유자가 보낸 Slack 음성 클립과 오디오 첨부 파일을 내려받을 때 필요하고, `chat:write`는 오케스트레이터가 원래 대화에 답변을 올리고 진행 상태 메시지를 갱신할 때도 사용합니다. 권한을 바꾼 뒤에는 워크스페이스에 앱을 설치하거나 재설치하고, 감시할 공개·비공개 채널에 봇을 초대하세요. [Slack App Home](https://docs.slack.dev/surfaces/app-home/#using-the-messages-tab)
 4. [예제 설정](../examples/config.json)을 `~/.config/ein/config.json`에 복사한 뒤 예시 ID를 실제 값으로 바꿉니다.
    - `team`: 워크스페이스 ID
    - `appId`: 앱 설정의 App ID
@@ -158,6 +158,7 @@ ein task --runner codex --model gpt-6.2-astra --effort ultra "실패한 테스�
 
 - `blockedUsers`: 차단할 Slack 사용자 ID 목록입니다. 여기에 넣은 사용자의 DM, 멘션, 스레드 답글, 이모지 반응은 모두 무시합니다.
 - `otherUserReplyRate`: 채널별로 0~1 사이 숫자를 지정해 소유자 외 사용자의 이벤트에 `REPLY=yes` 또는 `REPLY=no` 힌트를 붙입니다. 수신기만 쓸 때는 외부 리드가 이 값을 참고해 답장 여부를 정하고, 오케스트레이션 모드에서는 소유자 외 사용자가 응답 대상으로 뽑히면 정해진 안내문을 받습니다. 실제로 에이전트에 작업을 맡길 수 있는 사용자는 `ownerUser`뿐입니다.
+- `slackVoice`: `enabled: true`로 켜면 감시 대상 DM·스레드에서 소유자(`ownerUser`)가 올린 Slack 음성 클립과 오디오 첨부 파일을 봇 토큰으로 내려받아 로컬 Whisper(`whisper-cli`)로 전사한 뒤 일반 텍스트 요청과 동일하게 전달합니다. `maxBytes`(기본 25 MB), `maxSeconds`(기본 120초), `timeoutMs`, `modelPath`, `binary`, `language`, `voiceConfig`로 상한과 로컬 Whisper 설정을 조정할 수 있으며, 전사 실패 시 원 스레드에 실패 사유를 한 줄로 안내합니다(소유자 외 사용자의 오디오 파일은 무시합니다).
 
 ### 일반 Slack 봇과 Slack Agent
 

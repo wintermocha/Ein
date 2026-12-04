@@ -123,3 +123,46 @@ test("preflight reports the selected missing binary without using an alternative
   installFake("claude");
   expect(preflight().err).toContain("herdr");
 });
+
+test("parses slackVoice settings, resolves paths, and rejects invalid overrides", () => {
+  expect(config().slackVoice).toBeUndefined();
+  expect(config({ slackVoice: { enabled: false } }).slackVoice).toEqual({ enabled: false });
+
+  const resolved = config({
+    slackVoice: {
+      enabled: true,
+      voiceConfig: "voice.json",
+      modelPath: "~/models/ggml-small.bin",
+      binary: "./bin/whisper-cli",
+      language: "ko",
+      maxBytes: 1024,
+      maxSeconds: 30,
+      timeoutMs: 5000,
+    },
+  }).slackVoice;
+  expect(resolved).toEqual({
+    enabled: true,
+    voiceConfig: join(folder, "voice.json"),
+    modelPath: join(homedir(), "models", "ggml-small.bin"),
+    binary: join(folder, "bin", "whisper-cli"),
+    language: "ko",
+    maxBytes: 1024,
+    maxSeconds: 30,
+    timeoutMs: 5000,
+  });
+
+  expect(config({ slackVoice: { enabled: true, binary: "whisper-cli" } }).slackVoice?.binary).toBe("whisper-cli");
+
+  for (const slackVoice of [
+    null,
+    { enabled: "yes" },
+    { enabled: true, unknown: 1 },
+    { enabled: true, language: "korean" },
+    { enabled: true, maxBytes: 512 },
+    { enabled: true, maxSeconds: 0 },
+    { enabled: true, maxSeconds: 601 },
+    { enabled: true, timeoutMs: 500 },
+  ]) {
+    expect(() => config({ slackVoice })).toThrow("slackVoice");
+  }
+});

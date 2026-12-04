@@ -10,6 +10,7 @@ import { recover } from "./recovery";
 import { listenSocket } from "./socket";
 import { ReceiverState } from "../state";
 import type { AttachedTarget } from "./session";
+import { processSlackVoice } from "./voice-worker";
 
 // One operator diagnostic per sustained outage. stdout belongs to the lead.
 class Outage {
@@ -90,6 +91,10 @@ export async function listen(config: Config, controller: AbortController, mode: 
         if (bookmarkWakePending) wakeBookmarks();
       });
   }
+  const voiceLifetime = new AbortController();
+  const voiceSignal = AbortSignal.any([signal, voiceLifetime.signal]);
+  let voiceWork: Promise<void> | undefined;
+  let voiceWakePending = false;
   const connection = new Outage();
   const history = new Outage();
   let delivery: ReturnType<typeof setImmediate> | undefined;
@@ -102,8 +107,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
       : "오케스트레이션을 중단했습니다. 상태 파일과 저장 권한을 확인하세요.", { cause });
     controller.abort();
   }
-  function receive(event: unknown) {
-    const tracked = state.consume(event, config);
+  function deliverReady() {
     wakeBookmarks();
     attached?.wake();
     if (orchestration) {
@@ -115,6 +119,24 @@ export async function listen(config: Config, controller: AbortController, mode: 
         catch (cause) { failLocal(cause); }
       });
     }
+  }
+  function wakeVoice() {
+    if (!config.slackVoice?.enabled || voiceSignal.aborted) return;
+    if (voiceWork) { voiceWakePending = true; return; }
+    voiceWakePending = false;
+    voiceWork = processSlackVoice(state, config, {
+      botToken,
+      signal: voiceSignal,
+      onDelivered: deliverReady,
+    }).catch(failLocal).finally(() => {
+      voiceWork = undefined;
+      if (voiceWakePending) wakeVoice();
+    });
+  }
+  function receive(event: unknown) {
+    const tracked = state.consume(event, config);
+    deliverReady();
+    wakeVoice();
     return tracked;
   }
   const now = () => (Date.now() / 1000).toFixed(6);
@@ -151,6 +173,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
     if (mode === "listen") state.drain(writeRecord);
     await verifyIdentity(config, botToken, signal);
     wakeBookmarks();
+    wakeVoice();
     if (typeof mode !== "string" && !signal.aborted) {
       const { serveAttached } = await import("./session");
       attached = await serveAttached(mode, state, config, botToken, signal, error => {
@@ -180,8 +203,9 @@ export async function listen(config: Config, controller: AbortController, mode: 
     });
   } finally {
     bookmarkLifetime.abort();
+    voiceLifetime.abort();
     try {
-      await Promise.all([checkpoints.stop().catch(failLocal), orchestration?.stop(), attached?.stop(), bookmarkWork]);
+      await Promise.all([checkpoints.stop().catch(failLocal), orchestration?.stop(), attached?.stop(), bookmarkWork, voiceWork]);
     } finally {
       if (delivery) clearImmediate(delivery);
       connection.clear();

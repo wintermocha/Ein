@@ -143,4 +143,102 @@ describe("Slack inbound contract", () => {
     expect(observed?.threadTs).toBe(rootTs);
     expect(observed?.recoverThread).not.toBe(false);
   });
+
+  test("routes owner voice clips and audio attachments only when slackVoice is enabled", () => {
+    const voicePolicy: Policy = { ...policy, slackVoice: { enabled: true } };
+    const audioClip = {
+      id: "FAUDIO1",
+      name: "voice_message.mp4",
+      subtype: "slack_audio",
+      mimetype: "video/mp4",
+      size: 4096,
+      duration_ms: 3500,
+      url_private_download: "https://files.slack.com/files-pri/T1-FAUDIO1/download/voice_message.mp4",
+    };
+    const audioAttachment = {
+      id: "FAUDIO2",
+      name: "memo.m4a",
+      mimetype: "audio/mp4",
+      url_private: "https://files.slack.com/files-pri/T1-FAUDIO2/memo.m4a",
+    };
+
+    const dmVoice = route({ ...msg, channel: "DDM", subtype: "file_share", text: "", files: [audioClip] }, voicePolicy, context).inbound;
+    expect(dmVoice?.source).toBe("dm");
+    expect(dmVoice?.voice).toEqual({
+      caption: "",
+      files: [{
+        id: "FAUDIO1",
+        name: "voice_message.mp4",
+        mimetype: "video/mp4",
+        subtype: "slack_audio",
+        size: 4096,
+        durationMs: 3500,
+        url: "https://files.slack.com/files-pri/T1-FAUDIO1/download/voice_message.mp4",
+      }],
+    });
+
+    const dmThreadVoice = route({
+      ...msg, channel: "DDM", thread_ts: rootTs, text: "요약해줘", files: [audioAttachment],
+    }, voicePolicy, context).inbound;
+    expect(dmThreadVoice?.source).toBe("dm-thread");
+    expect(dmThreadVoice?.voice?.caption).toBe("요약해줘");
+    expect(dmThreadVoice?.voice?.files[0]?.url).toBe("https://files.slack.com/files-pri/T1-FAUDIO2/memo.m4a");
+
+    const mentionVoice = route({
+      ...msg, type: "app_mention", text: "<@UBOT>", files: [{ name: "note.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/a.wav" }],
+    }, voicePolicy, context).inbound;
+    expect(mentionVoice?.source).toBe("mention");
+    expect(mentionVoice?.voice?.files[0]?.name).toBe("note.wav");
+
+    const ownThreadVoice = route({
+      ...msg, thread_ts: rootTs, text: "", files: [{ name: "reply.webm", mimetype: "audio/webm", url_private_download: "https://files.slack.com/r.webm" }],
+    }, voicePolicy, context).inbound;
+    expect(ownThreadVoice?.source).toBe("own-thread");
+    expect(ownThreadVoice?.voice?.files[0]?.name).toBe("reply.webm");
+
+    // Disabled policy keeps legacy [file] routing.
+    const legacy = route({ ...msg, channel: "DDM", subtype: "file_share", text: "", files: [audioClip] }, policy, context).inbound;
+    expect(legacy?.voice).toBeUndefined();
+    expect(legacy?.line).toContain("[file] voice_message.mp4");
+  });
+
+  test("ignores non-audio files and non-owner audio attachments", () => {
+    const voicePolicy: Policy = { ...policy, slackVoice: { enabled: true } };
+    const doc = { name: "spec.pdf", mimetype: "application/pdf", url_private_download: "https://files.slack.com/spec.pdf" };
+    const video = { name: "clip.mp4", mimetype: "video/mp4", url_private_download: "https://files.slack.com/clip.mp4" };
+    const externalAudio = { name: "ext.mp3", mimetype: "audio/mpeg", is_external: true, url_private_download: "https://files.slack.com/ext.mp3" };
+    const ownerAudio = { name: "voice.ogg", filetype: "ogg", url_private_download: "https://files.slack.com/voice.ogg" };
+
+    expect(route({ ...msg, channel: "DDM", text: "", files: [doc, video, externalAudio] }, voicePolicy, context).inbound?.voice).toBeUndefined();
+    expect(route({ ...msg, channel: "DDM", user: "UOTHER", text: "", files: [ownerAudio] }, voicePolicy, context)).toEqual({});
+    expect(route({ ...msg, thread_ts: rootTs, user: "UOTHER", text: "", files: [ownerAudio] }, voicePolicy, context)).toEqual({});
+
+    const nonOwnerMixed = route({
+      ...msg, type: "app_mention", user: "UOTHER", text: "<@UBOT> 확인", files: [ownerAudio],
+    }, voicePolicy, context).inbound;
+    expect(nonOwnerMixed?.voice).toBeUndefined();
+    expect(nonOwnerMixed?.text).toBe("<@UBOT> 확인");
+
+    const nonOwnerWithDoc = route({
+      ...msg, channel: "DDM", user: "UOTHER", text: "", files: [ownerAudio, doc],
+    }, voicePolicy, context).inbound;
+    expect(nonOwnerWithDoc?.voice).toBeUndefined();
+    expect(nonOwnerWithDoc?.text).toBe("[file] spec.pdf");
+  });
+
+  test("falls back to filetype and extension when Slack labels audio as generic octet-stream", () => {
+    const voicePolicy: Policy = { ...policy, slackVoice: { enabled: true } };
+    const octetM4a = { name: "clip.m4a", mimetype: "application/octet-stream", url_private_download: "https://files.slack.com/clip.m4a" };
+    const octetOpus = { name: "note.opus", mimetype: "application/octet-stream; charset=binary", url_private_download: "https://files.slack.com/note.opus" };
+    const octetFiletype = { name: "recording", filetype: "ogg", mimetype: "application/octet-stream", url_private_download: "https://files.slack.com/rec" };
+    const binaryMp3 = { name: "memo.mp3", mimetype: "binary/octet-stream", url_private_download: "https://files.slack.com/memo.mp3" };
+    const octetPdf = { name: "spec.pdf", mimetype: "application/octet-stream", url_private_download: "https://files.slack.com/spec.pdf" };
+    const octetBin = { name: "blob.bin", mimetype: "application/octet-stream", url_private_download: "https://files.slack.com/blob.bin" };
+
+    expect(route({ ...msg, channel: "DDM", text: "", files: [octetM4a] }, voicePolicy, context).inbound?.voice?.files[0]?.name).toBe("clip.m4a");
+    expect(route({ ...msg, channel: "DDM", text: "", files: [octetOpus] }, voicePolicy, context).inbound?.voice?.files[0]?.name).toBe("note.opus");
+    expect(route({ ...msg, channel: "DDM", text: "", files: [octetFiletype] }, voicePolicy, context).inbound?.voice?.files[0]?.filetype).toBe("ogg");
+    expect(route({ ...msg, channel: "DDM", text: "", files: [binaryMp3] }, voicePolicy, context).inbound?.voice?.files[0]?.name).toBe("memo.mp3");
+    expect(route({ ...msg, channel: "DDM", text: "", files: [octetPdf, octetBin] }, voicePolicy, context).inbound?.voice).toBeUndefined();
+  });
 });

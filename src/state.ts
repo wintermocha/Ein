@@ -2,9 +2,10 @@ import { Database } from "bun:sqlite";
 import { JobQueue } from "./orchestrator/job-queue";
 import { AttachedInbox } from "./slack/attached-inbox";
 import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
-import { ProgressStore } from "./slack/progress-store";
 import { jobCorrectionCommand } from "./slack/job-correction-command";
-import { route, type Policy, type RoutedEvent } from "./slack/routing";
+import { ProgressStore } from "./slack/progress-store";
+import { formatInboundRecord, route, type Policy, type RoutedEvent } from "./slack/routing";
+import { VoiceStore, type PendingVoiceInput } from "./slack/voice-store";
 import { checkReceiverIdentity, lockReceiver, prepareStateFile, StateError } from "./state-file";
 export { StateError } from "./state-file";
 
@@ -34,6 +35,7 @@ export class ReceiverState {
   readonly jobs: JobQueue;
   readonly inbox?: AttachedInbox;
   readonly bookmarks?: BookmarkStore;
+  readonly voice: VoiceStore;
   readonly progress?: ProgressStore;
   #closed = false;
 
@@ -56,6 +58,7 @@ export class ReceiverState {
         checkReceiverIdentity(this.#db, team, botUser);
       }).immediate();
       this.jobs = new JobQueue(this.#db);
+      this.voice = new VoiceStore(this.#db);
       if (mode !== "listen") {
         this.progress = new ProgressStore(this.#db, this.jobs.installationId);
         this.jobs.setProgress(this.progress);
@@ -84,6 +87,7 @@ export class ReceiverState {
       if (this.#db.query("SELECT 1 FROM threads WHERE channel = ? AND threadTs = ? AND owned = 1")
         .get(channel, threadTs)) return true;
       // Orchestration accepts follow-ups as soon as a first mention queues, even before our reply.
+      if (this.mode !== "listen" && this.voice.ownsThread(channel, threadTs)) return true;
       if (this.inbox) return this.inbox.ownsThread(channel, threadTs);
       return this.mode === "orchestrate" && Boolean(this.#db.query(`SELECT 1 FROM jobs
         WHERE channel = ? AND threadTs = ? AND source IN ('mention', 'thread-mention') LIMIT 1`)
@@ -109,25 +113,23 @@ export class ReceiverState {
           this.#db.query("INSERT OR IGNORE INTO threads (channel, threadTs) VALUES (?, ?)")
             .run(inbound.channel, inbound.threadTs);
         }
-        const { key, channel, source, user, text, ts } = inbound;
+        const { key, channel, source, user, ts } = inbound;
         const marker = this.#db.query("INSERT OR IGNORE INTO outbox (key, line) VALUES (?, ?)")
-          .run(key, this.mode === "listen" ? inbound.line : null);
-        if (marker.changes && user === policy.ownerUser && this.bookmarks?.consume(inbound, policy)) return track;
-        if (marker.changes && this.inbox && source !== "reaction" && user === policy.ownerUser) {
-          this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, ts, text });
-        }
-        if (marker.changes && this.mode === "orchestrate" && source !== "reaction" && inbound.allowReply) {
-          const threadTs = source === "dm" ? null : inbound.threadTs;
-          const correction = jobCorrectionCommand(text, policy.botUser);
-          if (correction) {
-            if (user === policy.ownerUser) this.jobs.corrections.submit(correction.jobId,
-              { key, channel, threadTs, ts, user, text: correction.text });
+          .run(key, this.mode === "listen" && !inbound.voice ? inbound.line : null);
+        if (marker.changes) {
+          if (inbound.voice && source !== "reaction") {
+            this.voice.enqueue({
+              key,
+              channel,
+              threadTs: inbound.threadTs,
+              ts,
+              source,
+              user,
+              caption: inbound.voice.caption,
+              files: inbound.voice.files,
+            });
+          } else if (this.deliverInbound(inbound, policy) === "command") {
             return track;
-          }
-          const conversation = JSON.stringify([this.team, channel, threadTs]);
-          const outcome = this.jobs.enqueue({ key, conversation, channel, threadTs, ts, source, user, text });
-          if (outcome === "queued" && user === policy.ownerUser) {
-            this.progress?.register({ key: "job:" + key, scope: "orchestrate", channel, threadTs, messageTs: ts });
           }
         }
         // Recovery can discover this mention after the live socket has already skipped a follow-up.
@@ -137,6 +139,80 @@ export class ReceiverState {
         }
       }
       return track;
+    })();
+  }
+
+  private deliverInbound(inbound: NonNullable<RoutedEvent["inbound"]>, policy: Policy & BookmarkPolicy): "command" | void {
+    const { key, channel, source, user, text, ts } = inbound;
+    if (user === policy.ownerUser && this.bookmarks?.consume(inbound, policy)) return "command";
+    if (this.inbox && source !== "reaction" && user === policy.ownerUser) {
+      this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, ts, text });
+    }
+    if (this.mode === "orchestrate" && source !== "reaction" && inbound.allowReply) {
+      const threadTs = source === "dm" ? null : inbound.threadTs;
+      const correction = jobCorrectionCommand(text, policy.botUser);
+      if (correction) {
+        if (user === policy.ownerUser) this.jobs.corrections.submit(correction.jobId,
+          { key, channel, threadTs, ts, user, text: correction.text });
+        return "command";
+      }
+      const conversation = JSON.stringify([this.team, channel, threadTs]);
+      const outcome = this.jobs.enqueue({ key, conversation, channel, threadTs, ts, source, user, text });
+      if (outcome === "queued" && user === policy.ownerUser) {
+        this.progress?.register({ key: "job:" + key, scope: "orchestrate", channel, threadTs, messageTs: ts });
+      }
+    }
+  }
+
+  nextVoice(ownerUser: string): PendingVoiceInput | undefined {
+    return this.voice.next(ownerUser);
+  }
+
+  completeVoice(id: number, rawText: string, policy: Policy & BookmarkPolicy): boolean {
+    return this.#db.transaction(() => {
+      const row = this.voice.getPending(id);
+      if (!row) return false;
+      const trimmed = rawText.trim();
+      if (!trimmed) return false;
+      const resolved = formatInboundRecord(
+        {
+          source: row.source,
+          channel: row.channel,
+          threadTs: row.threadTs,
+          ts: row.ts,
+          user: row.user,
+          text: trimmed,
+          key: row.eventKey,
+        },
+        policy,
+        { random: Math.random },
+      );
+      if (!resolved.text.trim()) return false;
+      this.voice.markDone(id);
+      if (this.mode === "listen") {
+        this.#db.query("UPDATE outbox SET line = ? WHERE key = ?").run(resolved.line, row.eventKey);
+      } else {
+        this.deliverInbound(resolved, policy);
+      }
+      return true;
+    })();
+  }
+
+  failVoice(id: number, notice: string): {
+    readonly eventKey: string;
+    readonly channel: string;
+    readonly threadTs: string;
+    readonly text: string;
+  } | undefined {
+    return this.#db.transaction(() => {
+      const row = this.voice.getPending(id);
+      if (!row) return undefined;
+      this.voice.markFailed(id, notice);
+      if (this.mode !== "listen") {
+        this.jobs.queueDelivery("voice-error:" + row.eventKey, "voice:" + row.id, row.channel, row.threadTs, notice);
+        return undefined;
+      }
+      return { eventKey: row.eventKey, channel: row.channel, threadTs: row.threadTs, text: notice };
     })();
   }
 

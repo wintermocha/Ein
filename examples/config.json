@@ -12,6 +12,7 @@
   "stateFile": "~/.local/state/ein/inbound.sqlite",
   "runner": "omo",
   "taskVerification": { "enabled": false },
+  "slackVoice": { "enabled": false },
   "models": {
     "claude": "claude-opus-5-5",
     "codex": "gpt-6.2-astra",

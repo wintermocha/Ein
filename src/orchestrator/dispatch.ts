@@ -1,8 +1,8 @@
 import type { Config, Runner } from "../config";
 import type { Job, JobQueue } from "./job-queue";
-import { DispatchHold, SessionRouting, nonOwnerReply, role, savedTarget, type Target } from "./session-routing";
+import { SessionRouting, nonOwnerReply, role, savedTarget, type Target } from "./session-routing";
 import { AmbiguousWorkspaceError, RunnerError, type SessionRef } from "../herdr/runners";
-import { turnResultSchema, type RunTurn } from "./turn-contract";
+import { DispatchHold, turnResultSchema, type RunTurn } from "./turn-contract";
 import { SessionLostError, TurnError } from "./turn-files";
 
 function holdReason(error: unknown, runner: Runner): string {
@@ -95,6 +95,7 @@ export class Dispatcher {
 
   private scan(): void {
     const queue = this.options.queue;
+    queue.catchUpOwnedChoices();
     // On restart a previously submitted main turn owns its session ahead of newly eligible requests.
     const jobs = queue.ready().sort((a, b) =>
       Number(b.stage.startsWith("running/")) - Number(a.stage.startsWith("running/")) || a.id - b.id);

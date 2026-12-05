@@ -11,7 +11,13 @@ export type Policy = {
   readonly slackVoice?: { readonly enabled: boolean } | undefined;
 };
 
+export type ReactionPolicy = Pick<Policy, "botUser" | "blockedUsers">;
+export function isReactionUserAllowed(user: string, policy?: ReactionPolicy): boolean {
+  return user !== "USLACKBOT" && user !== policy?.botUser && !policy?.blockedUsers.includes(user);
+}
+
 export type RoutingContext = {
+  readonly mayBufferReaction?: (channel: string, itemTs: string, user: string, emoji: string) => boolean;
   readonly ownsThread: (channel: string, threadTs: string) => boolean;
   readonly parentOf: (channel: string, ts: string) => string | undefined;
   readonly random: () => number;
@@ -37,6 +43,7 @@ type Thread = { readonly channel: string; readonly threadTs: string };
 type Inbound = RecordFields & {
   readonly line: string;
   readonly bookmarkTs?: string;
+  readonly reaction?: { readonly name: string; readonly itemTs: string };
   readonly recoverThread?: false;
   readonly allowReply: boolean;
   readonly voice?: VoicePayload;
@@ -205,11 +212,12 @@ function routeMessage(event: Message, policy: Policy, context: RoutingContext): 
 
 function routeReaction(event: Reaction, policy: Policy, context: RoutingContext): RoutedEvent {
   const { user, item, item_user, event_ts, reaction } = event;
-  if (user === policy.botUser || user === "USLACKBOT" || policy.blockedUsers.includes(user)) return {};
+  if (!isReactionUserAllowed(user, policy)) return {};
   if (item_user !== undefined && item_user !== policy.botUser) return {};
   const parent = context.parentOf(item.channel, item.ts);
   const monitored = item.channel.startsWith("D") || policy.watchChannels.includes(item.channel);
-  if (parent === undefined && (item_user !== policy.botUser || !monitored)) return {};
+  if (parent === undefined && (item_user !== policy.botUser || !monitored)
+    && !context.mayBufferReaction?.(item.channel, item.ts, user, reaction)) return {};
   const record: RecordFields = {
     source: "reaction",
     channel: item.channel,
@@ -220,7 +228,8 @@ function routeReaction(event: Reaction, policy: Policy, context: RoutingContext)
     key: `r:${item.channel}:${item.ts}:${user}:${reaction}:${event_ts}`,
   };
   const result = formatInboundRecord(record, policy, context);
-  return { inbound: { ...result, ...(parent === undefined ? { recoverThread: false } : {}),
+  return { inbound: { ...result, reaction: { name: reaction, itemTs: item.ts },
+    ...(parent === undefined ? { recoverThread: false } : {}),
     ...(reaction === "bookmark" && user === policy.ownerUser ? { bookmarkTs: item.ts } : {}) } };
 }
 

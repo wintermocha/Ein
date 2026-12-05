@@ -73,7 +73,9 @@ function checkApiFailure(raw: unknown, delivery: ReceiptTarget, response: Respon
   const code = failure.data.error;
   if (code === "ratelimited" || code === "rate_limited") return throttled(delivery, response);
   // Only preselected diagnostic strings reach SQLite or the operator.
-  if (permanentErrors.has(code)) return { kind: "held", reason: code };
+  if (permanentErrors.has(code)) {
+    return { kind: "held", reason: code, ...(delivery.mode === "send" && { rejected: true }) };
+  }
   if (delivery.mode === "reconcile") {
     if (["internal_error", "fatal_error", "request_timeout", "service_unavailable"].includes(code)) {
       return retryRead(delivery.cursor);
@@ -101,12 +103,14 @@ export async function postDelivery(options: SenderConnection, delivery: Outgoing
       await response.body?.cancel();
       return throttled(delivery, response);
     }
-    if (response.ok) {
+    if (response.ok || (response.status >= 400 && response.status < 500)) {
       const raw: unknown = await response.json();
       const failure = checkApiFailure(raw, delivery, response);
       if (failure) return failure;
-      const receipt = postReceipt.safeParse(raw);
-      if (receipt.success && receipt.data.channel === delivery.channel) return { kind: "sent", ts: receipt.data.ts };
+      if (response.ok) {
+        const receipt = postReceipt.safeParse(raw);
+        if (receipt.success && receipt.data.channel === delivery.channel) return { kind: "sent", ts: receipt.data.ts };
+      }
     } else {
       await response.body?.cancel();
     }

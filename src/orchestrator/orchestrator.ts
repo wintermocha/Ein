@@ -6,6 +6,8 @@ import { Dispatcher } from "./dispatch";
 import type { JobQueue } from "./job-queue";
 import { ensurePrivateDirectory } from "../private-directory";
 import { HerdrRunner } from "../herdr/runners";
+import type { ChoiceStore } from "../slack/choice-store";
+import { startChoiceWorker } from "../slack/choice-worker";
 import { startProgress, type ProgressHandle } from "../slack/progress";
 import type { ProgressStore } from "../slack/progress-store";
 import { runSender } from "../slack/sender";
@@ -16,6 +18,7 @@ type ServiceOptions = {
   readonly runner: Runner;
   readonly queue: JobQueue;
   readonly progress?: ProgressStore | undefined;
+  readonly choices?: ChoiceStore | undefined;
   readonly botToken: string;
   readonly signal: AbortSignal;
   readonly onFatal: () => void;
@@ -42,6 +45,8 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
   const onIssue = (reason: string) => console.error(`Ein: ${reason}`);
   let sender: Promise<void> | undefined;
   let progress: ProgressHandle | undefined;
+  let choiceWorker: ReturnType<typeof startChoiceWorker> | undefined;
+  queue.catchUpOwnedChoices();
   const dispatcher = new Dispatcher({
     config, queue, runner, neutralDirectory, onFatal, onIssue,
     onChange: () => progress?.wake(),
@@ -57,13 +62,25 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
   function wake() {
     if (sender && !signal.aborted) dispatcher.wake();
     progress?.wake();
+    choiceWorker?.wake();
   }
   return {
     start() {
       if (sender || signal.aborted) return;
       queue.corrections.recover();
+      if (options.choices) {
+        choiceWorker = startChoiceWorker({
+          store: options.choices, botToken: options.botToken, signal, onIssue, onFatal, onChange: wake,
+        });
+      }
+      let observed = queue.dataVersion();
       sender = runSender({
         queue, signal, botUser: config.botUser, botToken: options.botToken, onIssue, onSettled: wake,
+        onIdle: () => {
+          const current = queue.dataVersion();
+          if (current !== observed) wake();
+          observed = current;
+        },
       }).catch(() => { if (!signal.aborted) onFatal(); });
       if (options.progress) {
         progress = startProgress({
@@ -80,7 +97,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
     wake,
     async stop() {
       controller.abort();
-      await Promise.all([dispatcher.stop().catch(onFatal), sender, progress?.stop()]);
+      await Promise.all([dispatcher.stop().catch(onFatal), sender, progress?.stop(), choiceWorker?.stop()]);
     },
   };
 }

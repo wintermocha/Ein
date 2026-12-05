@@ -1,7 +1,20 @@
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { ReceiverState } from "../src/state";
+import { waitFor } from "./fixtures/sdk-peer";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+function installRunner(bin: string) {
+  mkdirSync(bin);
+  const fixture = readFileSync(join(import.meta.dir, "fixtures", "orchestrate-herdr.ts"), "utf8");
+  writeFileSync(join(bin, "herdr"), `#!${process.execPath}\n${fixture}`, { mode: 0o700 });
+  for (const runner of ["codex", "claude"]) {
+    writeFileSync(join(bin, runner), "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+  }
+}
 
 test("orchestrate recovers an ACKed mention and an accepted POST, then sends only new thread context to the same session", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ein-orchestrate-cli-"));
@@ -32,13 +45,8 @@ test("orchestrate recovers an ACKed mention and an accepted POST, then sends onl
     return { out, err, code };
   };
   try {
-    mkdirSync(bin);
+    installRunner(bin);
     mkdirSync(project);
-    const fixture = readFileSync(join(import.meta.dir, "fixtures", "orchestrate-herdr.ts"), "utf8");
-    writeFileSync(join(bin, "herdr"), `#!${process.execPath}\n${fixture}`, { mode: 0o700 });
-    for (const runner of ["codex", "claude"]) {
-      writeFileSync(join(bin, runner), "#!/bin/sh\nexit 99\n", { mode: 0o700 });
-    }
     expect(await run("crash", "codex")).toEqual({ code: 42, out: "", err: "" });
     expect(rows("posts.jsonl")).toHaveLength(0);
     expect(await run("recover", "codex")).toEqual({ code: 43, out: "", err: "" });
@@ -90,3 +98,61 @@ test("orchestrate recovers an ACKed mention and an accepted POST, then sends onl
     rmSync(dir, { recursive: true, force: true });
   }
 }, 24_000);
+
+test("a live orchestrator resumes a held DM question once after an external jobs recheck confirms its post", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ein-choice-cli-"));
+  const bin = join(dir, "bin");
+  const configFile = join(dir, "config.json");
+  const dbPath = join(dir, "state.sqlite");
+  const config = { team: "TTEST", appId: "AEIN", botUser: "UBOT", ownerUser: "UOWNER", watchChannels: [],
+    runner: "codex", herdrWorkspace: "Ein-AEIN", stateFile: dbPath };
+  const questionTs = "1700000000.000002";
+  const runCli = (args: string[]) => Bun.spawn([
+    process.execPath, "--no-env-file", "--preload", "./test/fixtures/orchestrate-slack.ts", "src/cli.ts", ...args,
+  ], {
+    env: { HOME: dir, PATH: bin, EIN_CONFIG: configFile, FIXTURE_ROOT: dir, FIXTURE_PHASE: "choice-recheck",
+      EIN_APP_TOKEN: "xapp-test", EIN_BOT_TOKEN: "xoxb-test" },
+    stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 7000, killSignal: "SIGKILL",
+  });
+  try {
+    installRunner(bin);
+    writeFileSync(configFile, JSON.stringify(config));
+    const state = new ReceiverState(dbPath, config.team, config.botUser, "orchestrate");
+    try {
+      const job = { key: "original", conversation: "top-level", channel: "DROOM", threadTs: null, ts: "1700000000.000001",
+        source: "dm", user: config.ownerUser, text: "resume here" };
+      state.jobs.enqueue(job);
+      state.jobs.ask(1, 0, "Proceed?", { mode: "yesno" });
+      const delivery = state.jobs.claimDelivery(Date.now())!;
+      state.jobs.settleDelivery(delivery.id, { kind: "held", reason: "delivery_unconfirmed" });
+      state.jobs.enqueue({ ...job, key: "reply", threadTs: questionTs, conversation: "thread",
+        source: "dm-thread", ts: "1700000000.000003", text: "actual text" });
+      expect(state.jobs.ready()).toEqual([]);
+      writeFileSync(join(dir, "question-receipt.json"), JSON.stringify({
+        user: config.botUser, ts: questionTs, metadata: { event_type: "ein_delivery",
+          event_payload: { delivery_id: createHash("sha256").update("ein-delivery-v1\0" + delivery.id).digest("hex") } },
+      }));
+    } finally { state.close(); }
+
+    const runtime = runCli(["orchestrate"]);
+    try {
+      await waitFor(() => existsSync(join(dir, "connected.jsonl")), "authenticated receiver");
+      const recheck = runCli(["jobs", "recheck", "1"]);
+      expect(await recheck.exited).toBe(0);
+      expect(await runtime.exited).toBe(0);
+    } finally {
+      runtime.kill();
+      await runtime.exited;
+    }
+    using db = new Database(dbPath, { readonly: true });
+    expect(db.query("SELECT key, status, attempt FROM jobs ORDER BY id").all()).toEqual([
+      { key: "original", status: "done", attempt: 2 }, { key: "reply", status: "done", attempt: 0 },
+    ]);
+    expect(db.query("SELECT status, needsCatchup FROM slack_choice_prompts").get()).toEqual({status: "cancelled", needsCatchup: 0});
+    const prompts = readFileSync(join(dir, "herdr.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line))
+      .filter(row => row.command === "agent prompt");
+    expect(prompts.map(row => row.jobId)).toEqual([1]);
+    expect(prompts[0].prompt).toContain("actual text");
+    expect(JSON.parse(readFileSync(join(dir, "posts.jsonl"), "utf8"))).toMatchObject({channel: "DROOM", text: "verified job 1"});
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 12_000);

@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { activateChoicePromptOnSent, cancelChoicePrompt, initializeChoiceStore } from "./choice-store";
 
 export type OutgoingDelivery = {
   readonly id: string;
@@ -14,11 +15,30 @@ export type DeliverySettlement =
   | { readonly kind: "sent"; readonly ts: string }
   | { readonly kind: "retry"; readonly at: number }
   | { readonly kind: "uncertain"; readonly at: number; readonly cursor?: string; readonly readLimited?: true }
-  | { readonly kind: "held"; readonly reason: string };
+  | { readonly kind: "held"; readonly reason: string; readonly rejected?: true };
 
 export function saveDeliveryLimit(db: Database, method: "post" | "history" | "replies", until: number): void {
   db.query(`INSERT INTO slack_delivery_limits(method, untilMs) VALUES (?, ?)
     ON CONFLICT(method) DO UPDATE SET untilMs = MAX(untilMs, excluded.untilMs)`).run(method, until);
+}
+
+/** A queued POST (including a definitive 429) can still be withdrawn before Slack receives it. */
+export function retireSupersededQuestion(db: Database, id: string): void {
+  db.query(`UPDATE slack_deliveries SET status = 'held', terminal = 1, text = NULL, reason = 'choice_superseded'
+    WHERE id = ? AND status = 'queued' AND EXISTS (SELECT 1 FROM slack_choice_prompts
+      WHERE deliveryId = slack_deliveries.id AND targetKind = 'attached' AND status = 'cancelled')`).run(id);
+}
+
+export function hasDeliveryTerminal(db: Database): boolean {
+  return Boolean(db.query("SELECT 1 FROM pragma_table_info('slack_deliveries') WHERE name = 'terminal'").get());
+}
+
+/** Safe for a second connection inspecting a live receiver: never resets an in-flight delivery. */
+export function initializeDeliveryRecovery(db: Database): void {
+  db.transaction(() => {
+    if (!hasDeliveryTerminal(db)) db.exec("ALTER TABLE slack_deliveries ADD COLUMN terminal INTEGER NOT NULL DEFAULT 0");
+    initializeChoiceStore(db);
+  }).immediate();
 }
 
 export class DeliveryStore {
@@ -33,7 +53,7 @@ export class DeliveryStore {
         channel TEXT NOT NULL, threadTs TEXT, text TEXT, createdAt INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'queued'
           CHECK(status IN ('queued', 'sending', 'uncertain', 'checking', 'sent', 'held')),
-        dueAt INTEGER NOT NULL DEFAULT 0, slackTs TEXT, reason TEXT, cursor TEXT
+        dueAt INTEGER NOT NULL DEFAULT 0, slackTs TEXT, reason TEXT, cursor TEXT, terminal INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS delivery_destination
         ON slack_deliveries(channel, threadTs, seq) WHERE status != 'sent';
@@ -44,6 +64,7 @@ export class DeliveryStore {
       );
       UPDATE slack_deliveries SET status = 'uncertain' WHERE status IN ('sending', 'checking');
     `);
+    initializeDeliveryRecovery(db);
   }
 
   queueDelivery(id: string, conversation: string, channel: string, threadTs: string | null, text: string): void {
@@ -65,7 +86,7 @@ export class DeliveryStore {
           )
           AND NOT EXISTS (
             SELECT 1 FROM slack_deliveries AS earlier
-            WHERE earlier.status != 'sent' AND earlier.channel = d.channel
+            WHERE earlier.status != 'sent' AND earlier.terminal = 0 AND earlier.channel = d.channel
               AND earlier.threadTs IS d.threadTs AND earlier.seq < d.seq
           )
         ORDER BY d.seq LIMIT 1
@@ -78,11 +99,22 @@ export class DeliveryStore {
     }).immediate();
   }
 
+  protected rejectQuestion(id: string, _reason: string): boolean {
+    return id.startsWith("attached-ask:");
+  }
+
   settleDelivery(id: string, result: DeliverySettlement): void {
     switch (result.kind) {
       case "sent":
-        this.#db.query(`UPDATE slack_deliveries SET status = 'sent', slackTs = ?, text = NULL
-          WHERE id = ? AND status IN ('sending', 'checking')`).run(result.ts, id);
+        this.#db.transaction(() => {
+          const claim = this.#db.query<{ status: string }, [string]>(
+            "SELECT status FROM slack_deliveries WHERE id = ? AND status IN ('sending', 'checking')",
+          ).get(id);
+          if (!claim) return;
+          this.#db.query("UPDATE slack_deliveries SET status = 'sent', slackTs = ?, text = NULL WHERE id = ?")
+            .run(result.ts, id);
+          activateChoicePromptOnSent(this.#db, id, result.ts, { reconciled: claim.status === "checking" });
+        }).immediate();
         return;
       case "retry":
         this.#db.transaction(() => {
@@ -91,6 +123,7 @@ export class DeliveryStore {
             WHERE id = ? AND status = 'sending'`).run(result.at, id);
           if (updated.changes > 0) {
             saveDeliveryLimit(this.#db, "post", result.at);
+            retireSupersededQuestion(this.#db, id);
           }
         }).immediate();
         return;
@@ -106,8 +139,17 @@ export class DeliveryStore {
         }).immediate();
         return;
       case "held":
-        this.#db.query(`UPDATE slack_deliveries SET status = 'held', reason = ?
-          WHERE id = ? AND status IN ('sending', 'checking')`).run(result.reason, id);
+        this.#db.transaction(() => {
+          const updated = this.#db.query(`UPDATE slack_deliveries SET status = 'held', reason = ?
+            WHERE id = ? AND status IN ('sending', 'checking')`).run(result.reason, id);
+          if (!updated.changes) return;
+          if (result.rejected && this.rejectQuestion(id, result.reason)) {
+            this.#db.query("UPDATE slack_deliveries SET terminal = 1 WHERE id = ?").run(id);
+            cancelChoicePrompt(this.#db, id);
+          } else {
+            this.#db.query("UPDATE slack_choice_prompts SET status = 'held' WHERE deliveryId = ? AND status = 'queued'").run(id);
+          }
+        }).immediate();
         return;
     }
   }

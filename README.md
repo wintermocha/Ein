@@ -4,7 +4,7 @@
 
 # project Ein
 
-**project Ein(아인)**은 Claude, Codex, Antigravity를 오가며 개발할 때 필요한 도구를 한곳에 모아 설치할 수 있게 만든 프로젝트입니다. 이름은 《카우보이 비밥》의 코기 아인에서 따왔습니다. [시스템 설계 운영 원칙](docs/OPERATING-PRINCIPLES.md)
+**project Ein(아인)**은 Claude, Codex, Antigravity를 오가며 개발할 때 필요한 도구를 한곳에 모아 설치할 수 있게 만든 프로젝트입니다. 이름은 《카우보이 비밥》의 코기 아인에서 따왔습니다. [시스템 설계 운영 원칙](docs/OPERATING-PRINCIPLES.md) · [아인의 행동 원칙](docs/AGENT-PRINCIPLES.md)
 
 ## 지금 쓸 수 있는 도구
 
@@ -31,7 +31,7 @@
 
 ## 에이전트 실행 흐름
 
-아인이 스스로 처리할 일, 사용자에게 결정을 요청할 때, 지출·삭제·제출을 실행하기 전에 확인할 내용은 [아인의 행동 원칙](docs/AGENT-PRINCIPLES.md)에 정리했습니다.
+아인이 직접 진행할 일과 사용자에게 확인할 기준, 지출이나 되돌리기 어려운 작업을 실행하기 전에 지킬 규칙은 [아인의 행동 원칙](docs/AGENT-PRINCIPLES.md)에 정리했습니다.
 
 ### 열려 있는 아인에 연결하기 · `ein slack connect`
 

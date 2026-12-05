@@ -353,17 +353,23 @@ test.each(["checks", "default verifier", "configured verifier", "Claude main", "
   }
 }, 20000);
 
-test("a worker's approval question returns to the lead even when the file check would pass", async () => {
+const exportQuestion = "1. 무료 미리보기  2. 12크레딧으로 내보내기\n비용 없이 확인할 수 있는 1번을 추천합니다. 어느 쪽으로 진행할까요?";
+const approvalRequest = JSON.stringify({ kind: "ask", question: exportQuestion });
+
+test.each([
+  { label: "approval question", output: approvalRequest },
+  { label: "fenced question", output: ["```json", approvalRequest, "```"].join("\n") },
+  { label: "plain text", output: "The file is ready." },
+])("a passing file check cannot approve a worker's $label", async ({ output }) => {
   const { folder, bin, success, connect, configFile } = sessionFixture();
   const config = JSON.parse(readFileSync(configFile, "utf8"));
   config.taskVerification = { enabled: true };
   writeFileSync(configFile, JSON.stringify(config));
   writeFileSync(join(folder, "quote.txt"), "12 credits");
-  const question = "1. 무료 미리보기  2. 12크레딧으로 내보내기\n비용 없이 확인할 수 있는 1번을 추천합니다. 어느 쪽으로 진행할까요?";
   writeFileSync(join(bin, "codex"), `#!${process.execPath}
 if (process.argv.includes("mcp")) { console.log("[]"); process.exit(0); }
 await Bun.stdin.text();
-const text = JSON.stringify({ kind: "ask", question: ${JSON.stringify(question)} });
+const text = ${JSON.stringify(output)};
 console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }));
 console.log(JSON.stringify({ type: "turn.completed" }));
 `, { mode: 0o700 });
@@ -378,14 +384,15 @@ console.log(JSON.stringify({ type: "turn.completed" }));
       goal: "Prepare an export", checks: [{ path: "quote.txt", contains: "12 credits" }],
     }))).trim();
     const escalation = readTurn(await next());
-    expect(escalation.message).toContain(question);
     const status = JSON.parse(await success(["slack", "task", "status", id]));
     expect(status.phase).toBe("escalated");
     expect(status.attempt).toBe(1);
+    expect(escalation.receipt).not.toBe(first.receipt);
+    if (output === approvalRequest) expect(escalation.message).toContain(exportQuestion);
     expect(receiver.posts).toEqual([]);
-    await success(["slack", "reply", escalation.receipt, question]);
+    await success(["slack", "reply", escalation.receipt, exportQuestion]);
     await receiver.complete();
-    expect(receiver.posts).toEqual([{ channel: first.channel, thread: first.thread, text: question }]);
+    expect(receiver.posts).toEqual([{ channel: first.channel, thread: first.thread, text: exportQuestion }]);
   } finally {
     receiver.child.kill("SIGTERM");
     await receiver.child.exited;

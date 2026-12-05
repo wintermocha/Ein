@@ -25,8 +25,8 @@ if (reviewer) {
     await Bun.write("result.txt", input.attempt === 1 ? "incomplete" : "ready");
   } else {
     if (input.attempt === 2 && input.feedback.includes("Count the inventory")) text = "Verified project answer";
-    text = JSON.stringify({ reply: text, evidence: ["internal inventory observation"] });
   }
+  text = JSON.stringify({ reply: text, evidence: ["internal inventory observation"] });
 }
 if (runner === "claude") console.log(text);
 else if (runner === "omo") console.log(JSON.stringify({ type: "message_end", message: {

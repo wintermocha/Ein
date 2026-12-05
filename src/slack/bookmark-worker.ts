@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import ky, { type KyInstance } from "ky";
 import { z } from "zod";
 import type { BookmarkStore, BookmarkWork } from "./bookmark-store";
 import type { Config } from "../config";
 import { redactCredentials } from "../redaction";
 import { snifferEnvironment } from "../memory/sniffer";
+import { retryAfterMs } from "./api-limits";
 
 const slackTs = z.string().regex(/^\d+\.\d{1,6}$/u);
 const reactedMessage = z.object({
@@ -92,18 +94,32 @@ export async function processBookmarks(store: BookmarkStore, config: Config, con
       } else store.finish(work, `${work.project} 프로젝트 기억에 결정을 저장했습니다.`);
       continue;
     }
+    const remaining = store.lookupLimit() - Date.now();
+    if (remaining > 0) {
+      // A local memory save can become ready while Slack lookups are rate limited.
+      await delay(Math.min(remaining, 1_000), undefined, { signal }).catch(error => {
+        if (!signal.aborted) throw error;
+      });
+      continue;
+    }
     const response = await (connection.http ?? ky).get("https://slack.com/api/reactions.get", {
       searchParams: { channel: work.channel, timestamp: work.itemTs },
       headers: { Authorization: "Bearer " + connection.botToken }, redirect: "error",
-      timeout: 10_000, retry: { limit: 2, maxRetryAfter: 15_000 }, signal,
-      hooks: { afterResponse: [async (_request, _options, response) => {
-        if (response.ok && rateLimited.safeParse(await response.json()).success) {
-          return new Response(null, { status: 429, headers: response.headers });
-        }
-      }] },
-    }).json<unknown>().catch(() => null);
+      timeout: 10_000, retry: { limit: 2, statusCodes: [408, 500, 502, 503, 504] }, signal,
+      throwHttpErrors: status => status !== 429 && status >= 400,
+      hooks: { beforeRetry: [() => store.lookupLimit() > Date.now() ? ky.stop : undefined] },
+    }).catch(() => null);
     if (signal.aborted) return;
-    const result = reactedMessage.safeParse(response);
+    // ky.stop keeps this lookup pending if a sibling worker received a 429 during backoff.
+    if (response === undefined) continue;
+    const raw: unknown = response?.ok ? await response.json().catch(() => null) : null;
+    if (response && !response.ok) await response.body?.cancel();
+    if (signal.aborted) return;
+    if (response && (response.status === 429 || rateLimited.safeParse(raw).success)) {
+      store.deferLookup(Date.now() + retryAfterMs(response));
+      continue;
+    }
+    const result = reactedMessage.safeParse(raw);
     const message = result.success && result.data.channel === work.channel && result.data.message;
     if (!message || message.ts !== work.itemTs || (message.user ?? message.bot_profile?.user_id) !== config.botUser) {
       store.finish(work, "북마크한 아인 답변을 읽을 수 없습니다. 원문을 확인한 뒤 북마크를 다시 달아 주세요.");

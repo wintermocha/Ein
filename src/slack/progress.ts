@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import ky, { type KyInstance } from "ky";
 import { z } from "zod";
 import { redactCredentials } from "../redaction";
+import { retryAfterMs } from "./api-limits";
 import type {
   PostOutcome,
   ProgressAction,
@@ -79,9 +80,7 @@ function connection(options: Pick<ProgressOptions, "botToken" | "signal">) {
 }
 
 function parseRetryAfterMs(response: Response): number {
-  const raw = response.headers.get("retry-after");
-  const seconds = raw !== null && /^\d+$/.test(raw) ? Number(raw) : 60;
-  return Math.min(3_600, Math.max(1, seconds)) * 1_000;
+  return Math.min(3_600_000, retryAfterMs(response));
 }
 
 function isRateLimitCode(code: string): boolean {
@@ -100,7 +99,7 @@ async function addReaction(
     });
     if (response.status === 429) {
       await response.body?.cancel();
-      return { kind: "rate_limited", retryAfterMs: parseRetryAfterMs(response) };
+      return { kind: "rate_limited", retryAfterMs: retryAfterMs(response) };
     }
     if (!response.ok) {
       await response.body?.cancel();
@@ -112,7 +111,7 @@ async function addReaction(
     if (!failure.success) return { kind: "retry" };
     const code = failure.data.error;
     if (code === "already_reacted") return { kind: "done" };
-    if (isRateLimitCode(code)) return { kind: "rate_limited", retryAfterMs: parseRetryAfterMs(response) };
+    if (isRateLimitCode(code)) return { kind: "rate_limited", retryAfterMs: retryAfterMs(response) };
     if (reactionPermanentErrors.has(code)) return { kind: "failed" };
   } catch {
     // Transient network errors never abort the receiver or main work.
@@ -315,7 +314,7 @@ export async function stepProgress(options: ProgressOptions): Promise<boolean> {
   }
 }
 
-function waitForWake(events: EventEmitter, waitMs: number, signal: AbortSignal): Promise<void> {
+export function waitForWake(events: EventEmitter, waitMs: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   return new Promise(resolve => {
     const done = () => {

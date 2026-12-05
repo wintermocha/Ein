@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { z } from "zod";
 import { installFixtureHerdr } from "./fixtures/attached-herdr";
+import { ReceiverState } from "../src/state";
+import { taskSpec } from "../src/orchestrator/task-spec";
 
 const cli = join(import.meta.dir, "../src/cli.ts");
 const wire = join(import.meta.dir, "fixtures/attached-slack.ts");
@@ -53,6 +56,7 @@ function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.", agentE
     };
     const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", wire, cli, "slack", "connect", ...target], {
       cwd: folder, env: { ...env, FIXTURE: folder, FIXTURE_ROOT_TEXT: rootText, FIXTURE_PARALLEL: parallel ? "1" : "",
+        FIXTURE_MANUAL_EVENTS: agentEnv.FIXTURE_MANUAL_EVENTS ?? "",
         EIN_APP_TOKEN: "xapp-test", EIN_BOT_TOKEN: "xoxb-test" },
       stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 12000, killSignal: "SIGKILL",
       ipc(message: unknown) {
@@ -92,6 +96,105 @@ function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.", agentE
     watchChannels: ["CPROJECT"], otherUserReplyRate: { CPROJECT: 1 }, stateFile: "state.sqlite" }));
   return { folder, bin, run, success, connect, configFile: env.EIN_CONFIG };
 }
+
+function seedHeldReview(folder: string) {
+  const session = JSON.stringify(["UOWNER", folder, "session:lead"]);
+  const stateFile = join(folder, "state.sqlite");
+  const state = new ReceiverState(stateFile, "TTEST", "UBOT", { session });
+  try {
+    const inbox = state.inbox!;
+    const source = { channel: "DCHOICE", threadTs: null, user: "UOWNER" };
+    const original = inbox.enqueue({ ...source, key: "inspect", ts: "1810000000.0", text: "Inspect changes" });
+    expect(inbox.claim(true)?.receipt).toBe(original);
+    const task = inbox.tasks.delegate(original, taskSpec.parse({ goal: "Inspect", criteria: ["Reviewed"] }), folder, "codex");
+    inbox.tasks.escalate(task, 1, "choose area");
+    const review = inbox.claim(true)!;
+    inbox.ask(review.receipt, "Review all?", { mode: "yesno" }, source.user);
+    const item = state.jobs.claimDelivery(Date.now())!;
+    state.jobs.settleDelivery(item.id, { kind: "held", reason: "delivery_unconfirmed" });
+    const ts = "1810000001.000000";
+    const receipt = inbox.enqueue({ ...source, threadTs: ts, key: "decision", ts: "1810000002.0", text: "Review all" });
+    expect(inbox.claim(true)).toBeUndefined();
+    writeFileSync(join(folder, "choice-history.json"), JSON.stringify({ ts, user: "UBOT", metadata: {
+      event_type: "ein_delivery", event_payload: { delivery_id: createHash("sha256").update("ein-delivery-v1\0" + item.id).digest("hex") },
+    } }));
+    return { session, stateFile, task, receipt, original };
+  } finally { state.close(); }
+}
+
+test("offline slack recheck confirms only the selected session and defers review inheritance until that session returns", () => {
+  const { folder, configFile } = sessionFixture();
+  try {
+    const { session, stateFile, receipt, original } = seedHeldReview(folder);
+    const recheck = (name: string) => Bun.spawnSync([process.execPath, "--no-env-file", "--preload", wire, cli, "slack", "recheck"], {
+      cwd: folder, env: { HOME: folder, EIN_CONFIG: configFile, EIN_AGENT_SESSION: name, EIN_BOT_TOKEN: "xoxb-test",
+        EIN_SNIFFER_DELEGATION: "none", FIXTURE: folder }, timeout: 4000,
+    });
+    expect(recheck("other").stdout.toString()).toContain("재확인할 선택지 질문이 없습니다");
+    const result = recheck("lead");
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stdout.toString()).toContain("게시 확인 1건");
+    const state = new ReceiverState(stateFile, "TTEST", "UBOT", { session });
+    try {
+      expect(state.inbox!.claim(true)).toBeUndefined();
+      expect(state.choices!.catchUpOwnedPrompts()).toBe(true);
+      expect(state.inbox!.claim(true)?.receipt).toBe(receipt);
+      state.inbox!.reply(receipt, "reviewed");
+      expect(state.jobs.claimDelivery(Date.now())?.id).toBe("attached:" + original);
+    } finally { state.close(); }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("slack recheck on a running connection resumes a held review and the final reply closes its original delivery", async () => {
+  const { folder, connect, success } = sessionFixture();
+  let receiver: ReturnType<typeof connect> | undefined;
+  try {
+    const { task, receipt } = seedHeldReview(folder);
+    receiver = connect(undefined, 1);
+    await receiver.ready();
+    expect(await success(["slack", "recheck"])).toContain("게시 확인 1건");
+    const decision = readTurn(await success(["slack", "next", "--session", "lead"]));
+    expect(decision.receipt).toBe(receipt);
+    expect(decision.message).toBe("Review all");
+    await success(["slack", "reply", receipt, "reviewed"]);
+    await receiver.complete();
+    expect(JSON.parse(await success(["slack", "task", "status", task])).delivery).toBe("sent");
+    expect(receiver.posts).toEqual([{ channel: "DCHOICE", text: "reviewed" }]);
+  } finally {
+    receiver?.child.kill("SIGTERM");
+    await receiver?.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 16000);
+
+test("slack ask posts an O/X question, accepts the owner's click and returns a fresh reply receipt", async () => {
+  const { folder, connect, success } = sessionFixture("Choose a target", { FIXTURE_MANUAL_EVENTS: "1" });
+  const receiver = connect(undefined, 2);
+  try {
+    await receiver.ready();
+    const next = () => success(["slack", "next", "--session", "lead"]);
+    const first = readTurn(await next());
+    await success(["slack", "ask", first.receipt, "--stdin"],
+      JSON.stringify({ question: "Deploy xoxb-private?", mode: "yesno", options: ["now", "later"] }));
+    await receiver.waitFor(() => receiver.reactions.some(row => row.name === "x"));
+    const choices = receiver.reactions.filter(row => row.name !== "eyes");
+    expect(choices.map(row => row.name)).toEqual(["o", "x"]);
+    const ts = choices[0]!.timestamp;
+    receiver.child.send({ id: "decision", event: { type: "reaction_added", user: "UOWNER", item_user: "UBOT", reaction: "x",
+      event_ts: "1810000030.000000", item: { type: "message", channel: first.channel, ts } } });
+    const answer = readTurn(await next());
+    expect(answer.message).toBe('[이모지 선택] 질문: "Deploy [REDACTED]?" / 선택: X (later)');
+    expect(answer.receipt).not.toBe(first.receipt);
+    await success(["slack", "reply", answer.receipt, "Postponed"]);
+    await receiver.complete();
+    expect(receiver.posts).toEqual(["Deploy [REDACTED]?\n\n:o: now\n:x: later", "Postponed"].map(text =>
+      ({ channel: first.channel, thread: first.thread, text })));
+  } finally {
+    receiver.child.kill("SIGTERM");
+    await receiver.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 16000);
 
 test("an attached lead recovers a Slack turn and delegates a follow-up in the same thread only while enabled", async () => {
   const { folder, bin, run, success, connect } = sessionFixture();

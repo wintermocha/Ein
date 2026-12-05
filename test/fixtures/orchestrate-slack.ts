@@ -25,7 +25,11 @@ async function localSlack(input: RequestInfo | URL, init?: RequestInit): Promise
   switch (pathname) {
     case "/api/auth.test": return Response.json({ ok: true, team_id: "TTEST", user_id: "UBOT" });
     case "/api/apps.connections.open": return Response.json({ ok: true, url });
-    case "/api/conversations.history": return Response.json({ ok: true, messages: [] });
+    case "/api/conversations.history":
+      if (phase === "choice-recheck" && searchParams.has("include_all_metadata")) {
+        return Response.json({ ok: true, messages: [JSON.parse(readFileSync(join(sandbox, "question-receipt.json"), "utf8"))] });
+      }
+      return Response.json({ ok: true, messages: [] });
     case "/api/conversations.replies": {
       if (searchParams.get("include_all_metadata") !== "true") {
         const oldest = searchParams.get("oldest")!;
@@ -72,7 +76,7 @@ async function localSlack(input: RequestInfo | URL, init?: RequestInit): Promise
       // Slack accepted the message, but the process never sees the response.
       if (phase === "recover") process.exit(43);
       setImmediate(() => process.kill(process.pid, "SIGTERM"));
-      return Response.json({ ok: true, channel, ts });
+      return Response.json({ ok: true, channel: body.channel, ts });
     }
     default: throw Error("Unexpected fixture Slack method");
   }
@@ -83,6 +87,10 @@ installLocalSlack({
   fetch: localSlack,
   connected(receive) {
     receive({ type: "hello", connection_info: { app_id: "AEIN" } });
+    if (phase === "choice-recheck") {
+      log("connected.jsonl", true);
+      return;
+    }
     if (phase === "recover") return; // The first delivery was acknowledged before the crash.
     const event = (id: string, message: unknown) => receive({
       type: "events_api", envelope_id: id,

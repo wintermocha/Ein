@@ -125,8 +125,8 @@ export class VerificationStore {
       const spec = taskSpec.parse(JSON.parse(row.spec));
       const artifact = spec.mode === "write" ? "\n작업 브랜치: codex/ein-task-" + id : "";
       const context = "\n\nTask Verification " + id + " · " + attempt + "차 · " + spec.goal + artifact + "\n" + redactCredentials(reason);
-      this.db.query(`INSERT INTO attached_inbox(session, key, channel, threadTs, text, receipt)
-        SELECT session, ?, channel, threadTs, text || ?, ? FROM attached_inbox WHERE receipt = ?`)
+      this.db.query(`INSERT INTO attached_inbox(session, key, channel, threadTs, user, text, receipt)
+        SELECT session, ?, channel, threadTs, user, text || ?, ? FROM attached_inbox WHERE receipt = ?`)
         .run("task-review:" + id, context, receipt, row.receipt);
       this.db.query("UPDATE attached_inbox SET text = NULL WHERE receipt = ?").run(row.receipt);
     })();
@@ -143,6 +143,35 @@ export class VerificationStore {
   deliveryReceipt(receipt: string) {
     return this.db.query<{receipt: string}, [string, string]>(
       "SELECT receipt FROM verified_tasks WHERE session = ? AND escalation = ?").get(this.session, receipt)?.receipt ?? receipt;
+  }
+
+  isEscalationReceipt(receipt: string): boolean {
+    return this.deliveryReceipt(receipt) !== receipt;
+  }
+
+  /** Only the session offering the next turn may take over a failed review question. */
+  recoverCancelledQuestions(): void {
+    const failed = this.db.query<{ task: string; promptId: number; sourceReceipt: string; question: string }, [string]>(
+      `SELECT t.id AS task, p.id AS promptId, p.sourceReceipt, p.question FROM verified_tasks t
+        JOIN slack_choice_prompts p ON p.sourceReceipt = t.escalation AND p.targetId = t.session
+        WHERE t.session = ? AND t.phase = 'escalated' AND p.targetKind = 'attached' AND p.status = 'cancelled'`).all(this.session);
+    for (const row of failed) {
+      const receipt = randomUUID();
+      const notice = `\n\n검수 작업 ${row.task}의 선택지 질문에 응답할 수 없습니다. 요청을 확인해 답해 주세요.\n${row.question}`;
+      this.db.query(`INSERT INTO attached_inbox(session, key, channel, threadTs, user, text, receipt)
+        SELECT session, ?, channel, threadTs, user, COALESCE(text, '') || ?, ? FROM attached_inbox
+        WHERE session = ? AND receipt = ?`)
+        .run("task-review:choice:" + row.promptId, notice, receipt, this.session, row.sourceReceipt);
+      this.rebindEscalation(row.sourceReceipt, receipt);
+    }
+  }
+
+  rebindEscalation(previous: string, receipt: string): void {
+    const updated = this.db.query(`UPDATE verified_tasks SET escalation = ?
+      WHERE session = ? AND escalation = ? AND phase = 'escalated'`).run(receipt, this.session, previous);
+    if (updated.changes !== 1) throw new SetupError("검수 작업에 연결된 Slack 요청을 찾을 수 없습니다.");
+    this.db.query("UPDATE attached_inbox SET text = NULL WHERE session = ? AND receipt = ?").run(this.session, previous);
+    this.progress?.suppress("attached:" + receipt);
   }
 
   status(id: string) {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { redactCredentials } from "../redaction";
+import { getApiLimit, initializeApiLimits, saveApiLimit } from "./api-limits";
 
 export type ProgressPhase = "received" | "running" | "rework" | "verifying" | "held" | "completed";
 export type ProgressLimitMethod = "reactions.add" | "chat.postMessage" | "chat.update" | "reconcile";
@@ -141,6 +142,7 @@ export class ProgressStore {
   constructor(db: Database, installationId: string) {
     this.#db = db;
     this.#installationId = installationId;
+    initializeApiLimits(db);
     db.exec(`
       CREATE TABLE IF NOT EXISTS slack_progress (
         id INTEGER PRIMARY KEY,
@@ -170,6 +172,10 @@ export class ProgressStore {
         method TEXT PRIMARY KEY,
         untilMs INTEGER NOT NULL
       );
+      INSERT INTO slack_api_limits(method, untilMs)
+        SELECT method, untilMs FROM slack_progress_limits WHERE method = 'reactions.add'
+        ON CONFLICT(method) DO UPDATE SET untilMs = MAX(untilMs, excluded.untilMs);
+      DELETE FROM slack_progress_limits WHERE method = 'reactions.add';
       UPDATE slack_progress SET statusState = 'uncertain' WHERE statusState = 'posting';
     `);
   }
@@ -213,7 +219,7 @@ export class ProgressStore {
           .all(nowMs)
           .map(row => row.method),
       );
-      if (!limited.has("reactions.add")) {
+      if (getApiLimit(this.#db, "reactions.add") <= nowMs) {
         const reaction = this.#db.query<{ key: string; channel: string; messageTs: string; attempts: number }, [string, number]>(`
           SELECT key, channel, messageTs, reactionAttempts AS attempts
           FROM slack_progress
@@ -298,7 +304,7 @@ export class ProgressStore {
       "SELECT MIN(reactionDueAt) AS dueAt FROM slack_progress WHERE scope = ? AND suppressed = 0 AND reactionStatus = 'pending'",
     ).get(scope);
     if (reaction && reaction.dueAt !== null) {
-      consider(Math.max(reaction.dueAt, limits.get("reactions.add") ?? 0));
+      consider(Math.max(reaction.dueAt, getApiLimit(this.#db, "reactions.add")));
     }
     const uncertain = this.#db.query<{ dueAt: number }, [string]>(
       "SELECT MIN(statusDueAt) AS dueAt FROM slack_progress WHERE scope = ? AND suppressed = 0 AND statusState = 'uncertain'",
@@ -341,7 +347,7 @@ export class ProgressStore {
       case "rate_limited": {
         const until = nowMs + outcome.retryAfterMs;
         this.#db.transaction(() => {
-          this.saveLimit("reactions.add", until);
+          saveApiLimit(this.#db, "reactions.add", until);
           this.#db.query(`
             UPDATE slack_progress SET reactionDueAt = ? WHERE key = ? AND reactionStatus = 'pending'
           `).run(until, key);

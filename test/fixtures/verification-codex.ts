@@ -13,6 +13,7 @@ const runner = basename(process.argv[1]!);
 appendFileSync(join(home, "calls"), JSON.stringify({ runner, model, sandbox, reviewer, attempt: input.attempt }) + "\n");
 let text = "Unverified worker claim";
 if (reviewer) {
+  if (process.argv.includes("--append-system-prompt") || (runner === "codex" && process.argv.at(-1) !== "-")) process.exit(6);
   const tools = process.argv[process.argv.indexOf("--tools") + 1];
   if (runner === "claude" ? tools !== "Read,Grep,Glob" : runner === "omo" ? tools !== "read,grep,find,ls" : sandbox !== "read-only") process.exit(5);
   const met = input.answer === "Verified project answer" && input.attempt === 2 && input.request.includes("inventory");

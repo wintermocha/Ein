@@ -379,11 +379,14 @@ console.log(JSON.stringify({ type: "turn.completed" }));
     await receiver.ready();
     const prompt = await next();
     expect(prompt).toContain(await Bun.file(join(import.meta.dir, "../docs/AGENT-PRINCIPLES.md")).text());
+    expect(prompt).not.toContain("grants no approval");
     const first = readTurn(prompt);
     const id = (await success(["slack", "delegate", first.receipt, "--stdin"], JSON.stringify({
       goal: "Prepare an export", checks: [{ path: "quote.txt", contains: "12 credits" }],
     }))).trim();
-    const escalation = readTurn(await next());
+    const reviewPrompt = await next();
+    expect(reviewPrompt).toContain("grants no approval");
+    const escalation = readTurn(reviewPrompt);
     const status = JSON.parse(await success(["slack", "task", "status", id]));
     expect(status.phase).toBe("escalated");
     expect(status.attempt).toBe(1);

@@ -40,18 +40,19 @@ export class TaskRunner {
           'If an owner decision or approval is needed, leave that action pending and return only {"kind":"ask","question":"..."} instead of a completed result.',
           JSON.stringify(inputs),
         ].join("\n") });
-      this.store.markVerifying(task);
-      this.wake();
       const revision = await snapshot(task, cwd, this.signal);
       const candidate = parseWorkerResult(output);
       receipt = { revision: revision || null, checks: [], ...(memory ? {
         memoryHash: createHash("sha256").update(memory).digest("hex"),
       } : {}) };
       if (!candidate) {
-        if (task.spec.criteria.length) return this.rework(task, '답변과 근거를 {"reply":"…","evidence":["…"]} JSON으로 제출하세요.', receipt);
+        if (task.spec.criteria.length) return this.rework(task,
+          '완료했으면 {"reply":"…","evidence":["…"]}, 사용자 결정이 필요하면 {"kind":"ask","question":"…"} JSON으로 제출하세요.', receipt);
         return this.store.escalate(task.id, task.attempt, "워커 응답에서 완료 여부를 확인할 수 없습니다. 작업 상태와 승인 필요 여부를 확인하세요.", receipt);
       }
       if ("kind" in candidate) return this.store.escalate(task.id, task.attempt, candidate.question, receipt);
+      this.store.markVerifying(task);
+      this.wake();
       const review = await reviewWorkspace(cwd, revision, this.signal);
       cleanup = review.close;
       const evidence = await inspectChecks(review.cwd, task.spec.checks);

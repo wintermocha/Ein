@@ -101,9 +101,10 @@ async function workerArgs({ purpose, runner, model, effort, cwd, signal, access 
       } catch { throw new SetupError("Could not verify the worker's Codex MCP configuration."); }
       const sandbox = access ? ["--sandbox", access === "read" ? "read-only" : "workspace-write"] : [];
       const reasoning = effort ? ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`] : [];
+      // Codex appends stdin to a positional user prompt. Claude and OMO append the principles to their system prompt.
       return ["exec", ...modelArgs, ...reasoning, ...isolation, ...sandbox, "--ephemeral", "--skip-git-repo-check", "--json",
         "-c", "mcp_servers={" + overrides + "}", "-c", 'shell_environment_policy.set.EIN_SNIFFER_DELEGATION="none"',
-        purpose === "task" ? agentPrinciples : "-"];
+        "--", purpose === "task" ? agentPrinciples : "-"];
     }
     case "claude": return ["--print", ...modelArgs, ...appendedPrompt, ...(access === "read" ? ["--tools", "Read,Grep,Glob"] : []),
       "--output-format", "text", "--no-session-persistence", "--strict-mcp-config", "--safe-mode"];

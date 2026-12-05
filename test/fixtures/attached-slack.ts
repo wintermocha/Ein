@@ -1,4 +1,5 @@
 import { installLocalSlack } from "./cli-slack-wire";
+import { join } from "node:path";
 
 const url = "wss://attached.invalid/";
 const channel = "CPROJECT";
@@ -18,6 +19,9 @@ installLocalSlack({
     });
     sendEvent("outsider", { type: "app_mention", user: "UOTHER", ts: "1810000000.000000", text: "<@UBOT> other user's task" });
     sendEvent("root", { type: "app_mention", user: "UOWNER", ts: rootTs, text: process.env.FIXTURE_ROOT_TEXT ?? "<@UBOT> Stand by for the inventory." });
+    if (process.env.FIXTURE_MANUAL_EVENTS) {
+      process.once("message", (input: { id: string; event: object }) => sendEvent?.(input.id, input.event));
+    }
     if (process.env.FIXTURE_PARALLEL) {
       sendEvent("next-root", { type: "app_mention", user: "UOWNER", ts: "1810000010.000001", text: "<@UBOT> Independent request" });
     }
@@ -34,6 +38,10 @@ installLocalSlack({
       case "/api/conversations.replies": {
         const includeMeta = new URL(request.url).searchParams.get("include_all_metadata") === "true";
         if (!includeMeta) return Response.json({ ok: true, messages: [] });
+        if (new URL(request.url).searchParams.get("channel") === "DCHOICE" && process.env.FIXTURE) {
+          const history = Bun.file(join(process.env.FIXTURE, "choice-history.json"));
+          if (await history.exists()) return Response.json({ ok: true, messages: [await history.json()] });
+        }
         const thread = new URL(request.url).searchParams.get("ts");
         return Response.json({
           ok: true,
@@ -61,16 +69,16 @@ installLocalSlack({
           const ts = (1810000100 + statusSeq).toFixed(6);
           statusPosts.push({ ts, thread_ts: body.thread_ts, metadata: body.metadata, text: body.text });
           process.send?.({ kind: "status_post", channel: body.channel, thread: body.thread_ts, text: body.text, ts });
-          return Response.json({ ok: true, channel, ts });
+          return Response.json({ ok: true, channel: body.channel, ts });
         }
         process.send?.({ channel: body.channel, thread: body.thread_ts, text: body.text });
         posts++;
         const ts = (1810000000 + posts).toFixed(6);
-        if (posts <= 2) {
+        if (!process.env.FIXTURE_MANUAL_EVENTS && body.channel === channel && posts <= 2) {
           const text = posts === 1 ? "Count ready items" : "Confirm the handoff";
           sendEvent?.("followup-" + posts, { type: "message", user: "UOWNER", ts, thread_ts: rootTs, text });
         }
-        return Response.json({ ok: true, channel, ts: (1810000020 + posts).toFixed(6) });
+        return Response.json({ ok: true, channel: body.channel, ts: (1810000020 + posts).toFixed(6) });
       }
       default: throw new Error("Unexpected fixture Slack method");
     }

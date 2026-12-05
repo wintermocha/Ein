@@ -83,6 +83,7 @@ function makePrompt(request: TurnRequest, resultFile: string, thread: readonly T
     ...threadLines(request.threadWindow, thread, resultFile),
     `Registered project IDs: ${oneLine(projects)}`,
     `Choose exactly one result object from these forms: ${choices.join(" or ")}`,
+    'For an ask with emoji options, add "choices":{"mode":"single" or "multi","options":["first","second"]} with 2–9 labels, or "choices":{"mode":"yesno"} with two optional labels in "options".',
     `When finished use your file tools to write UTF-8 JSON {"jobId":${jobId},"attempt":${attempt},"result":<chosen object>} to a temporary file beside resultFile, then atomically rename it to the exact resultFile shown above. Ein reads that file to complete this turn.`,
     inputFrame,
   ].join("\n");

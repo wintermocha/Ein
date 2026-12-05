@@ -1,9 +1,11 @@
 import { z } from "zod";
 import type { SessionRef } from "../herdr/runners";
 
+export const ownerQuestion = z.strictObject({ kind: z.literal("ask"), question: z.string().trim().min(1).max(40_000) });
+
 export const turnResultSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("assign"), project: z.string().min(1) }),
-  z.strictObject({ kind: z.literal("ask"), question: z.string().trim().min(1).max(40_000) }),
+  ownerQuestion,
   z.strictObject({ kind: z.literal("reply"), text: z.string().trim().min(1).max(40_000) }),
   z.strictObject({ kind: z.literal("escalate"), reason: z.string().trim().min(1).max(40_000) }),
 ]);

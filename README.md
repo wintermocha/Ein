@@ -4,7 +4,7 @@
 
 # project Ein
 
-**project Ein(아인)**은 Claude, Codex, Antigravity를 오가며 개발할 때 필요한 도구를 한곳에 모아 설치할 수 있게 만든 프로젝트입니다. 이름은 《카우보이 비밥》의 코기 아인에서 따왔습니다.
+**project Ein(아인)**은 Claude, Codex, Antigravity를 오가며 개발할 때 필요한 도구를 한곳에 모아 설치할 수 있게 만든 프로젝트입니다. 이름은 《카우보이 비밥》의 코기 아인에서 따왔습니다. [시스템 설계 운영 원칙](docs/OPERATING-PRINCIPLES.md)
 
 ## 지금 쓸 수 있는 도구
 

@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { JobQueue } from "./orchestrator/job-queue";
 import { AttachedInbox } from "./slack/attached-inbox";
+import type { ChoiceStore } from "./slack/choice-store";
 import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
 import { jobCorrectionCommand } from "./slack/job-correction-command";
 import { ProgressStore } from "./slack/progress-store";
@@ -35,12 +36,13 @@ export class ReceiverState {
   readonly jobs: JobQueue;
   readonly inbox?: AttachedInbox;
   readonly bookmarks?: BookmarkStore;
+  readonly choices?: ChoiceStore;
   readonly voice: VoiceStore;
   readonly progress?: ProgressStore;
   #closed = false;
 
   constructor(path: string, private readonly team: string, botUser: string,
-    private readonly mode: "listen" | "orchestrate" | { readonly session: string } = "listen") {
+    private readonly mode: "listen" | "orchestrate" | { readonly session: string } = "listen", blockedUsers: readonly string[] = []) {
     if (path !== ":memory:") prepareStateFile(path);
     this.#db = new Database(path, { strict: true });
     try {
@@ -64,7 +66,13 @@ export class ReceiverState {
         this.jobs.setProgress(this.progress);
         this.bookmarks = new BookmarkStore(this.#db, this.jobs);
       }
-      if (typeof mode === "object") this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session, this.progress);
+      if (typeof mode === "object") {
+        this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session, this.progress);
+        this.choices = this.inbox.createChoiceStore();
+      } else if (mode === "orchestrate") {
+        this.choices = this.jobs.createChoiceStore();
+      }
+      this.choices?.setReactionPolicy({ botUser, blockedUsers });
       // A confirmed Slack post is authoritative even if the corresponding Socket Mode echo is lost.
       this.#db.exec(`CREATE TRIGGER IF NOT EXISTS track_confirmed_delivery AFTER UPDATE OF status ON slack_deliveries
         WHEN NEW.status = 'sent' AND OLD.status != 'sent' BEGIN
@@ -95,6 +103,7 @@ export class ReceiverState {
     };
     const { track, inbound } = route(event, policy, {
       ownsThread,
+      mayBufferReaction: (channel, itemTs, user, emoji) => this.choices?.mayBufferReaction(channel, itemTs, user, emoji) ?? false,
       parentOf: (channel, ts) => this.#db.query<{ readonly threadTs: string }, [string, string]>(
         "SELECT threadTs FROM bot_posts WHERE channel = ? AND ts = ?",
       ).get(channel, ts)?.threadTs,
@@ -145,8 +154,13 @@ export class ReceiverState {
   private deliverInbound(inbound: NonNullable<RoutedEvent["inbound"]>, policy: Policy & BookmarkPolicy): "command" | void {
     const { key, channel, source, user, text, ts } = inbound;
     if (user === policy.ownerUser && this.bookmarks?.consume(inbound, policy)) return "command";
+    if (inbound.reaction) {
+      this.choices?.consumeReaction({ eventKey: key, channel, user, eventTs: ts,
+        itemTs: inbound.reaction.itemTs, reaction: inbound.reaction.name });
+      return;
+    }
     if (this.inbox && source !== "reaction" && user === policy.ownerUser) {
-      this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, ts, text });
+      this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, ts, user, text });
     }
     if (this.mode === "orchestrate" && source !== "reaction" && inbound.allowReply) {
       const threadTs = source === "dm" ? null : inbound.threadTs;

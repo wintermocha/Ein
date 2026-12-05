@@ -28,11 +28,12 @@ afterEach(async () => {
 });
 
 async function jobs(verb: string, id: number) {
-  if (!peer) throw new Error("Missing Slack fixture");
-  const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", "./test/fixtures/sdk-slack-redirect.ts",
+  const preload = peer ? "sdk-slack-redirect" : "orchestrate-slack";
+  const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", `./test/fixtures/${preload}.ts`,
     "src/cli.ts", "jobs", verb, String(id)], {
     env: { HOME: dir, PATH: dir, EIN_CONFIG: join(dir, "config.json"), EIN_BOT_TOKEN: "xoxb-fixture",
-      EIN_TEST_SLACK_API: peer.apiUrl, NODE_EXTRA_CA_CERTS: peer.caFile },
+      ...(peer ? { EIN_TEST_SLACK_API: peer.apiUrl, NODE_EXTRA_CA_CERTS: peer.caFile } :
+        { FIXTURE_PHASE: "choice-recheck", FIXTURE_ROOT: dir }) },
     stdout: "pipe", stderr: "pipe", timeout: 5000,
   });
   const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
@@ -145,12 +146,13 @@ test("a DM recheck keeps the hold and its reason when the receipt is in another 
   expect(state.jobs.claimDelivery(Date.now())).toBeNull();
 });
 
-test("agent holds, held questions and another receiver's held reply are never reconciled", async () => {
+test("agent holds, explicitly rejected questions and another receiver's held reply are never reconciled", async () => {
   enqueue(1);
   state.jobs.hold(1, 0, "Session disappeared");
   enqueue(2);
-  state.jobs.ask(2, 0, "private question");
-  holdOutgoing();
+  state.jobs.ask(2, 0, "private question", { mode: "yesno" });
+  const question = state.jobs.claimDelivery(Date.now())!;
+  state.jobs.settleDelivery(question.id, { kind: "held", reason: "channel_not_found", rejected: true });
   enqueue(3, null);
   state.jobs.answer(3, 0, "private original reply");
   holdOutgoing();
@@ -197,3 +199,38 @@ test("a throttled recheck waits for the persisted read limit, then resumes on th
     .toEqual([["GET", null], ["GET", "page-two"], ["GET", "page-two"]]);
   expect((await jobs("show", 1)).output).toContain("답장 전송 완료");
 });
+
+for (const format of ["legacy", "choices"] as const) {
+  test(`confirming a ${format} question preserves other POST claims and routes already queued replies to the original DM`, async () => {
+    enqueue(1, null);
+    state.jobs.ask(1, 0, "pick", format === "choices" ? { mode: "yesno" } : undefined);
+    const held = holdOutgoing();
+    const reply = { key: "thread-reply", conversation: "new DM thread", channel: "DROOM", threadTs: posted,
+      source: "dm-thread", ts: "1700000002.000001", text: "confirmed", user: config.ownerUser };
+    state.jobs.enqueue(reply);
+    state.jobs.enqueue({ ...reply, key: "unrelated", conversation: "old DM thread", threadTs: thread, text: "independent" });
+    expect(state.jobs.ready()).toEqual([]);
+    state.jobs.queueDelivery("in-flight", "another", "DOTHER", null, "busy");
+    expect(state.jobs.claimDelivery(Date.now())?.id).toBe("in-flight");
+    using db = new Database(join(dir, config.stateFile));
+    if (format === "legacy") {
+      db.exec(`DROP TABLE slack_choice_seed_reactions; DROP TABLE slack_choice_confirmations;
+        DROP TABLE slack_choice_early_reactions; DROP TABLE slack_choice_prompts;
+        ALTER TABLE slack_deliveries DROP COLUMN terminal`);
+    }
+    writeFileSync(join(dir, "question-receipt.json"), JSON.stringify(held.message));
+    expect((await jobs("show", 1)).output).toContain("Slack 질문 전송 보류");
+    expect((await jobs("recheck", 1)).code).toBe(0);
+    expect(db.query("SELECT status FROM slack_deliveries WHERE id = 'in-flight'").get()).toEqual({ status: "sending" });
+    expect(state.jobs.get(1)?.status).toBe("waiting");
+    if (format === "choices") {
+      expect(db.query("SELECT status, needsCatchup, needsReconcile FROM slack_choice_prompts").get())
+        .toEqual({ status: "pending", needsCatchup: 1, needsReconcile: 1 });
+      expect(state.jobs.ready()).toEqual([]);
+      state.jobs.catchUpOwnedChoices();
+    }
+    expect(state.jobs.ready().map(job => [job.key, job.attempt])).toEqual([["inbound-1", 1], ["unrelated", 0]]);
+    expect(state.jobs.get(2)).toMatchObject({ status: "done", attempt: 0 });
+    expect(JSON.parse(state.jobs.get(1)!.clarification!)).toEqual([{ question: "pick", answer: "confirmed", ts: reply.ts }]);
+  });
+}

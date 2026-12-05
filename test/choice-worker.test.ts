@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import ky from "ky";
 import { ReceiverState } from "../src/state";
 import { jobClarifications } from "../src/orchestrator/job-queue";
+import { taskSpec } from "../src/orchestrator/task-spec";
 import type { ChoiceSpec } from "../src/slack/choice-spec";
 import { stepChoice } from "../src/slack/choice-worker";
 import { processBookmarks } from "../src/slack/bookmark-worker";
@@ -178,6 +179,86 @@ test("seeds in order across transient errors and shares reactions.add cooldown i
   expect(progress.claimNext("orchestrate", now)?.kind).toBe("react");
   while (await step(send)) { /* drain due seeds */ }
   expect(calls).toEqual(["one", "one", "one", "two", "three", "white_check_mark"]);
+});
+
+function answerWithText() {
+  state.consume({ type: "message", channel, user: owner, thread_ts: ts, ts: "50.000001", text: "직접 선택" }, config);
+}
+
+async function exhaustFirstSeed(beforeLastResponse?: () => void) {
+  const calls: string[] = [];
+  const unavailable = async (request: Request) => {
+    const { name } = await request.json();
+    calls.push(name);
+    if (calls.length === 5) beforeLastResponse?.();
+    return new Response(null, { status: 503 });
+  };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    expect(notices()).toEqual([]);
+    expect(await step(unavailable)).toBe(true);
+    now += 1_000 * 2 ** attempt;
+  }
+  expect(await step(unavailable)).toBe(false);
+  expect(calls).toEqual(["one", "one", "one", "one", "one"]);
+}
+
+test.each(["after", "during"] as const)("orchestration resumes once on text received %s the final seed attempt", async timing => {
+  const job = ask({ mode: "multi", options: ["수집", "검토"] });
+  await exhaustFirstSeed(timing === "during" ? answerWithText : undefined);
+  if (timing === "after") {
+    expect(state.choices!.db.query("SELECT emoji, status, attempts FROM slack_choice_seed_reactions ORDER BY seq").all()).toEqual([
+      { emoji: "one", status: "failed", attempts: 5 },
+      { emoji: "two", status: "failed", attempts: 0 },
+      { emoji: "white_check_mark", status: "failed", attempts: 0 },
+    ]);
+    expect(notices()).toEqual(["seed_failed"]);
+    expect(state.jobs.get(job.id)?.status).toBe("waiting");
+    answerWithText();
+  } else {
+    expect(notices()).toEqual([]);
+  }
+  answerWithText(); // Slack redelivers the same answer.
+  const ready = state.jobs.ready();
+  expect(ready).toMatchObject([{ id: job.id, attempt: job.attempt + 1 }]);
+  expect(ready.flatMap(jobClarifications).map(entry => entry.answer)).toEqual(["직접 선택"]);
+});
+
+test("an attached review resumes its original task once on text after exhausting seed retries", async () => {
+  state.close();
+  state = new ReceiverState(":memory:", config.team, config.botUser, { session: "lead" });
+  const inbox = state.inbox!;
+  state.consume({ type: "message", channel, ts: "10.000001", user: owner, text: "work" }, config);
+  const original = inbox.claim(true)!.receipt;
+  const spec = taskSpec.parse({ goal: "검토", criteria: ["검토 대상 확인"] });
+  const task = inbox.tasks.delegate(original, spec, "/", "codex");
+  inbox.tasks.escalate(task, 1, "검토할 대상이 필요합니다.");
+  inbox.ask(inbox.claim(true)!.receipt, "대상?", multi, owner);
+  const delivery = state.jobs.claimDelivery(now)!;
+  state.jobs.settleDelivery(delivery.id, { kind: "sent", ts });
+
+  await exhaustFirstSeed();
+  expect(notices()).toEqual(["seed_failed"]);
+  expect(inbox.claim(true)).toBeUndefined();
+  answerWithText();
+  answerWithText();
+  const answer = inbox.claim(true)!;
+  expect(answer).toMatchObject({ channel, threadTs: ts, text: "직접 선택" });
+  expect(inbox.tasks.deliveryReceipt(answer.receipt)).toBe(original);
+  inbox.reply(answer.receipt, "처리 완료");
+  expect(inbox.claim(true)).toBeUndefined();
+});
+
+test.each(["missing_scope", "message_not_found"])("a permanent seed failure preserves earlier reactions (%s)", async reason => {
+  ask({ mode: "multi", options: ["수집", "검토"] });
+  await step(() => Response.json({ ok: true }));
+  await step(() => Response.json({ ok: false, error: reason }));
+  const db = state.choices!.db;
+  const missing = reason === "message_not_found";
+  expect(db.query("SELECT status FROM slack_choice_prompts").get()).toEqual({ status: missing ? "cancelled" : "pending" });
+  expect(db.query("SELECT emoji, status FROM slack_choice_seed_reactions ORDER BY seq").values()).toEqual([
+    ["one", "done"], ["two", "failed"], ...(missing ? [] : [["white_check_mark", "failed"]]),
+  ]);
+  expect(notices()).toEqual(missing ? [] : ["seed_failed"]);
 });
 
 test("bookmarks and choices both honor the other's reactions.get Retry-After", async () => {

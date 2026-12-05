@@ -47,6 +47,7 @@ const notices = {
   truncated: "Slack에서 전체 리액션 사용자를 확인할 수 없습니다. 선택한 항목을 텍스트로 답해 주세요.",
   ambiguous: "여러 이모지가 선택되어 있어 순서를 확인할 수 없습니다. 선택한 항목을 스레드에 텍스트로 답해 주세요.",
   lookup_failed: "Slack에서 선택한 번호를 조회할 수 없습니다. 선택한 항목을 텍스트로 답해 주세요.",
+  seed_failed: "이모지 선택지를 모두 준비하지 못했습니다. 원하는 답을 텍스트로 알려 주세요.",
 };
 export type ChoiceNoticeReason = keyof typeof notices;
 const owned = "targetKind = ? AND targetId = COALESCE(?, targetId)";

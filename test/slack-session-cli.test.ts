@@ -250,6 +250,46 @@ test.each(["checks", "default verifier", "configured verifier", "Claude main", "
   }
 }, 20000);
 
+test("a worker's approval question returns to the lead even when the file check would pass", async () => {
+  const { folder, bin, success, connect, configFile } = sessionFixture();
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  config.taskVerification = { enabled: true };
+  writeFileSync(configFile, JSON.stringify(config));
+  writeFileSync(join(folder, "quote.txt"), "12 credits");
+  const question = "1. 무료 미리보기  2. 12크레딧으로 내보내기\n비용 없이 확인할 수 있는 1번을 추천합니다. 어느 쪽으로 진행할까요?";
+  writeFileSync(join(bin, "codex"), `#!${process.execPath}
+if (process.argv.includes("mcp")) { console.log("[]"); process.exit(0); }
+await Bun.stdin.text();
+const text = JSON.stringify({ kind: "ask", question: ${JSON.stringify(question)} });
+console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }));
+console.log(JSON.stringify({ type: "turn.completed" }));
+`, { mode: 0o700 });
+  const receiver = connect(undefined, 1);
+  const next = () => success(["slack", "next", "--session", "lead"]);
+  try {
+    await receiver.ready();
+    const prompt = await next();
+    expect(prompt).toContain(await Bun.file(join(import.meta.dir, "../docs/AGENT-PRINCIPLES.md")).text());
+    const first = readTurn(prompt);
+    const id = (await success(["slack", "delegate", first.receipt, "--stdin"], JSON.stringify({
+      goal: "Prepare an export", checks: [{ path: "quote.txt", contains: "12 credits" }],
+    }))).trim();
+    const escalation = readTurn(await next());
+    expect(escalation.message).toContain(question);
+    const status = JSON.parse(await success(["slack", "task", "status", id]));
+    expect(status.phase).toBe("escalated");
+    expect(status.attempt).toBe(1);
+    expect(receiver.posts).toEqual([]);
+    await success(["slack", "reply", escalation.receipt, question]);
+    await receiver.complete();
+    expect(receiver.posts).toEqual([{ channel: first.channel, thread: first.thread, text: question }]);
+  } finally {
+    receiver.child.kill("SIGTERM");
+    await receiver.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 16000);
+
 test("invalid verifier verdict retries verification alone and returns the issue to the lead", async () => {
   const { folder, bin, success, connect, configFile } = sessionFixture();
   const config = JSON.parse(readFileSync(configFile, "utf8"));

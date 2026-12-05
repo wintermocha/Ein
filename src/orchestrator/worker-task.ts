@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { z } from "zod";
+import agentPrinciples from "../../docs/AGENT-PRINCIPLES.md" with { type: "text" };
 import { SetupError, type Runner } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
 import { orchestrationRunner, parseTask, taskUsage, type CodexEffort } from "./task-options";
@@ -71,6 +72,7 @@ function durationMs(key: string, fallback: number): number {
 }
 
 type WorkerRequest = {
+  readonly purpose: "task" | "verification";
   readonly runner: Runner;
   readonly model: string | undefined;
   readonly effort?: CodexEffort | undefined;
@@ -81,9 +83,10 @@ type WorkerRequest = {
   readonly signal: AbortSignal;
 };
 
-async function workerArgs({ runner, model, effort, cwd, signal, access }: WorkerRequest, executable: string,
+async function workerArgs({ purpose, runner, model, effort, cwd, signal, access }: WorkerRequest, executable: string,
   env: NodeJS.ProcessEnv): Promise<string[]> {
   const modelArgs = model ? ["--model", model] : [];
+  const appendedPrompt = purpose === "task" ? ["--append-system-prompt", agentPrinciples] : [];
   switch (runner) {
     case "codex": {
       const isolation = ["--disable", "plugins", "--disable", "hooks"];
@@ -99,11 +102,12 @@ async function workerArgs({ runner, model, effort, cwd, signal, access }: Worker
       const sandbox = access ? ["--sandbox", access === "read" ? "read-only" : "workspace-write"] : [];
       const reasoning = effort ? ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`] : [];
       return ["exec", ...modelArgs, ...reasoning, ...isolation, ...sandbox, "--ephemeral", "--skip-git-repo-check", "--json",
-        "-c", "mcp_servers={" + overrides + "}", "-c", 'shell_environment_policy.set.EIN_SNIFFER_DELEGATION="none"', "-"];
+        "-c", "mcp_servers={" + overrides + "}", "-c", 'shell_environment_policy.set.EIN_SNIFFER_DELEGATION="none"',
+        purpose === "task" ? agentPrinciples : "-"];
     }
-    case "claude": return ["--print", ...modelArgs, ...(access === "read" ? ["--tools", "Read,Grep,Glob"] : []),
+    case "claude": return ["--print", ...modelArgs, ...appendedPrompt, ...(access === "read" ? ["--tools", "Read,Grep,Glob"] : []),
       "--output-format", "text", "--no-session-persistence", "--strict-mcp-config", "--safe-mode"];
-    case "omo": return ["--print", ...modelArgs, "--mode", "json", "--no-session", "--no-extensions",
+    case "omo": return ["--print", ...modelArgs, ...appendedPrompt, "--mode", "json", "--no-session", "--no-extensions",
       "--tools", access === "read" ? "read,grep,find,ls" : "read,bash,edit,write,grep,find,ls", "-"];
   }
 }
@@ -127,7 +131,7 @@ export async function workerTask(args: string[]) {
     if (options.selection) console.error(`Ein: requested ${options.selection}`);
     const cwd = realpathSync(process.cwd());
     if (options.worktree) worktree = await createTaskWorktree(cwd, controller.signal);
-    const reply = await runWorker({ ...options, cwd: worktree ? await worktreeCwd(worktree.cwd) : cwd,
+    const reply = await runWorker({ ...options, purpose: "task", cwd: worktree ? await worktreeCwd(worktree.cwd) : cwd,
       task, signal: controller.signal, ...(worktree && { env: worktreeEnvironment() }) });
     process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
   } finally {

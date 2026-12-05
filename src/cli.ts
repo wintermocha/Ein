@@ -21,6 +21,8 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} slack next [--pane PANE_ID | --session NAME]
   ${einCommand} slack read RECEIPT
   ${einCommand} slack reply RECEIPT TEXT|--stdin
+  ${einCommand} slack ask RECEIPT --stdin
+  ${einCommand} slack recheck
   ${einCommand} slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]
   ${einCommand} slack task status ID
   ${einCommand} orchestration enable [codex|claude|omo] | disable | status

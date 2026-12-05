@@ -6,9 +6,8 @@ import { ensurePrivateDirectory } from "../private-directory";
 import type { SessionRef } from "../herdr/runners";
 import { snifferEnvironment } from "../memory/sniffer";
 import { compareSlackTs } from "../slack/thread-history";
-import type { MemoryScope, TurnRequest, TurnResult } from "./turn-contract";
+import { DispatchHold, type MemoryScope, type TurnRequest, type TurnResult } from "./turn-contract";
 
-export class DispatchHold extends Error {}
 export type Stage = "main" | "conversation" | "project" | "summary" | "review-conversation" |
   "review-project" | "resolved-conversation" | "resolved-project";
 export type Target = { readonly stage: Stage; readonly project: string | null; readonly context?: string | null };
@@ -169,7 +168,7 @@ export class SessionRouting {
           project: target.project, context: result.reason });
         return;
       case "ask":
-        this.queue.ask(job.id, job.attempt, result.question);
+        this.queue.ask(job.id, job.attempt, result.question, result.choices);
         return;
       case "reply":
         if (target.stage === "review-project" || target.stage === "review-conversation") {

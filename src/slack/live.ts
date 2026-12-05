@@ -76,7 +76,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
   const { appToken, botToken } = credentials(config);
   const { signal } = controller;
   const state = new ReceiverState(config.stateFile, config.team, config.botUser, typeof mode === "string" ? mode :
-    { session: JSON.stringify([config.ownerUser, process.cwd(), mode.id]) });
+    { session: JSON.stringify([config.ownerUser, process.cwd(), mode.id]) }, config.blockedUsers);
   const bookmarkLifetime = new AbortController();
   const bookmarkSignal = AbortSignal.any([signal, bookmarkLifetime.signal]);
   let bookmarkWork: Promise<void> | undefined;
@@ -184,7 +184,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
     if (runner && !signal.aborted) {
       const { prepareOrchestration } = await import("../orchestrator/orchestrator");
       orchestration = prepareOrchestration({
-        config, queue: state.jobs, progress: state.progress, runner, botToken, signal, onFatal: failLocal,
+        config, queue: state.jobs, progress: state.progress, choices: state.choices, runner, botToken, signal, onFatal: failLocal,
       });
     }
     if (!signal.aborted) await listenSocket({
@@ -196,7 +196,13 @@ export async function listen(config: Config, controller: AbortController, mode: 
         }
       },
       onEvent: (event, team) => { if (team === config.team) receive(event); },
-      onReady: () => { checkpoints.ready(); orchestration?.start(); },
+      onReady: () => {
+        state.choices?.markReconnect();
+        state.choices?.catchUpOwnedPrompts();
+        checkpoints.ready();
+        orchestration?.start();
+        deliverReady();
+      },
       onDisconnected: () => checkpoints.disconnected(),
       onHealthy: () => { connection.clear(); checkpoints.tick(); },
       onIssue: reason => connection.fail(reason),

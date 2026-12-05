@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { Config } from "../config";
 import type { JobQueue } from "../orchestrator/job-queue";
 import type { RoutedEvent } from "./routing";
+import { initializeApiLimits, getApiLimit, saveApiLimit } from "./api-limits";
 
 type Inbound = NonNullable<RoutedEvent["inbound"]>;
 export type BookmarkPolicy = { readonly botUser: string; readonly projects?: Config["projects"] };
@@ -18,6 +19,7 @@ export type BookmarkWork = (Bookmark & { readonly phase: "lookup" }) |
 
 export class BookmarkStore {
   constructor(private db: Database, private queue: JobQueue) {
+    initializeApiLimits(db);
     db.exec(`CREATE TABLE IF NOT EXISTS bookmarks (
       id INTEGER PRIMARY KEY, eventKey TEXT NOT NULL UNIQUE, owner TEXT NOT NULL,
       channel TEXT NOT NULL, itemTs TEXT NOT NULL, threadTs TEXT NOT NULL,
@@ -65,9 +67,18 @@ export class BookmarkStore {
   }
 
   next(owner: string) {
-    return this.db.query<BookmarkWork, [string]>(
-      "SELECT * FROM bookmarks WHERE owner = ? AND phase IN ('lookup','saving') ORDER BY id LIMIT 1",
-    ).get(owner);
+    return this.db.query<BookmarkWork, [string, number]>(`
+      SELECT * FROM bookmarks WHERE owner = ? AND phase IN ('lookup','saving')
+      ORDER BY (phase = 'lookup' AND ?), id LIMIT 1
+    `).get(owner, Number(this.lookupLimit() > Date.now()));
+  }
+
+  lookupLimit(): number {
+    return getApiLimit(this.db, "reactions.get");
+  }
+
+  deferLookup(untilMs: number): void {
+    saveApiLimit(this.db, "reactions.get", untilMs);
   }
 
   propose(work: Bookmark & { readonly decision: string }, projects: Config["projects"]) {

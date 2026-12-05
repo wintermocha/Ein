@@ -68,6 +68,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
     start() {
       if (sender || signal.aborted) return;
       queue.corrections.recover();
+      queue.verification.recover(Boolean(config.taskVerification?.enabled));
       if (options.choices) {
         choiceWorker = startChoiceWorker({
           store: options.choices, botToken: options.botToken, signal, onIssue, onFatal, onChange: wake,

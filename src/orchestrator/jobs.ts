@@ -22,7 +22,25 @@ const deliveryLabels = {
   checking: "게시 확인 중", sent: "전송 완료", held: "전송 보류",
 };
 type Delivery = { id: string; status: keyof typeof deliveryLabels; reason: string | null; terminal: number };
-type InspectedJob = StoredJob & { delivery: Delivery | null };
+type VerificationAttempt = { attempt: number; outcome: string; feedback: string };
+type VerificationSummary = { id: string; phase: string; attempt: number };
+type InspectedJob = StoredJob & {
+  delivery: Delivery | null;
+  verification?: VerificationSummary & { attempts: VerificationAttempt[] };
+};
+
+function readVerification(db: Database, job: StoredJob) {
+  // The read-only jobs command also opens databases created before Task Verification.
+  if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'verified_tasks'").get()) return;
+  const task = db.query<VerificationSummary, [string]>(
+    "SELECT id, phase, attempt FROM verified_tasks WHERE session = 'orchestrate' AND receipt = ?",
+  ).get("job:" + job.key);
+  if (!task) return;
+  const attempts = db.query<VerificationAttempt, [string]>(
+    "SELECT attempt, outcome, feedback FROM verification_attempts WHERE task = ? ORDER BY attempt",
+  ).all(task.id);
+  return { ...task, attempts };
+}
 
 function readJobs(db: Database, config: Config, id?: number): InspectedJob[] {
   return db.transaction(() => {
@@ -40,7 +58,8 @@ function readJobs(db: Database, config: Config, id?: number): InspectedJob[] {
     const findDelivery = db.query<Delivery, [string]>(`SELECT id, status, reason, ${terminal} FROM slack_deliveries WHERE id = ?`);
     return jobs.map(job => {
       const key = job.questionDelivery ?? (job.hasAnswer ? jobDeliveryId(job.installationId, job, "reply") : null);
-      return { ...job, delivery: key === null ? null : findDelivery.get(key) };
+      const verification = id === undefined ? undefined : readVerification(db, job);
+      return { ...job, delivery: key === null ? null : findDelivery.get(key), ...(verification && { verification }) };
     });
   }).deferred();
 }
@@ -68,6 +87,11 @@ function details(job: InspectedJob): string {
     `프로젝트: ${job.project ?? "미지정"}`,
     `실행 단계: ${job.stage} (시도 ${job.attempt})`,
   ];
+  if (job.verification) {
+    const { phase, attempt, attempts } = job.verification;
+    lines.push(`Task Verification: ${phase} (시도 ${attempt})`);
+    for (const row of attempts) lines.push(`  ${row.attempt}차 ${row.outcome}${row.feedback ? " · " + row.feedback : ""}`);
+  }
   if (job.hasAnswer) lines.push("결과: 답장 작성 완료");
   if (job.sessionId) lines.push(`세션: ${job.sessionId}${job.paneId ? ` (pane ${job.paneId})` : ""}`);
   const purpose = job.questionDelivery ? "질문" : "답장";

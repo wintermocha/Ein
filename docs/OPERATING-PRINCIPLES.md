@@ -1,6 +1,6 @@
 # Ein 시스템 설계 운영 원칙 (Operating Principles)
 
-> 이 문서는 **project Ein의 시스템 설계와 운영 원칙**을 정의합니다. 아인(에이전트)의 대화·응대 행동 원칙은 별도 문서로 다룹니다.
+> 이 문서는 **project Ein의 시스템 설계와 운영 원칙**을 정의합니다. 아인(에이전트)의 대화·응대와 자율 판단 기준은 [아인의 행동 원칙](AGENT-PRINCIPLES.md)에서 다룹니다.
 
 project Ein은 Claude Code, Codex, Antigravity를 오가며 개발할 때 필요한 연결·기억·위임 도구를 한곳에 모은 프로젝트입니다. 새 기능을 설계하거나 기존 동작을 바꿀 때, 그리고 요구사항 간 트레이드오프가 발생할 때는 아래 8가지 원칙을 기준으로 판단합니다.
 
@@ -54,6 +54,7 @@ project Ein은 Claude Code, Codex, Antigravity를 오가며 개발할 때 필요
 ## 관련 문서
 
 - [프로젝트 소개 및 빠른 시작](../README.md)
+- [아인의 행동 원칙](AGENT-PRINCIPLES.md)
 - [협업·이슈·PR 작업 방식](../AGENTS.md)
 - [Slack CLI 운영 가이드](slack-cli.md) · [Task Verification 가이드](task-verification/README.md)
 - [Sniffer 아키텍처](../sniffer/docs/ARCHITECTURE.md) · [Sniffer 명령과 운영](../sniffer/docs/OPERATIONS.md)

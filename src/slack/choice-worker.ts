@@ -82,8 +82,13 @@ export async function stepChoice(options: Options): Promise<boolean> {
       }
       db.query(`UPDATE ${table} SET status = 'failed', attempts = ? WHERE id = ?`).run(attempts, action.id);
       const reason = outcome.kind === "failed" ? outcome.reason : "retry_exhausted";
-      if (reason === "message_not_found") cancelChoicePrompt(db, prompt.deliveryId);
-      else if (action.kind === "confirm") store.sendChoiceNoticeOnce(prompt, "lookup_failed");
+      if (reason === "message_not_found") {
+        cancelChoicePrompt(db, prompt.deliveryId);
+      } else if (action.kind === "seed") {
+        db.query(`UPDATE slack_choice_seed_reactions SET status = 'failed'
+          WHERE promptId = ? AND status = 'pending'`).run(prompt.id);
+        store.sendChoiceNoticeOnce(prompt, "seed_failed");
+      } else if (action.kind === "confirm") store.sendChoiceNoticeOnce(prompt, "lookup_failed");
       return `Slack choice ${action.kind} failed (${reason})`;
     }
     if (action.kind === "seed") {

@@ -100,12 +100,12 @@ ein task --runner codex --model gpt-6.2-astra --effort ultra "실패한 테스�
 
 ### Task Verification
 
-`ein slack connect` 세션이 요청을 비동기로 위임한 뒤 바로 다음 Slack 메시지를 받을 수 있게 하는 기능이다. 백그라운드의 **Task Runner**가 워커 실행, 자동 검사·독립 검수, 최대 2회 재작업을 거쳐 원래 DM이나 스레드에 대신 회신한다. 위임 전후 비교, 명세 전체 필드, 모드별 예시, 검수·이관 규칙과 제약 사항은 [Task Verification 상세 가이드](task-verification/README.md)에서 확인한다.
+`ein slack connect`에서 `ein slack delegate`로 위임한 작업과 `ein orchestrate`에서 프로젝트에 배정한 작업에 적용한다. **Task Runner**가 목표와 완료 조건에 따라 파일을 검사하고, 정성 기준이 있으면 읽기 전용 세션에서 검수한다. 보완할 수 있는 실패는 최대 두 번 재작업하며 통과한 답변은 원래 DM이나 스레드에 게시한다. 위임 전후 비교, 명세 전체 필드, 모드별 예시, 검수·이관 규칙과 제약 사항은 [Task Verification 상세 가이드](task-verification/README.md)에서 확인한다.
 
 #### 활성화와 설정
 
 - **새로 연결할 때:** `ein setup` 또는 `ein setup --slack` 진행 중 활성화 여부를 선택한다. 비대화형으로 확정할 때는 `ein setup --confirm <사용자 ID> --task-verification on|off`를 사용한다.
-- **기존 설치에서 켤 때:** `EIN_CONFIG` 파일(기본 `~/.config/ein/config.json`)에 아래 설정을 추가한 뒤, 같은 폴더와 세션 이름으로 `ein slack connect`를 다시 시작한다.
+- **기존 설치에서 켤 때:** `EIN_CONFIG` 파일(기본 `~/.config/ein/config.json`)에 아래 설정을 추가한 뒤, 사용 중인 `ein orchestrate` 또는 `ein slack connect`를 다시 시작한다. `slack connect`는 같은 폴더와 세션 이름을 사용한다.
 
 ```json
 {
@@ -120,7 +120,8 @@ ein task --runner codex --model gpt-6.2-astra --effort ultra "실패한 테스�
 #### 검수 실행기와 모델 선택
 
 - **기본 동작(메인 세션 상속):** `verifierRunner`와 `verifierModel`을 생략하면 업무를 위임한 메인 세션과 같은 실행기·모델로 별도의 읽기 전용 Verifier Session을 연다. 아인이 현재 모델 ID를 알면 `ein slack delegate` 호출에 `--main-session claude 'opus[1m]'`처럼 전달하고, 모델 ID를 알 수 없으면 `models.claude`·`models.codex`·`models.omo` 설정과 해당 실행기의 기본값을 차례로 사용한다.
-- **메인 실행기 식별 순서:** 연결된 `herdr pane` → 위임 명령을 실행한 에이전트 환경 → `config.runner` → `codex` 순으로 식별하며, 위임 시점의 메인 설정을 저장해 재작업에도 그대로 유지한다.
+- `ein orchestrate`는 위임한 세션의 실행기와 그 세션이 알려 준 모델 ID를 사용한다. 모델 ID를 생략하면 위임 당시 해당 실행기의 모델 설정을 따른다.
+- **`slack connect`의 메인 실행기 식별 순서:** 연결된 `herdr pane` → 위임 명령을 실행한 에이전트 환경 → `config.runner` → `codex` 순으로 식별하며, 위임 시점의 메인 설정을 저장해 재작업에도 그대로 유지한다.
 - **고정 설정:** 특정 검수기를 고정하려면 `taskVerification`에 예를 들어 `"verifierRunner": "claude", "verifierModel": "sonnet"`을 지정한다. `verifierModel`만 단독 지정하면 기존 설정과의 호환을 위해 `codex` 모델 ID로 해석한다. 읽기 전용 검수기는 `codex`, `claude`, `omo`를 지원하며, **Antigravity가 메인 세션이면 `verifierRunner`를 직접 지정해야 한다.**
 
 #### 주요 명령
@@ -128,6 +129,7 @@ ein task --runner codex --model gpt-6.2-astra --effort ultra "실패한 테스�
 | 명령 | 용도 |
 | --- | --- |
 | `ein slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]` | 목표(`goal`)와 완료 조건(`checks`·`criteria`) JSON을 제출하고 작업 ID를 받은 뒤 즉시 다음 요청을 기다린다. 같은 접수 번호와 명세로 다시 호출하면 같은 작업 ID를 돌려준다. |
+| `ein jobs show 번호` | `ein orchestrate`로 위임한 작업의 검수와 Slack 발송 상태를 조회한다. |
 | `ein slack task status ID` | 시도별 자동 검사·검수 모델의 판정 근거와 Slack 발송 상태(`delivery`)를 조회한다. |
 
 아래는 프로젝트 기억을 조회해 정성 검수까지 요청하는 위임 명세 예시다. `project`를 생략하면 연결한 폴더를 사용한다.
@@ -145,7 +147,7 @@ ein task --runner codex --model gpt-6.2-astra --effort ultra "실패한 테스�
 
 - **실행기와 작업 모드:** 작업 실행기는 대상 폴더의 위임 설정(`ein orchestration`), config의 `runner`, `codex` 순으로 선택한다. `mode`의 기본값은 `read`이며, `write`는 Git 루트에서 작업별 브랜치와 worktree를 만들고 검수한 커밋 해시를 답장에 포함한다.
 - **2단계 검수:** 파일 존재·문구 확인(`checks`)만 있으면 검수 모델 호출 없이 Task Runner가 직접 확인한 사실로 회신한다. 설명이나 정성 판단(`criteria`)이 있으면 자동 검사를 통과한 뒤 읽기 전용 Verifier Session이 근거와 답변을 검수한다.
-- **재작업과 이관:** Task Runner는 한 번에 한 작업을 처리한다. 보완할 수 있으면 실패한 기준을 담아 최대 두 번(총 3회 시도) 재작업을 맡기고, 같은 실패가 반복되거나 상위 판단이 필요하면 새 접수 번호로 에이전트 수신함에 돌려보낸다. 검수기 실행 오류는 워커를 다시 실행하지 않고 검수만 한 번 더 시도한다.
+- **재작업과 이관:** 보완할 수 있으면 실패한 기준을 담아 최대 두 번(총 3회 시도) 재작업을 맡기고, 같은 실패가 반복되거나 상위 판단이 필요하면 `slack connect`는 새 접수 번호로 에이전트 수신함에 돌려보내고, `orchestrate`는 같은 작업에서 메인 세션에 판단을 요청한다. 검수기 실행 오류는 워커를 다시 실행하지 않고 검수만 한 번 더 시도한다.
 - **발송과 재시작 복구:** 승인된 답변은 원래 DM 또는 스레드의 발송 대기열로 들어가며, `ein slack task status ID`에서 `phase: approved`와 `delivery: sent`로 완료 여부를 확인한다. 수신기가 중단됐다면 같은 폴더와 세션으로 `ein slack connect`를 재시작한다. 실행 중이던 작업은 에이전트가 직접 확인하도록 돌려보내고, 대기 중이던 작업은 설정이 켜져 있으면 이어서 처리한다.
 
 ## 수동 설정과 기존 설치 업그레이드

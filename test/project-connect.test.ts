@@ -54,10 +54,26 @@ test.each([
       user: config.ownerUser, text }, config);
     const [job] = state.jobs.ready();
     if (!job || !config.runner) throw new Error("The Slack request did not queue for orchestration");
-    const routing = new SessionRouting(state.jobs, config, config.runner, join(root, "neutral"));
+    const neutral = join(root, "neutral");
+    mkdirSync(neutral, { mode: 0o700 });
+    const routing = new SessionRouting(state.jobs, config, config.runner, neutral);
     const target = routing.initial(job);
     expect(target.project).toBe("tracker");
-    expect(routing.reserve(job, target)).toMatchObject({ cwd: project, runner: "codex" });
+    const request = routing.request(job, target, routing.reserve(job, target));
+    expect(request).toMatchObject({ role: "main", verification: "plan", projects: ["tracker"], memoryScope: null });
+    routing.apply(job, target, request, { kind: "assign", project: "tracker",
+      task: { goal: "Review the repository", mode: "read", checks: [{ path: "README.md" }], criteria: [] } });
+    const assigned = state.jobs.get(job.id);
+    if (!assigned) throw new Error("The project assignment was lost");
+    expect(state.jobs.verification.claim(assigned)).toMatchObject({ cwd: project, runner: "codex" });
+    const followUp = { ...job, text: "Continue the discussion" };
+    const next = routing.initial(followUp);
+    expect(next.project).toBe("tracker");
+    expect(routing.request(followUp, next, routing.reserve(followUp, next))).toMatchObject({
+      role: "main", verification: "delegate", projects: expect.arrayContaining(["old", "tracker"]),
+    });
+    const legacy = new SessionRouting(state.jobs, { ...config, taskVerification: { enabled: false } }, config.runner, neutral);
+    expect(legacy.reserve(followUp, legacy.initial(followUp))).toMatchObject({ cwd: project, runner: "codex" });
   } finally {
     state.close();
   }

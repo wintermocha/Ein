@@ -215,6 +215,39 @@ test("restart reuses an interrupted turn's reservation and its saved native runn
   }
 });
 
+test.each(["running", "clarification"])("disabling verification sends a %s plan to main for a fresh decision", async phase => {
+  const dir = mkdtempSync(join(tmpdir(), "ein-plan-resume-"));
+  const file = join(dir, "state.sqlite");
+  const entered = Promise.withResolvers<void>();
+  const first = createHarness(async (_req, signal) => {
+    entered.resolve();
+    if (phase === "clarification") return { kind: "ask", question: "Which release?" };
+    return new Promise<TurnResult>(resolve => signal.addEventListener("abort", () =>
+      resolve({ kind: "assign", project: "web", task: { goal: "review", mode: "read", criteria: ["report status"], checks: [] } }), { once: true }));
+  }, { file, verification: true });
+  try {
+    first.send("project:web review the release", { channel: "DCHAT" });
+    await entered.promise;
+    if (phase === "clarification") {
+      await first.dispatcher.idle();
+      expect(first.settle().map(row => row.text)).toEqual(["Which release?"]);
+    }
+    await first.close();
+    const reopened = createHarness(async () => ({ kind: "reply", text: "The review was interrupted." }), { file });
+    try {
+      if (phase === "clarification") reopened.send("December", { channel: "DCHAT" });
+      await reopened.dispatcher.idle();
+      expect(reopened.calls).toHaveLength(1);
+      expect(reopened.calls[0]).toMatchObject({ role: "main", verification: "review", canAssign: false });
+      expect(reopened.calls[0]?.attempt).toBeGreaterThan(first.calls[0]?.attempt ?? 0);
+      expect(reopened.settle().map(row => row.text)).toEqual(["The review was interrupted."]);
+    } finally { await reopened.close(); }
+  } finally {
+    await first.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("operator holds identify missing runner and timeout without persisting untrusted error text", async () => {
   const { RunnerError } = await import("../src/herdr/runners");
   const { SessionLostError, TurnError } = await import("../src/orchestrator/turn-files");

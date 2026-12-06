@@ -86,6 +86,7 @@ test("publishes a private result address, delivers one prompt and reuses the mat
   expect(await createRunTurn(runner, privateRoot, options)(request, signal, ignoreUpdate)).toEqual(reply);
   expect(ensured).toHaveLength(1);
   expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain(readFileSync(join(import.meta.dir, "../docs/AGENT-PRINCIPLES.md"), "utf8"));
 });
 
 test("a restored pane executes the current turn's memory command with its actual cwd and fresh binding", async () => {

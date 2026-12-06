@@ -4,7 +4,7 @@
 
 # project Ein
 
-**project Ein(아인)**은 Claude, Codex, Antigravity를 오가며 개발할 때 필요한 도구를 한곳에 모아 설치할 수 있게 만든 프로젝트입니다. 이름은 《카우보이 비밥》의 코기 아인에서 따왔습니다.
+**project Ein(아인)**은 Claude, Codex, Antigravity를 오가며 개발할 때 필요한 도구를 한곳에 모아 설치할 수 있게 만든 프로젝트입니다. 이름은 《카우보이 비밥》의 코기 아인에서 따왔습니다. [시스템 설계 운영 원칙](docs/OPERATING-PRINCIPLES.md) · [아인의 행동 원칙](docs/AGENT-PRINCIPLES.md)
 
 ## 지금 쓸 수 있는 도구
 
@@ -30,6 +30,8 @@
 **Ein Code Mode**는 여러 조회를 묶고 결과를 집계하는 스킬입니다. Mac 설치기가 `~/.agents/skills/codemode`에 등록하므로, 설치 후 어느 프로젝트에서든 새 Codex 세션을 열고 “설정 파일마다 타임아웃 값을 찾아 비교해 줘”라고 요청하면 작업에 맞춰 선택할 수 있습니다. 직접 지정하려면 `$codemode`를 사용하세요. Codex CLI에서 `code_mode` 기능이 꺼져 있으면 설치기가 `codex features enable code_mode`를 안내합니다. [Code Mode 스킬](.agents/skills/codemode/SKILL.md)
 
 ## 에이전트 실행 흐름
+
+아인이 직접 진행할 일과 사용자에게 확인할 기준, 지출이나 되돌리기 어려운 작업을 실행하기 전에 지킬 규칙은 [아인의 행동 원칙](docs/AGENT-PRINCIPLES.md)에 정리했습니다.
 
 ### 열려 있는 아인에 연결하기 · `ein slack connect`
 

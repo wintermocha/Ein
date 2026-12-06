@@ -28,6 +28,10 @@ export function orchestrationRunner(cwd = process.cwd()): Runner | undefined {
   }
 }
 
+export function verificationWorkerRunner(cwd: string, configured: Runner | undefined): Runner {
+  return orchestrationRunner(cwd) ?? configured ?? "codex";
+}
+
 function showEnabled(runner: Runner) {
   console.log("enabled " + runner);
   console.log(taskGuide(agentEinCommand(snifferEnvironment())));

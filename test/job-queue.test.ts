@@ -174,3 +174,61 @@ test("agent reply and clarification text are redacted before persisting or forwa
   expect(queue.claimDelivery(Date.now())!.text).toBe("Bearer [REDACTED]");
   expect(queue.history(first.conversation, 100)[0]?.answer).toBe("Bearer [REDACTED]");
 });
+
+const verificationSpec = { project: "web", goal: "Publish index", mode: "write" as const,
+  checks: [{ path: "index.html" }], criteria: [] };
+const mainSession = { runner: "claude", model: "sonnet" } as const;
+
+test("verified rework resumes with its artifact and only the approved attempt can release its thread", () => {
+  queue.enqueue(input("publish"));
+  queue.enqueue(input("same thread"));
+  const job = queue.ready()[0]!;
+  queue.verification.delegate(job, { spec: verificationSpec, cwd: directory, worker: "codex", main: mainSession, bindProject: true });
+  expect(queue.projectFor(job.conversation)).toBe("web");
+  const running = queue.ready()[0]!;
+  const first = queue.verification.claim(running)!;
+  queue.verification.retry(first, "missing heading");
+  database.close();
+  open();
+  queue.verification.recover(true);
+  expect(queue.ready().map(head => head.id)).toEqual([job.id]);
+  const second = queue.verification.claim(queue.ready()[0]!)!;
+  expect(second).toMatchObject({ id: first.id, attempt: 2, feedback: "missing heading", runner: "codex", main: mainSession });
+  queue.verification.approve(first, "obsolete", "r1");
+  expect(queue.claimDelivery(Date.now())).toBeNull();
+
+  database.exec("CREATE TRIGGER fail BEFORE INSERT ON slack_deliveries BEGIN SELECT RAISE(ABORT,'disk full'); END");
+  expect(() => queue.verification.approve(second, "published", "r2")).toThrow("disk full");
+  database.exec("DROP TRIGGER fail");
+  queue.verification.approve(second, "published", "r2");
+  queue.verification.approve(second, "duplicate", "r2");
+  expect(queue.ready().map(head => head.key)).toEqual(["same thread"]);
+  const sent = queue.claimDelivery(Date.now())!;
+  expect(sent).toMatchObject({ channel: job.channel, threadTs: job.threadTs, text: "published" });
+  queue.settleDelivery(sent.id, { kind: "sent", ts: "10.0" });
+  expect(queue.claimDelivery(Date.now())).toBeNull();
+});
+
+test("restart escalates interrupted verification and disabling it returns pending jobs for main review", () => {
+  queue.enqueue(input("interrupted", "1"));
+  queue.enqueue(input("pending", "2"));
+  const [first, second] = queue.ready();
+  for (const job of [first!, second!]) {
+    queue.verification.delegate(job, { spec: verificationSpec, cwd: directory, worker: "codex", main: mainSession, bindProject: false });
+  }
+  const interrupted = queue.verification.claim(queue.get(first!.id)!)!;
+  database.close();
+  open();
+  queue.verification.recover(true);
+  const review = queue.get(first!.id)!;
+  expect(review.stage).toBe("verification-review");
+  expect(review.context).toContain("codex/ein-task-" + interrupted.id);
+  expect(queue.get(second!.id)?.stage).toBe("verification");
+  queue.verification.approve(interrupted, "late answer", "r1");
+  expect(queue.claimDelivery(Date.now())).toBeNull();
+  queue.verification.recover(false);
+  queue.verification.recover(false);
+  expect(queue.get(first!.id)).toEqual(review);
+  expect(queue.get(second!.id)?.stage).toBe("verification-review");
+  expect(queue.verification.claim(queue.get(second!.id)!)).toBeUndefined();
+});

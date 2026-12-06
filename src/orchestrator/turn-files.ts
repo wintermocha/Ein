@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { ensurePrivateDirectory } from "../private-directory";
 import type { SessionHealth } from "../herdr/runners";
-import { turnResultSchema, type TurnRequest, type TurnResult } from "./turn-contract";
+import { turnResultSchema, unavailableDecision, type TurnRequest, type TurnResult } from "./turn-contract";
 
 export class TurnError extends Error {
   override readonly name = "TurnError";
@@ -80,6 +80,7 @@ export function turnFiles(root: string, request: TurnRequest) {
     return createHash("sha256").update(JSON.stringify([
       request.session.id, request.jobId, request.attempt, request.role, input,
       request.canAssign, request.canEscalate, initial.dev.toString(), initial.ino.toString(),
+      ...(request.verification ? [request.verification, request.projects] : []),
     ])).digest("hex");
   }
   const requestHash = hashInput(request.input);
@@ -150,10 +151,7 @@ export function readTurnResult(path: string, request: TurnRequest): TurnResult |
     throw new TurnError("Unexpected turn result or attempt.");
   }
   const { result } = parsed.data;
-  if (result.kind === "assign" && (!request.canAssign || request.role === "project" ||
-    !request.projects.includes(result.project))) throw new TurnError("Turn returned an unavailable project.");
-  if (result.kind === "escalate" && (!request.canEscalate || request.role === "main")) {
-    throw new TurnError("Turn returned an unavailable escalation.");
-  }
+  const reason = unavailableDecision(request, result);
+  if (reason) throw new TurnError(reason);
   return result;
 }

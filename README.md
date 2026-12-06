@@ -161,4 +161,6 @@ herdr 밖에서도 연결할 수 있습니다. 같은 작업 폴더에서 `ein s
    - `ein listen`이 켜져 있다면 `Ctrl-C`로 끈 뒤 `ein orchestrate`를 실행합니다. 두 명령을 동시에 켜 두면 Slack 이벤트가 두 연결로 나뉘어 전달됩니다.
 4. 소유자 계정으로 Ein에게 `project:ein 테스트 결과를 확인해 줘`라고 DM을 보내면 등록된 폴더에서 작업을 시작하고 같은 DM에 결과를 답합니다. 작업 중인 세션 화면을 보려면 다른 터미널에서 `herdr session attach ein`을 실행해 `ein setup --status`에 나온 워크스페이스를 선택하세요.
 
+Task Verification을 켜고 `ein orchestrate`를 다시 시작하면 프로젝트에 위임한 작업도 파일 검사와 정성 기준에 따른 독립 검수를 거칩니다. 보완이 필요하면 최대 두 번 재작업하고 원래 DM이나 스레드에 결과를 답합니다. [검수 설정과 동작](docs/task-verification/README.md)
+
 연결한 전용 채널에서는 Ein을 멘션하기만 하면 `project:ein` 지정을 생략할 수 있습니다. [전체 설정 예제](examples/config.json)

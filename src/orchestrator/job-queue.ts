@@ -10,6 +10,7 @@ import { ChoiceStore, registerChoicePrompt } from "../slack/choice-store";
 import { MAX_SLACK_TEXT_LENGTH, sanitizeChoicePrompt, type ChoiceSpec } from "../slack/choice-spec";
 import { DispatchHold } from "./turn-contract";
 import { JobQuestions } from "./job-questions";
+import { JobVerification } from "./job-verification";
 import { JobCorrections } from "./job-corrections";
 
 export type { DeliverySettlement, OutgoingDelivery } from "../slack/delivery-store";
@@ -19,11 +20,12 @@ type SessionRow = Pick<SessionRef, "id" | "runner" | "cwd"> & { paneId: string |
 type HistoryEntry = { user: string; text: string; answer: string };
 type Step = { stage: string; project?: string | null; sessionId?: string | null; context?: string | null };
 
-export { jobClarifications, threadCutoff } from "./job-questions";
+export { confirmedProject, jobClarifications, threadCutoff } from "./job-questions";
 
 export class JobQueue extends DeliveryStore {
   readonly installationId: string;
   readonly corrections: JobCorrections;
+  readonly verification: JobVerification;
   private readonly questions: JobQuestions;
   private choices?: ChoiceStore;
   private progress: ProgressStore | undefined;
@@ -32,6 +34,7 @@ export class JobQueue extends DeliveryStore {
     super(db);
     this.progress = progress;
     db.exec(jobsSchema);
+    this.verification = new JobVerification(db, this, () => this.progress);
     this.questions = new JobQuestions(db, () => this.progress);
     this.corrections = new JobCorrections(db, () => this.progress);
     db.query("INSERT INTO installation (id, uuid) VALUES (1, ?) ON CONFLICT(id) DO NOTHING").run(randomUUID());
@@ -98,7 +101,7 @@ export class JobQueue extends DeliveryStore {
           step.sessionId === undefined ? current.sessionId : step.sessionId,
           context === null ? null : redactCredentials(context), id);
       const stage = step.stage.replace(/^running\//u, "");
-      const phase = stage === "review-conversation" || stage === "review-project" || stage === "summary"
+      const phase = stage === "review-conversation" || stage === "review-project" || stage === "verification-review" || stage === "summary"
         ? "verifying"
         : "running";
       this.progress?.transition("job:" + current.key, { phase });
@@ -158,15 +161,15 @@ export class JobQueue extends DeliveryStore {
 
   createChoiceStore(): ChoiceStore {
     this.choices ??= new ChoiceStore(this.db, { targetKind: "orchestrate" }, {
-      answer: (prompt, text, ts) => this.answerChoiceClarification(prompt.deliveryId, { text, ts }),
+      answer: (prompt, text, ts, singleOption) => this.answerChoiceClarification(prompt.deliveryId, { text, ts }, singleOption),
       catchUpText: prompt => this.questions.catchUp(prompt.deliveryId),
       queueDelivery: this.queueDelivery.bind(this),
     });
     return this.choices;
   }
 
-  answerChoiceClarification(deliveryId: string, answer: { text: string; ts: string }): boolean {
-    return this.db.transaction(() => this.questions.answerChoice(deliveryId, answer)).immediate();
+  answerChoiceClarification(deliveryId: string, answer: { text: string; ts: string }, singleOption?: string): boolean {
+    return this.db.transaction(() => this.questions.answerChoice(deliveryId, answer, singleOption)).immediate();
   }
 
   catchUpOwnedChoices(): void {

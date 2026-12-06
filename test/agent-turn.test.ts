@@ -438,6 +438,18 @@ test("accepts a configured assignment from the main session", async () => {
   expect(await submit(runner)).toEqual(assignment);
 });
 
+test.each([
+  ["an unchecked reply", reply],
+  ["a bare assignment", { kind: "assign", project: "ein" }],
+  ["a different project", { kind: "assign", project: "other", task: { goal: "inspect", criteria: ["report findings"] } }],
+  ["missing completion conditions", { kind: "assign", project: "ein", task: { goal: "inspect" } }],
+  ["an overridden task project", { kind: "assign", project: "ein", task: { project: "other", goal: "inspect", checks: [{ path: "README.md" }] } }],
+])("a verified project plan rejects %s", async (_label, result) => {
+  request = { ...request, role: "main", canAssign: true, verification: "plan" };
+  const runner = runtime(frame => publish(frame.resultFile, body(frame, result)));
+  await expect(submit(runner)).rejects.toThrow();
+});
+
 test("a project worker cannot assign itself a different repository", async () => {
   request = { ...request, role: "project", canAssign: true };
   const runner = runtime(frame => publish(frame.resultFile, body(frame, { kind: "assign", project: "ein" })));

@@ -6,11 +6,13 @@ import { projectTask } from "./task-spec";
 
 export class DispatchHold extends Error {}
 
+export const ownerQuestion = z.strictObject({
+  kind: z.literal("ask"), question: z.string().trim().min(1).max(MAX_SLACK_TEXT_LENGTH),
+});
+
 export const turnResultSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("assign"), project: z.string().min(1), task: projectTask.optional(), mainModel: modelId.optional() }),
-  z.strictObject({
-    kind: z.literal("ask"),
-    question: z.string().trim().min(1).max(MAX_SLACK_TEXT_LENGTH),
+  ownerQuestion.extend({
     choices: choiceSpecSchema.optional(),
   }).superRefine(({ question, choices }, ctx) => {
     if (choices && sanitizeChoicePrompt(question, choices).renderedText.length > MAX_SLACK_TEXT_LENGTH) {

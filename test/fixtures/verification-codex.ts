@@ -13,6 +13,7 @@ const runner = basename(process.argv[1]!);
 appendFileSync(join(home, "calls"), JSON.stringify({ runner, model, sandbox, reviewer, attempt: input.attempt }) + "\n");
 let text = "Unverified worker claim";
 if (reviewer) {
+  if (process.argv.includes("--append-system-prompt") || (runner === "codex" && process.argv.at(-1) !== "-")) process.exit(6);
   const tools = process.argv[process.argv.indexOf("--tools") + 1];
   if (runner === "claude" ? tools !== "Read,Grep,Glob" : runner === "omo" ? tools !== "read,grep,find,ls" : sandbox !== "read-only") process.exit(5);
   const met = input.answer === "Verified project answer" && input.attempt === 2 && input.request.includes("inventory");
@@ -25,8 +26,8 @@ if (reviewer) {
     await Bun.write("result.txt", input.attempt === 1 ? "incomplete" : "ready");
   } else {
     if (input.attempt === 2 && input.feedback.includes("Count the inventory")) text = "Verified project answer";
-    text = JSON.stringify({ reply: text, evidence: ["internal inventory observation"] });
   }
+  text = JSON.stringify({ reply: text, evidence: ["internal inventory observation"] });
 }
 if (runner === "claude") console.log(text);
 else if (runner === "omo") console.log(JSON.stringify({ type: "message_end", message: {

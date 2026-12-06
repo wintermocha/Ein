@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import defaultModels from "../sniffer/internal/config/session-models.json";
+import { taskBudgetFields } from "./orchestrator/task-budget";
 import { einCommand } from "./cli-invocation";
 
 export class SetupError extends Error {
@@ -63,7 +64,9 @@ const configSchema = z.strictObject({
   herdrWorkspace: z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f]+$/u).optional(),
   runner: runnerSchema.optional(),
   models: sessionModels.optional(),
-  taskVerification: z.strictObject({ enabled: z.boolean(), verifierModel: modelId.optional(), verifierRunner: runnerSchema.optional() }).optional(),
+  taskVerification: z.strictObject({
+    ...taskBudgetFields, enabled: z.boolean(), verifierModel: modelId.optional(), verifierRunner: runnerSchema.optional(),
+  }).partial({ maxMinutes: true, maxTokens: true }).optional(),
   slackVoice: slackVoiceSchema.optional(),
   projects: projectsSchema.optional(),
 });

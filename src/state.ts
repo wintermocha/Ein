@@ -4,6 +4,7 @@ import { AttachedInbox } from "./slack/attached-inbox";
 import type { ChoiceStore } from "./slack/choice-store";
 import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
 import { jobCorrectionCommand } from "./slack/job-correction-command";
+import { TaskCommands } from "./slack/task-commands";
 import { ProgressStore } from "./slack/progress-store";
 import { formatInboundRecord, route, type Policy, type RoutedEvent } from "./slack/routing";
 import { VoiceStore, type PendingVoiceInput } from "./slack/voice-store";
@@ -37,6 +38,7 @@ export class ReceiverState {
   readonly inbox?: AttachedInbox;
   readonly bookmarks?: BookmarkStore;
   readonly choices?: ChoiceStore;
+  readonly taskCommands?: TaskCommands;
   readonly voice: VoiceStore;
   readonly progress?: ProgressStore;
   #closed = false;
@@ -69,6 +71,7 @@ export class ReceiverState {
       if (typeof mode === "object") {
         this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session, this.progress);
         this.choices = this.inbox.createChoiceStore();
+        this.taskCommands = new TaskCommands(this.#db, this.jobs, this.inbox.tasks, mode.session);
       } else if (mode === "orchestrate") {
         this.choices = this.jobs.createChoiceStore();
       }
@@ -160,7 +163,9 @@ export class ReceiverState {
       return;
     }
     if (this.inbox && source !== "reaction" && user === policy.ownerUser) {
-      this.inbox.enqueue({ key, channel, threadTs: source === "dm" ? null : inbound.threadTs, ts, user, text });
+      const message = { key, channel, threadTs: source === "dm" ? null : inbound.threadTs, ts, user, text };
+      if (this.taskCommands?.enqueue(message, policy.botUser)) return "command";
+      this.inbox.enqueue(message);
     }
     if (this.mode === "orchestrate" && source !== "reaction" && inbound.allowReply) {
       const threadTs = source === "dm" ? null : inbound.threadTs;

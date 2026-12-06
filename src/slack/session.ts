@@ -14,7 +14,7 @@ import { askInputSchema, SessionNotRunning, sessionRequest, startSessionSocket, 
 import type { ReceiverState } from "../state";
 import { snifferEnvironment } from "../memory/sniffer";
 import { orchestrationRunner, verificationWorkerRunner, taskGuide } from "../orchestrator/task-options";
-import { TaskRunner } from "../orchestrator/task-runner";
+import { TaskScheduler } from "../orchestrator/task-scheduler";
 import { taskSpec } from "../orchestrator/task-spec";
 
 export type AttachedTarget = { readonly id: string; readonly pane?: AttachedPane };
@@ -80,9 +80,11 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
     inbox.tasks.isEscalationReceipt(message.receipt));
   catchUp();
   const defaultMain: MainSession = { runner: target.pane?.runner ?? config.runner ?? "codex" };
+  const scheduler = new TaskScheduler(inbox.tasks, config, defaultMain, active, wake, failed);
   let pulling = false;
   const handle = async (request: SessionRequest, clientSignal: AbortSignal) => {
     if (request.kind === "read") return prompt(inbox.read(request.receipt), true);
+    if (request.kind === "task-control") return scheduler.control(request.id, request.action);
     if (request.kind === "task-status") return JSON.stringify(inbox.tasks.status(request.id), null, 2);
     if (request.kind === "delegate") {
       if (!config.taskVerification?.enabled) throw new SetupError("Task Verification이 꺼져 있습니다.");
@@ -138,12 +140,10 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
     store: state.progress, scope: inbox.sessionId, botToken, botUser: config.botUser, signal: active, onIssue,
   }) : undefined;
   inbox.tasks.recover(Boolean(config.taskVerification?.enabled));
-  const runner = new TaskRunner(inbox.tasks, config, wake, active, defaultMain);
   const work = async () => {
     while (!active.aborted) {
-      const task = inbox.tasks.claim();
-      if (task) await runner.run(task);
-      else await once(events, "change", { signal: active });
+      const change = once(events, "change", { signal: active });
+      await Promise.all([change, scheduler.dispatch()]);
     }
   };
   const push = async (pane: AttachedPane) => {
@@ -168,13 +168,15 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
   });
   const sender = runSender({ queue: state.jobs, botUser: config.botUser, botToken, signal: active,
     onSettled: () => { catchUp(); wake(); }, onIssue }).catch(failed);
+  const controls = state.taskCommands?.run((id, action) => scheduler.control(id, action),
+    () => once(events, "change", { signal: active }), active).catch(failed);
   const pushing = target.pane && push(target.pane).catch(failed);
   const working = config.taskVerification?.enabled && work().catch(failed);
   console.error(target.pane ? "Ein: 열려 있는 에이전트에 Slack을 연결했습니다." :
     "Ein: Slack을 연결했습니다. 같은 에이전트에서 slack next를 실행하세요.");
   return { wake, async stop() {
     lifetime.abort();
-    await Promise.all([ipc.close(), sender, pushing, working, progress?.stop(), choiceWorker?.stop()]);
+    await Promise.all([ipc.close(), scheduler.stopped(), sender, pushing, controls, working, progress?.stop(), choiceWorker?.stop()]);
   } };
 }
 
@@ -207,6 +209,7 @@ export async function slackSessionCommand(configPath: string, args: string[], co
       `${einCommand} slack recheck                                    보류된 선택지 질문의 게시 기록 확인`,
       `${einCommand} slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]  Goal과 완료 조건을 JSON으로 위임`,
       `${einCommand} slack task status ID                             검수 근거와 발송 상태 확인`,
+      `${einCommand} slack task cancel|pause|resume ID                위임 작업 취소·일시정지·재개`,
       "connect를 실행한 폴더에서 next와 reply를 사용하세요. herdr pane에는 메시지가 자동 전달됩니다.",
     ].join("\n"));
     return;
@@ -234,6 +237,13 @@ export async function slackSessionCommand(configPath: string, args: string[], co
   }
   if (action === "task" && rest.length === 2 && rest[0] === "status" && rest[1]) {
     console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "task-status", id: rest[1] }, controller.signal));
+    return;
+  }
+  if (action === "task") {
+    const [operation, id] = rest;
+    if (rest.length !== 2 || !id || (operation !== "cancel" && operation !== "pause" && operation !== "resume"))
+      throw new SetupError("slack task status|cancel|pause|resume ID");
+    console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "task-control", action: operation, id }, controller.signal));
     return;
   }
   if (action === "delegate" && rest[0] && rest[1] === "--stdin") {

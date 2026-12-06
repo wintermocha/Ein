@@ -33,6 +33,7 @@ test("folder opt-in gates one-shot workers, preserves literal task input, and re
     expect((await run(folder, ["task", "work"])).err).toContain("Missing executable on PATH: codex");
     writeFileSync(env.EIN_CONFIG, JSON.stringify({ models: { codex: "fixture-codex", claude: "fixture-claude", omo: "fixture-omo" } }));
     const task = "-o /tmp/unwanted\n$(touch SHOULD_NOT_EXIST) 'task'";
+    const principles = await Bun.file(join(import.meta.dir, "../docs/AGENT-PRINCIPLES.md")).text();
     for (const runner of ["codex", "claude", "omo"]) {
       const fixture = `#!${process.execPath}
 if (process.argv.includes("mcp")) { console.log('[{"name":"fixture","enabled":true}]'); process.exit(0); }
@@ -41,6 +42,8 @@ const env = process.env;
 if (["SLACK_BOT_TOKEN", "EIN_BOT_TOKEN", "HOGU_APP_TOKEN", "CODEX_THREAD_ID", "EIN_AGENT_SESSION", "CLAUDECODE", "EIN_SNIFFER_TOKEN_FILE", "EIN_SNIFFER_EXPECT_PROJECT"].some(key => key in env)
     || env.EIN_SNIFFER_DELEGATION !== "none" || env.CODEX_API_KEY !== "fixture" || env.CODEX_CA_CERTIFICATE !== "fixture.pem") process.exit(11);
 const args = process.argv.slice(2);
+const instructions = ${JSON.stringify(runner)} === "codex" ? args.at(-1) : args[args.indexOf("--append-system-prompt") + 1];
+if (instructions !== ${JSON.stringify(principles)}) process.exit(15);
 if (!args.includes(${JSON.stringify("fixture-" + runner)})) process.exit(13);
 if (${JSON.stringify(runner)} === "codex" && !args.includes('mcp_servers={"fixture"={enabled=false}}')) process.exit(14);
 if (args.includes(input) || !args.includes(${JSON.stringify({codex:"--ephemeral",claude:"--no-session-persistence",omo:"--no-session"}[runner])})) process.exit(12);
@@ -62,6 +65,9 @@ switch (${JSON.stringify(runner)}) {
       expect((await run(folder, ["orchestration", "enable", runner])).code).toBe(0);
       const result = runner === "omo" ? await run(alias, ["task"], task) : await run(alias, ["task", task]);
       expect(result).toEqual({ code: 0, out: folder + "\n" + task + "\n", err: "" });
+      if (runner === "codex") expect(await run(alias, ["--debug", "task", "--debug"])).toEqual({
+        code: 0, out: folder + "\n--debug\n", err: "",
+      });
       if (runner === "codex") {
         const truncated = await run(folder, ["task", "partial"]);
         expect(truncated).toEqual({ code: 1, out: "", err: "Ein: codex returned no final reply.\n" });

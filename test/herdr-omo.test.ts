@@ -7,12 +7,12 @@ const bridge = join(import.meta.dir, "../src/herdr/herdr-omo.ts");
 const nativeId = "78462093-e88f-4bd5-8585-0ba36109e4f8";
 const fakeRunner = `#!${process.execPath}
 import { createInterface } from "node:readline";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const session = process.argv.at(-1);
 if (process.argv.slice(2, -1).join(" ") !== "--mode rpc --session") process.exit(2);
 writeFileSync(session + ".pid", String(process.pid));
 for await (const line of createInterface({ input: process.stdin })) {
-  const { id, type, message } = JSON.parse(line);
+  const { id, type, message, expectedTurnId, clientMessageId, effectId } = JSON.parse(line);
   const fixture = JSON.parse(readFileSync(session + ".fixture", "utf8"));
   if (type === "get_state") {
     console.log(JSON.stringify({ type: "response", id, success: true, data: {
@@ -22,7 +22,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (fixture.onPrompt === "exit") process.exit(0);
     if (fixture.onPrompt !== "refuse") appendFileSync(session + ".inbox", JSON.stringify(message) + "\\n");
     for (const event of fixture.events) console.log(JSON.stringify(event));
-    console.log(JSON.stringify({ type: "response", id, success: fixture.onPrompt !== "refuse" }));
+    console.log(JSON.stringify({ type: "response", id, success: fixture.onPrompt !== "refuse",
+      data: { disposition: "started", turnId: "42" } }));
+  } else if (type === "get_effect_status") {
+    const found = existsSync(session + ".effect") && readFileSync(session + ".effect", "utf8") === effectId;
+    const effect = { kind: "input", state: fixture.state.effectState || "accepted", durableSessionId: "${nativeId}", effectId,
+      outcome: fixture.state.effectOutcome };
+    console.log(JSON.stringify({ type: "response", id, success: true, data: found ? { found, effect } : { found, searched: "complete" } }));
+  } else if (type === "steer") {
+    const accept = expectedTurnId === fixture.state.currentTurnId && fixture.onPrompt !== "race";
+    if (accept) {
+      appendFileSync(session + ".corrections", JSON.stringify(message) + "\\n");
+      if (fixture.onPrompt !== "lost") writeFileSync(session + ".effect", clientMessageId);
+    }
+    console.log(JSON.stringify({ type: "response", id, success: accept && fixture.onPrompt !== "lost",
+      ...(!accept && { errorCode: "turn_conflict" }) }));
   }
 }
 `;
@@ -136,4 +150,34 @@ test("native exit during admission releases the outstanding request and terminat
   }
   expect(acknowledged).toBe(false);
   expect(await child?.exited).toBe(0);
+});
+
+test("steers the reserved turn once and reports native application separately from queue admission", async () => {
+  const turnKey = crypto.randomUUID();
+  expect((await post({ command: "prompt", nativeId, turnKey, text: "original" })).ok).toBe(true);
+  configure({ isStreaming: true, currentTurnId: "42" });
+  const input = { command: "steer", nativeId, turnKey, id: 7, text: "/deploy는 실행하지 마\n대상은 B" };
+  expect(await (await post({ ...input, turnKey: crypto.randomUUID() })).json()).toEqual({ status: "unavailable" });
+  expect(await (await post(input)).json()).toEqual({ status: "pending" });
+  expect(await (await post(input)).json()).toEqual({ status: "pending" });
+  const inspect = { command: "steer_status", nativeId, turnKey, id: 7 };
+  configure({ isStreaming: true, currentTurnId: "42", effectState: "applied" });
+  expect(await (await post(inspect)).json()).toEqual({ status: "confirmed" });
+  configure({ effectState: "done", effectOutcome: { kind: "cleared" } });
+  expect(await (await post(inspect)).json()).toEqual({ status: "uncertain" });
+  expect(readFileSync(session + ".corrections", "utf8")).toBe(JSON.stringify("EIN_CORRECTION " + JSON.stringify(input.text)) + "\n");
+});
+
+test("a missing native receipt cannot resubmit a correction or retarget the next turn", async () => {
+  const turnKey = crypto.randomUUID();
+  expect((await post({ command: "prompt", nativeId, turnKey, text: "original" })).ok).toBe(true);
+  const input = { command: "steer", nativeId, turnKey, id: 8, text: "correction" };
+  configure({ isStreaming: true, currentTurnId: "42" }, "race");
+  expect(await (await post({ ...input, id: 6 })).json()).toEqual({ status: "unavailable" });
+  configure({ isStreaming: true, currentTurnId: "42" }, "lost");
+  expect((await post(input)).ok).toBe(false);
+  expect(await (await post(input)).json()).toEqual({ status: "uncertain" });
+  configure({ isStreaming: true, currentTurnId: "43" });
+  expect(await (await post({ ...input, id: 9 })).json()).toEqual({ status: "unavailable" });
+  expect(readFileSync(session + ".corrections", "utf8")).toBe(JSON.stringify("EIN_CORRECTION " + JSON.stringify(input.text)) + "\n");
 });

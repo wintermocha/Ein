@@ -4,7 +4,7 @@
 
 # project Ein
 
-**project Ein(아인)**은 Claude, Codex, Antigravity를 오가며 개발할 때 필요한 도구를 한곳에 모아 설치할 수 있게 만든 프로젝트입니다. 이름은 《카우보이 비밥》의 코기 아인에서 따왔습니다.
+**project Ein(아인)**은 Claude, Codex, Antigravity를 오가며 개발할 때 필요한 도구를 한곳에 모아 설치할 수 있게 만든 프로젝트입니다. 이름은 《카우보이 비밥》의 코기 아인에서 따왔습니다. [시스템 설계 운영 원칙](docs/OPERATING-PRINCIPLES.md) · [아인의 행동 원칙](docs/AGENT-PRINCIPLES.md)
 
 ## 지금 쓸 수 있는 도구
 
@@ -30,6 +30,8 @@
 **Ein Code Mode**는 여러 조회를 묶고 결과를 집계하는 스킬입니다. Mac 설치기가 `~/.agents/skills/codemode`에 등록하므로, 설치 후 어느 프로젝트에서든 새 Codex 세션을 열고 “설정 파일마다 타임아웃 값을 찾아 비교해 줘”라고 요청하면 작업에 맞춰 선택할 수 있습니다. 직접 지정하려면 `$codemode`를 사용하세요. Codex CLI에서 `code_mode` 기능이 꺼져 있으면 설치기가 `codex features enable code_mode`를 안내합니다. [Code Mode 스킬](.agents/skills/codemode/SKILL.md)
 
 ## 에이전트 실행 흐름
+
+아인이 직접 진행할 일과 사용자에게 확인할 기준, 지출이나 되돌리기 어려운 작업을 실행하기 전에 지킬 규칙은 [아인의 행동 원칙](docs/AGENT-PRINCIPLES.md)에 정리했습니다.
 
 ### 열려 있는 아인에 연결하기 · `ein slack connect`
 
@@ -102,6 +104,8 @@ ein setup --memory ~/work/shop-api ~/work/shop-web
 
 마지막 화면에서 저장할 번호를 한 번에 선택합니다. `기본`은 폴더에 둘 기존 기억을 선택하고, `기본 +2,5`는 두 후보를 추가합니다. `보기 2`로 본문을 펼치거나 `범위 2 group:commerce`로 저장 범위를 바꾼 뒤 선택할 수 있습니다. Enter로 취소하면 폴더 연결과 기억을 저장하지 않습니다.
 
+등록된 프로젝트 폴더에서 `ein history search --query "배포 순서"`를 실행하면 Codex와 Claude에 남긴 사용자 요청을 함께 검색합니다. 각 결과에는 요청 원문과 실행기, 원본 파일의 줄 번호 또는 대화·턴 식별자가 표시됩니다. 기억으로 저장한 적이 없는 질문도 찾을 수 있습니다.
+
 ## 소스에서 첫 Slack 이벤트 받아 보기
 
 Bun이 설치되어 있다면 저장소 루트에서 아래 명령으로 예제를 바로 실행해 볼 수 있습니다. 로컬 예제 파일을 사용하므로 Slack 계정이나 API 토큰이 없어도 동작합니다.
@@ -115,6 +119,8 @@ EIN_CONFIG=examples/config.json bun run ein replay < examples/events.jsonl
 `check` 명령이 `Ein config OK (offline).`을 출력하면 설정을 정상적으로 읽은 것입니다. `replay`는 예제 이벤트 5건을 읽어 봇 멘션(`mention`), 같은 스레드의 후속 질문(`own-thread`), 답글에 달린 이모지 반응(`reaction`)을 한 줄씩 출력합니다. 배포본으로 설치한 경우에는 압축을 푼 폴더에서 `bun run ein` 대신 `ein`을 입력해 실행할 수 있습니다.
 
 ## 내 Slack에 연결하기
+
+이미 설치한 환경에서 연결이 끊기거나 작업이 시작되지 않으면 `ein doctor`를 실행하세요. 설정과 권한, Slack 연결, Herdr 서버, 실행기, Sniffer, Cue를 항목별로 점검하고 필요한 조치를 표시합니다. 명령이 실패한 위치를 확인하려면 `ein --debug check`처럼 명령 앞에 `--debug`를 붙이세요. [진단 결과 읽기](docs/slack-cli.md#설치와-연결-진단)
 
 아래 명령은 배포본 설치 기준입니다. 소스에서 실행할 때는 저장소 루트에서 `ein` 대신 `bun run ein`을 사용하세요.
 
@@ -143,20 +149,18 @@ herdr 밖에서도 연결할 수 있습니다. 같은 작업 폴더에서 `ein s
 ### Slack에서 프로젝트 작업 맡기기
 
 1. Mac에 `herdr`와 사용할 실행기(`claude`, `codex`, `omo` 중 하나)를 설치해 `PATH`에서 찾을 수 있게 준비합니다.
-2. 온보딩으로 생성된 `~/.config/ein/config.json`(별도 경로를 쓴다면 `EIN_CONFIG`)에 아래 두 항목을 추가합니다. 아래는 `codex`로 `ein` 프로젝트를 여는 예시이므로, `path`는 실제 프로젝트 폴더의 절대 경로로 바꿔 주세요.
+2. `ein setup`을 마친 뒤 작업할 프로젝트 폴더에서 `ein project connect`를 실행합니다. 실제 경로와 프로젝트 ID를 확인하고 Slack 전체에서 사용할 실행기를 고르세요. DM만 쓰려면 전용 채널 질문에서 Enter를 누르면 됩니다. 채널에서도 작업하려면 채널 상세 정보의 ID를 입력하고 Ein을 채널에 초대하세요. 아래 명령은 같은 선택을 질문 없이 저장합니다.
 
-   ```json
-   {
-     "runner": "codex",
-     "projects": {
-       "ein": { "path": "/Users/me/work/ein" }
-     }
-   }
+   ```sh
+   ein project connect --id ein --runner codex --channel C0123456789 --yes
    ```
 
+   `--channel`을 생략하면 채널을 추가하지 않으며, 기존 프로젝트의 전용 채널은 그대로 유지됩니다.
 3. `ein check`로 설정에 오류가 없는지 확인합니다.
    - 온보딩 과정에서 `herdr` 서버 준비를 건너뛰었거나 Mac을 재시작했다면 서버부터 먼저 띄워 주세요. [herdr 서버 시작 방법](docs/slack-cli.md#작업-세션과-slack-답변-연결)
    - `ein listen`이 켜져 있다면 `Ctrl-C`로 끈 뒤 `ein orchestrate`를 실행합니다. 두 명령을 동시에 켜 두면 Slack 이벤트가 두 연결로 나뉘어 전달됩니다.
 4. 소유자 계정으로 Ein에게 `project:ein 테스트 결과를 확인해 줘`라고 DM을 보내면 등록된 폴더에서 작업을 시작하고 같은 DM에 결과를 답합니다. 작업 중인 세션 화면을 보려면 다른 터미널에서 `herdr session attach ein`을 실행해 `ein setup --status`에 나온 워크스페이스를 선택하세요.
 
-채널에서 봇 멘션을 받으려면 해당 채널에 봇을 초대한 뒤 채널 ID를 `watchChannels`에 넣고 수신기를 다시 시작하면 됩니다. 특정 프로젝트 전용 채널이라면 같은 채널 ID를 `projects.ein.channels`에도 넣어 두세요. 그러면 매번 `project:ein`을 붙이지 않아도 자동으로 해당 프로젝트로 연결됩니다. [전체 설정 예제](examples/config.json)
+Task Verification을 켜고 `ein orchestrate`를 다시 시작하면 프로젝트에 위임한 작업도 파일 검사와 정성 기준에 따른 독립 검수를 거칩니다. 보완이 필요하면 최대 두 번 재작업하고 원래 DM이나 스레드에 결과를 답합니다. [검수 설정과 동작](docs/task-verification/README.md)
+
+연결한 전용 채널에서는 Ein을 멘션하기만 하면 `project:ein` 지정을 생략할 수 있습니다. [전체 설정 예제](examples/config.json)

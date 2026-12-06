@@ -309,8 +309,9 @@ export async function cleanupTranscript(
   }
   options.signal?.throwIfAborted();
 
+  const hints = [...new Set((options.hints ?? []).map(hint => hint.trim()).filter(Boolean))];
   const input = selected.kind === "command" && selected.input === "transcript" ? text : CLEANUP_RULES + JSON.stringify({
-    hints: [...new Set((options.hints ?? []).map((hint) => hint.trim()).filter(Boolean))],
+    hints,
     // Keep the latest screen text and avoid splitting an emoji at the cutoff.
     paneContext: options.paneContext?.slice(-MAX_PANE_CONTEXT_LENGTH).replace(/^[\uDC00-\uDFFF]/u, "") || undefined,
     transcript: text,
@@ -324,7 +325,8 @@ export async function cleanupTranscript(
         ? JSON.stringify({ event: "user", message: { content: input } }) + "\n"
         : input,
       cwd,
-      env: childEnvironment(),
+      env: selected.kind === "command" && selected.input === "transcript"
+        ? { ...childEnvironment(), EIN_VOICE_HINTS_JSON: JSON.stringify(hints) } : childEnvironment(),
       timeoutMs,
       ...(options.signal ? { signal: options.signal } : {}),
     });

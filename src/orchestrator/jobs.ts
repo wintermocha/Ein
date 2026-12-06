@@ -2,10 +2,12 @@ import { Database } from "bun:sqlite";
 import { einCommand } from "../cli-invocation";
 import { loadConfig, SetupError, type Config } from "../config";
 import { jobDeliveryId, type Job } from "./job-schema";
+import { recheckHeldDelivery } from "./job-recheck";
+import { hasDeliveryTerminal } from "../slack/delivery-store";
 import { redactCredentials } from "../redaction";
 import { checkReceiverIdentity, hasPrivateStateFile, StateError } from "../state-file";
 
-const usage = `사용법: ${einCommand} jobs | ${einCommand} jobs show <작업 번호>`;
+const usage = `사용법: ${einCommand} jobs | ${einCommand} jobs show <작업 번호> | ${einCommand} jobs recheck <작업 번호>`;
 const recentLimit = 20;
 
 type StoredJob = Pick<Job, "id" | "project" | "status" | "stage" | "attempt" | "reason" | "sessionId" |
@@ -19,37 +21,47 @@ const deliveryLabels = {
   queued: "전송 대기", sending: "전송 중", uncertain: "게시 확인 대기",
   checking: "게시 확인 중", sent: "전송 완료", held: "전송 보류",
 };
-type Delivery = { status: keyof typeof deliveryLabels; reason: string | null };
-type InspectedJob = StoredJob & { delivery: Delivery | null };
+type Delivery = { id: string; status: keyof typeof deliveryLabels; reason: string | null; terminal: number };
+type VerificationAttempt = { attempt: number; outcome: string; feedback: string };
+type VerificationSummary = { id: string; phase: string; attempt: number };
+type InspectedJob = StoredJob & {
+  delivery: Delivery | null;
+  verification?: VerificationSummary & { attempts: VerificationAttempt[] };
+};
 
-function readJobs(config: Config, id?: number): InspectedJob[] {
-  if (!hasPrivateStateFile(config.stateFile)) return [];
-  using db = new Database(config.stateFile, { readonly: true, strict: true });
-  try {
-    db.exec("PRAGMA busy_timeout = 200");
-    return db.transaction(() => {
-      if (!db.query("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return [];
-      checkReceiverIdentity(db, config.team, config.botUser);
-      if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jobs'").get()) return [];
-      const select = `SELECT j.id, j.project, j.status, j.stage, j.attempt, j.reason, j.sessionId,
-        j.conversation, j.key, j.channel, j.threadTs, j.questionDelivery, j.answer IS NOT NULL AS hasAnswer,
-        s.paneId, i.uuid AS installationId
-        FROM jobs j JOIN installation i ON i.id = 1 LEFT JOIN job_sessions s ON s.id = j.sessionId`;
-      const jobs = id === undefined
-        ? db.query<StoredJob, [number]>(select + " ORDER BY j.id DESC LIMIT ?").all(recentLimit)
-        : db.query<StoredJob, [number]>(select + " WHERE j.id = ?").all(id);
-      const findDelivery = db.query<Delivery, [string]>("SELECT status, reason FROM slack_deliveries WHERE id = ?");
-      return jobs.map(job => {
-        const key = job.questionDelivery ?? (job.hasAnswer ? jobDeliveryId(job.installationId, job, "reply") : null);
-        return { ...job, delivery: key === null ? null : findDelivery.get(key) };
-      });
-    }).deferred();
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
-      throw new StateError("상태 파일이 잠겨 있습니다. 잠시 후 다시 조회하세요. 문제가 계속되면 수신기 버전을 확인하세요.");
-    }
-    throw error;
-  }
+function readVerification(db: Database, job: StoredJob) {
+  // The read-only jobs command also opens databases created before Task Verification.
+  if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'verified_tasks'").get()) return;
+  const task = db.query<VerificationSummary, [string]>(
+    "SELECT id, phase, attempt FROM verified_tasks WHERE session = 'orchestrate' AND receipt = ?",
+  ).get("job:" + job.key);
+  if (!task) return;
+  const attempts = db.query<VerificationAttempt, [string]>(
+    "SELECT attempt, outcome, feedback FROM verification_attempts WHERE task = ? ORDER BY attempt",
+  ).all(task.id);
+  return { ...task, attempts };
+}
+
+function readJobs(db: Database, config: Config, id?: number): InspectedJob[] {
+  return db.transaction(() => {
+    if (!db.query("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return [];
+    checkReceiverIdentity(db, config.team, config.botUser);
+    if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jobs'").get()) return [];
+    const select = `SELECT j.id, j.project, j.status, j.stage, j.attempt, j.reason, j.sessionId,
+      j.conversation, j.key, j.channel, j.threadTs, j.questionDelivery, j.answer IS NOT NULL AS hasAnswer,
+      s.paneId, i.uuid AS installationId
+      FROM jobs j JOIN installation i ON i.id = 1 LEFT JOIN job_sessions s ON s.id = j.sessionId`;
+    const jobs = id === undefined
+      ? db.query<StoredJob, [number]>(select + " ORDER BY j.id DESC LIMIT ?").all(recentLimit)
+      : db.query<StoredJob, [number]>(select + " WHERE j.id = ?").all(id);
+    const terminal = hasDeliveryTerminal(db) ? "terminal" : "0 AS terminal";
+    const findDelivery = db.query<Delivery, [string]>(`SELECT id, status, reason, ${terminal} FROM slack_deliveries WHERE id = ?`);
+    return jobs.map(job => {
+      const key = job.questionDelivery ?? (job.hasAnswer ? jobDeliveryId(job.installationId, job, "reply") : null);
+      const verification = id === undefined ? undefined : readVerification(db, job);
+      return { ...job, delivery: key === null ? null : findDelivery.get(key), ...(verification && { verification }) };
+    });
+  }).deferred();
 }
 
 function status(job: InspectedJob): string {
@@ -75,6 +87,11 @@ function details(job: InspectedJob): string {
     `프로젝트: ${job.project ?? "미지정"}`,
     `실행 단계: ${job.stage} (시도 ${job.attempt})`,
   ];
+  if (job.verification) {
+    const { phase, attempt, attempts } = job.verification;
+    lines.push(`Task Verification: ${phase} (시도 ${attempt})`);
+    for (const row of attempts) lines.push(`  ${row.attempt}차 ${row.outcome}${row.feedback ? " · " + row.feedback : ""}`);
+  }
   if (job.hasAnswer) lines.push("결과: 답장 작성 완료");
   if (job.sessionId) lines.push(`세션: ${job.sessionId}${job.paneId ? ` (pane ${job.paneId})` : ""}`);
   const purpose = job.questionDelivery ? "질문" : "답장";
@@ -83,11 +100,13 @@ function details(job: InspectedJob): string {
   lines.push(`Slack 전송: ${delivery ? purpose + " " + deliveryLabels[delivery.status] : "전송 기록 없음"}`,
     `Slack 대화: ${destination}`);
   if (job.status === "held") {
-    lines.push(`보류 사유: ${job.reason ?? "기록 없음"}`,
-      "확인할 곳: 수신기 로그와 herdr pane에서 실행기 세션 및 해당 시도의 결과 파일을 확인하세요.");
+    lines.push(`보류 사유: ${job.reason ?? "기록 없음"}`, delivery?.terminal
+      ? "확인할 곳: 위 Slack 대화에서 봇의 채널 접근과 게시 권한을 확인하세요."
+      : "확인할 곳: 수신기 로그와 herdr pane에서 실행기 세션 및 해당 시도의 결과 파일을 확인하세요.");
   } else if (delivery?.status === "held") {
     lines.push(`보류 사유: ${delivery.reason ?? "기록 없음"}`,
       "확인할 곳: 위 Slack 대화에서 실제 게시 여부와 봇의 채널 접근 및 기록 조회 권한을 확인하세요.");
+    if (!delivery.terminal) lines.push(`게시 기록 재확인: ${einCommand} jobs recheck ${job.id}`);
   } else if (job.status === "waiting" && delivery?.status === "sent") {
     lines.push("확인할 곳: 위 Slack 대화에 도착한 질문에 답하세요.");
   }
@@ -98,27 +117,49 @@ function terminalText(value: string): string {
   return redactCredentials(Bun.stripANSI(value)).replace(/[\p{Cc}]/gu, " ");
 }
 
-export function jobsCommand(configPath: string, args: string[]): void {
+export async function jobsCommand(configPath: string, args: string[], signal: AbortSignal): Promise<void> {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
     console.log(usage);
     return;
   }
   let id: number | undefined;
+  const recheck = args[0] === "recheck";
   if (args.length) {
     const [command, value] = args;
-    if (command !== "show" || args.length !== 2 || !value || !/^[1-9]\d*$/u.test(value) ||
+    if ((command !== "show" && !recheck) || args.length !== 2 || !value || !/^[1-9]\d*$/u.test(value) ||
       !Number.isSafeInteger(Number(value))) throw new SetupError(usage);
     id = Number(value);
   }
-  const jobs = readJobs(loadConfig(configPath), id);
-  if (id !== undefined) {
-    const [job] = jobs;
-    if (!job) throw new SetupError(`작업 #${id} 정보를 찾을 수 없습니다.`);
-    console.log(details(job));
-  } else if (jobs.length) {
-    console.log("번호\t프로젝트\t상태");
-    for (const job of jobs) console.log(`${job.id}\t${terminalText(job.project ?? "미지정")}\t${status(job)}`);
-  } else {
-    console.log("기록된 작업이 없습니다.");
+  const config = loadConfig(configPath);
+  try {
+    using db = hasPrivateStateFile(config.stateFile) ? new Database(config.stateFile,
+      recheck ? { readwrite: true, strict: true } : { readonly: true, strict: true }) : null;
+    db?.exec("PRAGMA busy_timeout = 200");
+    const jobs = db ? readJobs(db, config, id) : [];
+    if (id !== undefined) {
+      let [job] = jobs;
+      if (!job) throw new SetupError(`작업 #${id} 정보를 찾을 수 없습니다.`);
+      if (recheck && db && (job.hasAnswer || job.questionDelivery) && job.delivery?.status === "held" && !job.delivery.terminal) {
+        const retryAfter = await recheckHeldDelivery(db, config, job.delivery.id, signal);
+        [job] = readJobs(db, config, id);
+        if (!job) throw new StateError(`작업 #${id} 정보를 찾을 수 없습니다.`);
+        if (job.delivery?.status === "held" && retryAfter !== undefined) {
+          console.log(`Slack 기록 조회가 지연됐습니다. ${Math.max(1, Math.ceil((retryAfter - Date.now()) / 1000))}초 후 재확인하세요.`);
+        }
+      } else if (recheck) {
+        console.log("재확인할 전송 보류 기록이 없습니다.");
+      }
+      console.log(details(job));
+    } else if (jobs.length) {
+      console.log("번호\t프로젝트\t상태");
+      for (const job of jobs) console.log(`${job.id}\t${terminalText(job.project ?? "미지정")}\t${status(job)}`);
+    } else {
+      console.log("기록된 작업이 없습니다.");
+    }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
+      throw new StateError("상태 파일이 잠겨 있습니다. 잠시 후 다시 조회하세요. 문제가 계속되면 수신기 버전을 확인하세요.");
+    }
+    throw error;
   }
 }

@@ -1,0 +1,236 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ReceiverState } from "../src/state";
+import { startPeerTLS } from "./fixtures/sdk-peer";
+
+const config = { team: "TTEST", appId: "AEIN", botUser: "UBOT", ownerUser: "UOWNER", watchChannels: ["CROOM"],
+  stateFile: "state.sqlite" };
+const thread = "1700000000.000001";
+const posted = "1700000001.000001";
+let dir: string;
+let state: ReceiverState;
+let peer: ReturnType<typeof startPeerTLS> | undefined;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "ein-jobs-recheck-"));
+  writeFileSync(join(dir, "config.json"), JSON.stringify(config));
+  state = new ReceiverState(join(dir, config.stateFile), config.team, config.botUser, "orchestrate");
+});
+afterEach(async () => {
+  await peer?.stop();
+  peer = undefined;
+  state.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function jobs(verb: string, id: number) {
+  const preload = peer ? "sdk-slack-redirect" : "orchestrate-slack";
+  const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", `./test/fixtures/${preload}.ts`,
+    "src/cli.ts", "jobs", verb, String(id)], {
+    env: { HOME: dir, PATH: dir, EIN_CONFIG: join(dir, "config.json"), EIN_BOT_TOKEN: "xoxb-fixture",
+      ...(peer ? { EIN_TEST_SLACK_API: peer.apiUrl, NODE_EXTRA_CA_CERTS: peer.caFile } :
+        { FIXTURE_PHASE: "choice-recheck", FIXTURE_ROOT: dir }) },
+    stdout: "pipe", stderr: "pipe", timeout: 5000,
+  });
+  const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  return { code, output: out + err };
+}
+
+function enqueue(id: number, threadTs: string | null = thread) {
+  const channel = threadTs ? "CROOM" : "DROOM";
+  state.jobs.enqueue({ key: "inbound-" + id, conversation: JSON.stringify([config.team, channel, threadTs]),
+    channel, threadTs, ts: "1700000000." + String(id).padStart(6, "0"), source: threadTs ? "mention" : "dm",
+    user: config.ownerUser, text: "private request" });
+}
+
+function holdOutgoing() {
+  const item = state.jobs.claimDelivery(Date.now());
+  if (!item) throw new Error("Expected a queued delivery");
+  // A previous scan may have passed the page containing the receipt before the read permission was restored.
+  state.jobs.settleDelivery(item.id, { kind: "uncertain", at: 0, cursor: "old-page" });
+  const checking = state.jobs.claimDelivery(Date.now());
+  if (checking?.id !== item.id) throw new Error("Expected an interrupted delivery awaiting reconciliation");
+  state.jobs.settleDelivery(item.id, { kind: "held", reason: "missing_scope" });
+  return {
+    id: item.id,
+    message: { ts: posted, user: config.botUser, thread_ts: item.threadTs ?? posted,
+      metadata: { event_type: "ein_delivery", event_payload: {
+        delivery_id: createHash("sha256").update("ein-delivery-v1\0" + item.id).digest("hex"),
+      } } },
+  };
+}
+
+test("concurrent and repeated rechecks confirm the original reply once and unblock later replies in order", async () => {
+  enqueue(1);
+  state.jobs.advance(1, 0, { stage: "running/project", project: "ein", sessionId: "agent-original" });
+  state.jobs.answer(1, 1, "private original reply");
+  const held = holdOutgoing();
+  for (const id of [2, 3]) {
+    enqueue(id);
+    state.jobs.answer(id, 0, "later reply " + id);
+  }
+  state.jobs.queueDelivery("in-flight", "another conversation", "DOTHER", null, "unrelated reply");
+  expect(state.jobs.claimDelivery(Date.now())?.id).toBe("in-flight");
+  const originalJob = state.jobs.get(1);
+  const reading = Promise.withResolvers<void>();
+  const concurrentRead = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const confirmed = Promise.withResolvers<void>();
+  peer = startPeerTLS({ onHistory: async (method, params) => {
+    if (peer?.calls.length === 2) {
+      concurrentRead.resolve();
+      await confirmed.promise;
+      return { ok: false, error: "ratelimited" };
+    }
+    reading.resolve();
+    await release.promise;
+    const original = method === "conversations.replies" && params.get("channel") === "CROOM" &&
+      params.get("ts") === thread && params.get("include_all_metadata") === "true" && !params.has("cursor");
+    return { ok: true, messages: original ? [held.message] : [] };
+  } });
+  const first = jobs("recheck", 1);
+  try {
+    await Promise.race([reading.promise, first.then(({ output }) => { throw new Error(output); })]);
+    expect(state.jobs.claimDelivery(Date.now())).toBeNull();
+    const second = jobs("recheck", 1);
+    await Promise.race([concurrentRead.promise, second.then(({ output }) => { throw new Error(output); })]);
+    release.resolve();
+    expect((await first).code).toBe(0);
+    confirmed.resolve();
+    const stale = await second;
+    expect(stale.code).toBe(0);
+    expect(stale.output).toContain("답장 전송 완료");
+    expect(stale.output).not.toContain("초 후");
+  } finally {
+    confirmed.resolve();
+    release.resolve();
+    await first;
+  }
+  expect((await jobs("recheck", 1)).code).toBe(0);
+  expect((await jobs("show", 1)).output).toContain("답장 전송 완료");
+  expect(state.jobs.get(1)).toEqual(originalJob);
+  using db = new Database(join(dir, config.stateFile), { readonly: true });
+  expect(db.query("SELECT slackTs FROM slack_deliveries WHERE id = ?").get(held.id)).toEqual({ slackTs: posted });
+  expect(peer.calls.map(call => `${call.verb} ${call.method}`))
+    .toEqual(["GET conversations.replies", "GET conversations.replies"]);
+  for (const id of [2, 3]) {
+    const next = state.jobs.claimDelivery(Date.now());
+    expect(next?.text).toBe("later reply " + id);
+    if (next) state.jobs.settleDelivery(next.id, { kind: "sent", ts: `170000000${id}.000001` });
+  }
+  expect(state.jobs.claimDelivery(Date.now())).toBeNull();
+});
+
+test("a DM recheck keeps the hold and its reason when the receipt is in another thread or cannot be verified", async () => {
+  enqueue(1, null);
+  state.jobs.answer(1, 0, "private original reply");
+  const held = holdOutgoing();
+  enqueue(2, null);
+  state.jobs.answer(2, 0, "later reply");
+  peer = startPeerTLS({ onHistory: () => ({ ok: true, messages: [
+    { ...held.message, thread_ts: thread },
+    { ...held.message, user: "UOTHER" },
+    { ...held.message, metadata: undefined, text: "private original reply" },
+  ] }) });
+
+  const result = await jobs("recheck", 1);
+  expect(result.output).toContain("delivery_unconfirmed");
+  expect(result.output).not.toContain("private original reply");
+  expect((await jobs("show", 1)).output).toContain("Slack 답장 전송 보류");
+  expect(peer.calls.map(({ verb, method, params }) => [verb, method, params.get("channel"), params.get("ts")]))
+    .toEqual([["GET", "conversations.history", "DROOM", null]]);
+  expect(state.jobs.claimDelivery(Date.now())).toBeNull();
+});
+
+test("agent holds, explicitly rejected questions and another receiver's held reply are never reconciled", async () => {
+  enqueue(1);
+  state.jobs.hold(1, 0, "Session disappeared");
+  enqueue(2);
+  state.jobs.ask(2, 0, "private question", { mode: "yesno" });
+  const question = state.jobs.claimDelivery(Date.now())!;
+  state.jobs.settleDelivery(question.id, { kind: "held", reason: "channel_not_found", rejected: true });
+  enqueue(3, null);
+  state.jobs.answer(3, 0, "private original reply");
+  holdOutgoing();
+  peer = startPeerTLS();
+  const before = [state.jobs.get(1), state.jobs.get(2), state.jobs.get(3)];
+
+  await jobs("recheck", 1);
+  await jobs("recheck", 2);
+  expect((await jobs("show", 1)).output).toContain("에이전트 실행 보류");
+  expect((await jobs("show", 2)).output).toContain("Slack 질문 전송 보류");
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ ...config, botUser: "UOTHER" }));
+  const other = await jobs("recheck", 3);
+  expect(other.code).toBe(1);
+  expect(other.output).toContain("다른 Slack 워크스페이스 또는 봇");
+  expect(peer.calls).toEqual([]);
+  expect([state.jobs.get(1), state.jobs.get(2), state.jobs.get(3)]).toEqual(before);
+});
+
+test("a throttled recheck waits for the persisted read limit, then resumes on the interrupted page", async () => {
+  enqueue(1);
+  state.jobs.answer(1, 0, "private reply");
+  const held = holdOutgoing();
+  let throttled = true;
+  peer = startPeerTLS({ onHistory: (_, params) => {
+    if (!params.has("cursor")) return { ok: true, messages: [], response_metadata: { next_cursor: "page-two" } };
+    if (throttled) return { ok: false, error: "ratelimited" };
+    return { ok: true, messages: [held.message] };
+  } });
+
+  await jobs("recheck", 1);
+  expect((await jobs("show", 1)).output).toContain("Slack 답장 전송 보류");
+  throttled = false;
+  await jobs("recheck", 1);
+  expect(peer.calls.map(call => call.params.get("cursor"))).toEqual([null, "page-two"]);
+
+  // Advance the persisted deadlines across CLI processes without sleeping for Slack's backoff.
+  using db = new Database(join(dir, config.stateFile));
+  expect(db.query("SELECT method FROM slack_delivery_limits WHERE untilMs > ?").all(Date.now()))
+    .toEqual([{ method: "replies" }]);
+  db.query("UPDATE slack_delivery_limits SET untilMs = 0 WHERE method = 'replies'").run();
+  db.query("UPDATE slack_deliveries SET dueAt = 0 WHERE id = ?").run(held.id);
+  expect((await jobs("recheck", 1)).code).toBe(0);
+  expect(peer.calls.map(call => [call.verb, call.params.get("cursor")]))
+    .toEqual([["GET", null], ["GET", "page-two"], ["GET", "page-two"]]);
+  expect((await jobs("show", 1)).output).toContain("답장 전송 완료");
+});
+
+for (const format of ["legacy", "choices"] as const) {
+  test(`confirming a ${format} question preserves other POST claims and routes already queued replies to the original DM`, async () => {
+    enqueue(1, null);
+    state.jobs.ask(1, 0, "pick", format === "choices" ? { mode: "yesno" } : undefined);
+    const held = holdOutgoing();
+    const reply = { key: "thread-reply", conversation: "new DM thread", channel: "DROOM", threadTs: posted,
+      source: "dm-thread", ts: "1700000002.000001", text: "confirmed", user: config.ownerUser };
+    state.jobs.enqueue(reply);
+    state.jobs.enqueue({ ...reply, key: "unrelated", conversation: "old DM thread", threadTs: thread, text: "independent" });
+    expect(state.jobs.ready()).toEqual([]);
+    state.jobs.queueDelivery("in-flight", "another", "DOTHER", null, "busy");
+    expect(state.jobs.claimDelivery(Date.now())?.id).toBe("in-flight");
+    using db = new Database(join(dir, config.stateFile));
+    if (format === "legacy") {
+      db.exec(`DROP TABLE slack_choice_seed_reactions; DROP TABLE slack_choice_confirmations;
+        DROP TABLE slack_choice_early_reactions; DROP TABLE slack_choice_prompts;
+        ALTER TABLE slack_deliveries DROP COLUMN terminal`);
+    }
+    writeFileSync(join(dir, "question-receipt.json"), JSON.stringify(held.message));
+    expect((await jobs("show", 1)).output).toContain("Slack 질문 전송 보류");
+    expect((await jobs("recheck", 1)).code).toBe(0);
+    expect(db.query("SELECT status FROM slack_deliveries WHERE id = 'in-flight'").get()).toEqual({ status: "sending" });
+    expect(state.jobs.get(1)?.status).toBe("waiting");
+    if (format === "choices") {
+      expect(db.query("SELECT status, needsCatchup, needsReconcile FROM slack_choice_prompts").get())
+        .toEqual({ status: "pending", needsCatchup: 1, needsReconcile: 1 });
+      expect(state.jobs.ready()).toEqual([]);
+      state.jobs.catchUpOwnedChoices();
+    }
+    expect(state.jobs.ready().map(job => [job.key, job.attempt])).toEqual([["inbound-1", 1], ["unrelated", 0]]);
+    expect(state.jobs.get(2)).toMatchObject({ status: "done", attempt: 0 });
+    expect(JSON.parse(state.jobs.get(1)!.clarification!)).toEqual([{ question: "pick", answer: "confirmed", ts: reply.ts }]);
+  });
+}

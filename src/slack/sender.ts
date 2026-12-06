@@ -4,6 +4,7 @@ import { postDelivery, reconcileDelivery, type SenderConnection } from "./sender
 
 type SenderOptions = SenderConnection & {
   readonly queue: Pick<DeliveryStore, "claimDelivery" | "settleDelivery">;
+  readonly onIdle?: () => void;
   readonly onSettled?: () => void;
   readonly onIssue?: (reason: string) => void;
 };
@@ -26,6 +27,7 @@ export async function deliverNext(options: SenderOptions): Promise<boolean> {
 export async function runSender(options: SenderOptions): Promise<void> {
   while (!options.signal.aborted) {
     if (await deliverNext(options)) continue;
+    options.onIdle?.();
     try {
       await delay(250, undefined, { signal: options.signal });
     } catch (error) {

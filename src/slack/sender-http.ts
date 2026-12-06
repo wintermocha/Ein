@@ -52,7 +52,9 @@ function marker(id: string, hashDomain: string): string {
   return createHash("sha256").update(hashDomain).update(id).digest("hex");
 }
 
-function throttled(delivery: OutgoingDelivery, response: Response): DeliverySettlement {
+type ReceiptTarget = Omit<OutgoingDelivery, "text">;
+
+function throttled(delivery: ReceiptTarget, response: Response): DeliverySettlement {
   const raw = response.headers.get("retry-after");
   const seconds = raw !== null && /^\d+$/.test(raw) ? Number(raw) : 60;
   const at = Date.now() + Math.max(1, seconds) * 1_000;
@@ -65,13 +67,15 @@ function retryRead(cursor?: string): DeliverySettlement {
   return { kind: "uncertain", at: Date.now() + 60_000, ...(cursor ? { cursor } : {}) };
 }
 
-function checkApiFailure(raw: unknown, delivery: OutgoingDelivery, response: Response): DeliverySettlement | undefined {
+function checkApiFailure(raw: unknown, delivery: ReceiptTarget, response: Response): DeliverySettlement | undefined {
   const failure = apiFailure.safeParse(raw);
   if (!failure.success) return;
   const code = failure.data.error;
   if (code === "ratelimited" || code === "rate_limited") return throttled(delivery, response);
   // Only preselected diagnostic strings reach SQLite or the operator.
-  if (permanentErrors.has(code)) return { kind: "held", reason: code };
+  if (permanentErrors.has(code)) {
+    return { kind: "held", reason: code, ...(delivery.mode === "send" && { rejected: true }) };
+  }
   if (delivery.mode === "reconcile") {
     if (["internal_error", "fatal_error", "request_timeout", "service_unavailable"].includes(code)) {
       return retryRead(delivery.cursor);
@@ -99,12 +103,14 @@ export async function postDelivery(options: SenderConnection, delivery: Outgoing
       await response.body?.cancel();
       return throttled(delivery, response);
     }
-    if (response.ok) {
+    if (response.ok || (response.status >= 400 && response.status < 500)) {
       const raw: unknown = await response.json();
       const failure = checkApiFailure(raw, delivery, response);
       if (failure) return failure;
-      const receipt = postReceipt.safeParse(raw);
-      if (receipt.success && receipt.data.channel === delivery.channel) return { kind: "sent", ts: receipt.data.ts };
+      if (response.ok) {
+        const receipt = postReceipt.safeParse(raw);
+        if (receipt.success && receipt.data.channel === delivery.channel) return { kind: "sent", ts: receipt.data.ts };
+      }
     } else {
       await response.body?.cancel();
     }
@@ -114,7 +120,7 @@ export async function postDelivery(options: SenderConnection, delivery: Outgoing
   return { kind: "uncertain", at: Date.now() + 5_000 };
 }
 
-export async function reconcileDelivery(options: SenderConnection, delivery: OutgoingDelivery): Promise<DeliverySettlement> {
+export async function reconcileDelivery(options: SenderConnection, delivery: ReceiptTarget, pageBudget = 4): Promise<DeliverySettlement> {
   const http = options.http ?? ky;
   const method = delivery.threadTs ? "conversations.replies" : "conversations.history";
   const query = new URLSearchParams({
@@ -165,7 +171,7 @@ export async function reconcileDelivery(options: SenderConnection, delivery: Out
       }
       if (!next) return { kind: "held", reason: "delivery_unconfirmed" };
       // Yield between batches so an old, busy thread cannot monopolize all outgoing traffic.
-      if (visited.size >= 3) return { kind: "uncertain", at: Date.now() + 1_000, cursor: next };
+      if (visited.size + 1 >= pageBudget) return { kind: "uncertain", at: Date.now() + 1_000, cursor: next };
       cursor = next;
     }
   } catch {

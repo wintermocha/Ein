@@ -1,10 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { DeliveryStore, type DeliverySettlement } from "../slack/delivery-store";
+import type { ProgressStore } from "../slack/progress-store";
 import { jobDeliveryId, jobsSchema, type Job, type JobInput } from "./job-schema";
 import { redactCredentials } from "../redaction";
 import type { SessionRef } from "../herdr/runners";
 import { compareSlackTs } from "../slack/thread-history";
+import { ChoiceStore, registerChoicePrompt } from "../slack/choice-store";
+import { MAX_SLACK_TEXT_LENGTH, sanitizeChoicePrompt, type ChoiceSpec } from "../slack/choice-spec";
+import { DispatchHold } from "./turn-contract";
+import { JobQuestions } from "./job-questions";
+import { JobVerification } from "./job-verification";
+import { JobCorrections } from "./job-corrections";
 
 export type { DeliverySettlement, OutgoingDelivery } from "../slack/delivery-store";
 export type { Job, JobInput } from "./job-schema";
@@ -13,57 +20,69 @@ type SessionRow = Pick<SessionRef, "id" | "runner" | "cwd"> & { paneId: string |
 type HistoryEntry = { user: string; text: string; answer: string };
 type Step = { stage: string; project?: string | null; sessionId?: string | null; context?: string | null };
 
-type ConfirmedQuestion = Job & { questionTs: string };
-type Clarification = { question: string; answer: string; ts?: string };
-const confirmedQuestion = `SELECT jobs.*, d.slackTs AS questionTs FROM jobs
-  JOIN slack_deliveries d ON d.id = jobs.questionDelivery
-  WHERE jobs.status = 'waiting' AND d.status = 'sent'`;
-
-export function jobClarifications(job: Job): Clarification[] {
-  return job.clarification ? JSON.parse(job.clarification) as Clarification[] : [];
-}
-
-export function threadCutoff(job: Job, answers = jobClarifications(job)): string {
-  let cutoff = job.ts;
-  for (const { ts } of answers) {
-    if (ts && compareSlackTs(ts, cutoff) > 0) cutoff = ts;
-  }
-  return cutoff;
-}
+export { confirmedProject, jobClarifications, threadCutoff } from "./job-questions";
 
 export class JobQueue extends DeliveryStore {
   readonly installationId: string;
+  readonly corrections: JobCorrections;
+  readonly verification: JobVerification;
+  private readonly questions: JobQuestions;
+  private choices?: ChoiceStore;
+  private progress: ProgressStore | undefined;
 
-  constructor(private readonly db: Database) {
+  constructor(private readonly db: Database, progress?: ProgressStore) {
     super(db);
+    this.progress = progress;
     db.exec(jobsSchema);
+    this.verification = new JobVerification(db, this, () => this.progress);
+    this.questions = new JobQuestions(db, () => this.progress);
+    this.corrections = new JobCorrections(db, () => this.progress);
     db.query("INSERT INTO installation (id, uuid) VALUES (1, ?) ON CONFLICT(id) DO NOTHING").run(randomUUID());
     this.installationId = db.query<{ uuid: string }, []>("SELECT uuid FROM installation WHERE id = 1").get()!.uuid;
   }
 
+  /** SQLite advances this counter only when another connection commits (e.g. jobs recheck). */
+  dataVersion(): number {
+    return this.db.query<{ data_version: number }, []>("PRAGMA data_version").get()!.data_version;
+  }
+
+  setProgress(progress: ProgressStore): void {
+    this.progress = progress;
+  }
+
   /** Called inside the receiver's event transaction, before the Socket Mode ACK. */
-  enqueue(input: JobInput): void {
-    this.db.transaction(() => {
+  enqueue(input: JobInput): "queued" | "clarification" | "duplicate" {
+    return this.db.transaction(() => {
       const { key, conversation, channel, threadTs, ts, source, user, text } = input;
       const result = this.db.query(`INSERT INTO jobs (key, conversation, channel, threadTs, ts, source, user, text)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`)
         .run(key, conversation, channel, threadTs, ts, source, user, text);
-      if (!result.changes) return;
-      const waiting = this.db.query<ConfirmedQuestion, [string, string]>(
-        `${confirmedQuestion} AND jobs.conversation = ? AND jobs.user = ?`,
-      ).get(conversation, user);
-      if (waiting && compareSlackTs(ts, waiting.questionTs) > 0) {
-        this.consumeClarification(waiting, { id: Number(result.lastInsertRowid), text, ts });
-      }
+      if (!result.changes) return "duplicate";
+      if (this.questions.receive(input, Number(result.lastInsertRowid))) return "clarification";
+      return "queued";
     })();
   }
 
   /** Only the oldest unfinished turn per conversation is eligible, across restarts too. */
   ready(): Job[] {
-    return this.db.query<Job, []>(`
-      SELECT j.* FROM (SELECT MIN(id) AS id FROM jobs WHERE status != 'done' GROUP BY conversation) head
-      JOIN jobs j ON j.id = head.id WHERE j.status IN ('queued', 'active') ORDER BY j.id
-    `).all();
+    return this.db.transaction(() => {
+      // A standalone recheck also confirms pre-choice questions. Absorb their queued
+      // replies in the same snapshot used to select independently runnable threads.
+      this.questions.catchUpPlain();
+      return this.db.query<Job, []>(`
+        SELECT j.* FROM (SELECT MIN(id) AS id FROM jobs WHERE status != 'done' GROUP BY conversation) head
+        JOIN jobs j ON j.id = head.id WHERE j.status IN ('queued', 'active')
+          AND NOT (j.status = 'queued' AND j.source = 'dm-thread' AND (
+            EXISTS (SELECT 1 FROM jobs w JOIN slack_deliveries d ON d.id = w.questionDelivery
+              WHERE w.status = 'waiting' AND w.threadTs IS NULL AND w.channel = j.channel AND w.user = j.user
+                AND d.status != 'sent' AND d.terminal = 0)
+            OR EXISTS (SELECT 1 FROM slack_choice_prompts p WHERE p.targetKind = 'orchestrate'
+              AND p.channel = j.channel AND p.expectedUser = j.user AND p.threadTs IS NULL
+              AND p.status = 'pending' AND p.needsCatchup = 1)
+          ))
+        ORDER BY j.id
+      `).all();
+    }).immediate();
   }
 
   get(id: number): Job | undefined {
@@ -74,19 +93,31 @@ export class JobQueue extends DeliveryStore {
     return this.db.transaction(() => {
       const current = this.editable(id, attempt);
       if (!current) return;
+      this.corrections.closeAttempt(id, attempt);
       const context = step.context === undefined ? current.context : step.context;
       this.db.query(`UPDATE jobs SET status = 'active', attempt = attempt + 1,
         stage = ?, project = ?, sessionId = ?, context = ? WHERE id = ?`).run(step.stage,
           step.project === undefined ? current.project : step.project,
           step.sessionId === undefined ? current.sessionId : step.sessionId,
           context === null ? null : redactCredentials(context), id);
+      const stage = step.stage.replace(/^running\//u, "");
+      const phase = stage === "review-conversation" || stage === "review-project" || stage === "verification-review" || stage === "summary"
+        ? "verifying"
+        : "running";
+      this.progress?.transition("job:" + current.key, { phase });
       return this.get(id);
     })();
   }
 
   hold(id: number, attempt: number, reason: string): void {
-    this.db.query(`UPDATE jobs SET status = 'held', reason = ?
-      WHERE id = ? AND attempt = ? AND status IN ('queued', 'active')`).run(reason, id, attempt);
+    this.db.transaction(() => {
+      const row = this.db.query<{ key: string }, [string, number, number]>(`UPDATE jobs SET status = 'held', reason = ?
+        WHERE id = ? AND attempt = ? AND status IN ('queued', 'active') RETURNING key`).get(reason, id, attempt);
+      if (row) {
+        this.corrections.closeAttempt(id, attempt);
+        this.progress?.transition("job:" + row.key, { phase: "held" });
+      }
+    })();
   }
 
   answer(id: number, attempt: number, text: string): void {
@@ -94,20 +125,32 @@ export class JobQueue extends DeliveryStore {
       const job = this.editable(id, attempt);
       if (!job) return;
       const reply = redactCredentials(text);
+      this.corrections.finishJob(id, attempt);
       this.queueDelivery(jobDeliveryId(this.installationId, job, "reply"), job.conversation, job.channel, job.threadTs, reply);
       this.db.query("UPDATE jobs SET status = 'done', answer = ? WHERE id = ?").run(reply, id);
+      this.progress?.transition("job:" + job.key, { phase: "completed" });
     })();
   }
 
-  ask(id: number, attempt: number, question: string): void {
+  ask(id: number, attempt: number, question: string, choices?: ChoiceSpec): void {
     this.db.transaction(() => {
       const job = this.editable(id, attempt);
       if (!job) return;
       const delivery = jobDeliveryId(this.installationId, job, "ask");
-      const redacted = redactCredentials(question);
-      this.queueDelivery(delivery, job.conversation, job.channel, job.threadTs, redacted);
+      const prompt = choices && sanitizeChoicePrompt(question, choices);
+      if (prompt && prompt.renderedText.length > MAX_SLACK_TEXT_LENGTH) {
+        throw new DispatchHold("Slack 질문과 선택지는 합쳐서 40,000자까지 입력하세요.");
+      }
+      const redacted = prompt?.question ?? redactCredentials(question);
+      this.corrections.closeAttempt(id, attempt);
+      this.queueDelivery(delivery, job.conversation, job.channel, job.threadTs, prompt?.renderedText ?? redacted);
+      if (prompt) registerChoicePrompt(this.db, {
+        deliveryId: delivery, targetKind: "orchestrate", targetId: job.conversation,
+        jobId: job.id, channel: job.channel, threadTs: job.threadTs, expectedUser: job.user,
+      }, prompt);
       this.db.query("UPDATE jobs SET status = 'waiting', question = ?, questionDelivery = ? WHERE id = ?")
         .run(redacted, delivery, id);
+      this.progress?.transition("job:" + job.key, { phase: "held", detail: "추가 확인 대기" });
     })();
   }
 
@@ -116,28 +159,37 @@ export class JobQueue extends DeliveryStore {
     return job?.attempt === attempt && (job.status === "queued" || job.status === "active") ? job : undefined;
   }
 
-  /** A reply can arrive over the socket before the question's POST receipt (or its reconciliation). */
+  createChoiceStore(): ChoiceStore {
+    this.choices ??= new ChoiceStore(this.db, { targetKind: "orchestrate" }, {
+      answer: (prompt, text, ts, singleOption) => this.answerChoiceClarification(prompt.deliveryId, { text, ts }, singleOption),
+      catchUpText: prompt => this.questions.catchUp(prompt.deliveryId),
+      queueDelivery: this.queueDelivery.bind(this),
+    });
+    return this.choices;
+  }
+
+  answerChoiceClarification(deliveryId: string, answer: { text: string; ts: string }, singleOption?: string): boolean {
+    return this.db.transaction(() => this.questions.answerChoice(deliveryId, answer, singleOption)).immediate();
+  }
+
+  catchUpOwnedChoices(): void {
+    this.choices?.catchUpOwnedPrompts();
+  }
+
+  protected override rejectQuestion(id: string, reason: string): boolean {
+    const held = this.db.query<{ key: string }, [string, string]>(`UPDATE jobs SET status = 'held', reason = ?
+      WHERE status = 'waiting' AND questionDelivery = ? RETURNING key`).get(`Slack 질문 게시 실패 (${reason})`, id);
+    if (!held) return super.rejectQuestion(id, reason);
+    this.progress?.transition("job:" + held.key, { phase: "held", detail: "Slack 질문 게시 실패" });
+    return true;
+  }
+
   override settleDelivery(id: string, result: DeliverySettlement): void {
     this.db.transaction(() => {
       super.settleDelivery(id, result);
-      if (result.kind !== "sent") return;
-      const waiting = this.db.query<ConfirmedQuestion, [string]>(`${confirmedQuestion} AND d.id = ?`).get(id);
-      if (!waiting) return;
-      const candidates = this.db.query<Pick<Job, "id" | "ts" | "text">, [string, string, number]>(`
-        SELECT id, ts, text FROM jobs WHERE conversation = ? AND user = ? AND id > ? AND status = 'queued'
-        ORDER BY id`).all(waiting.conversation, waiting.user, waiting.id);
-      const response = candidates.find(row => compareSlackTs(row.ts, waiting.questionTs) > 0);
-      if (response) this.consumeClarification(waiting, response);
-    })();
-  }
-
-  private consumeClarification(job: ConfirmedQuestion, response: Pick<Job, "id" | "text" | "ts">): void {
-    const history = jobClarifications(job);
-    history.push({ question: job.question!, answer: response.text, ts: response.ts });
-    const stage = job.stage.replace(/^running\//u, "");
-    this.db.query(`UPDATE jobs SET status = 'active', attempt = attempt + 1, stage = ?, clarification = ?,
-      question = NULL, questionDelivery = NULL WHERE id = ?`).run(stage, JSON.stringify(history), job.id);
-    this.db.query("UPDATE jobs SET status = 'done' WHERE id = ?").run(response.id);
+      if (result.kind === "sent") this.questions.catchUpPlain(id);
+    }).immediate();
+    if (result.kind === "sent") this.choices?.catchUpOwnedPrompts();
   }
 
   history(conversation: string, beforeJobId: number, ownerUser?: string): HistoryEntry[] {

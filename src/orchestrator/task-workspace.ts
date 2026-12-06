@@ -1,29 +1,20 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, mkdtemp, open, realpath, rmdir } from "node:fs/promises";
+import { mkdtemp, open, realpath, rmdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { SetupError } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
-import { ensurePrivateDirectory } from "../private-directory";
+import { git, taskWorktreeDirectory } from "./git-worktree";
 import { snifferEnvironment } from "../memory/sniffer";
 import type { TaskSpec } from "./task-spec";
 import type { VerificationTask } from "./verification-store";
 
 const exec = promisify(execFile);
-function git(cwd: string, args: string[], signal: AbortSignal) {
-  return exec("git", ["-c", "core.hooksPath=/dev/null", ...args], {
-    cwd, signal, env: herdrEnvironment(), timeout: 30_000, maxBuffer: 1024 * 1024,
-  }).then(result => result.stdout.trim());
-}
-
 export async function taskWorkspace(task: VerificationTask, signal: AbortSignal) {
   if (task.spec.mode === "read") return task.cwd;
-  const root = join(snifferEnvironment().EIN_HOME, "task-worktrees");
-  await mkdir(dirname(root), { recursive: true, mode: 0o700 });
-  ensurePrivateDirectory(root);
-  const directory = join(root, task.id);
+  const directory = await taskWorktreeDirectory(task.id);
   if (task.attempt === 1) {
     if (await realpath(await git(task.cwd, ["rev-parse", "--show-toplevel"], signal)) !== task.cwd)
       throw new SetupError("쓰기 작업에는 등록된 Git 저장소 루트가 필요합니다.");

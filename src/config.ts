@@ -9,28 +9,44 @@ export class SetupError extends Error {
   override readonly name = "SetupError";
 }
 
+// Messages from these boundaries contain only fixed text or schema-validated identifiers.
+export class PublicSetupError extends SetupError {}
+
 const channelId = z.string().regex(/^[CDG][A-Z0-9]+$/);
-const watchChannelId = z.string().regex(/^[CG][A-Z0-9]+$/);
+export const watchChannelId = z.string().regex(/^[CG][A-Z0-9]+$/);
 const userId = z.string().regex(/^[UW][A-Z0-9]+$/);
-const runnerSchema = z.enum(["omo", "claude", "codex"]);
-const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]*$/u);
+export const runnerSchema = z.enum(["omo", "claude", "codex"]);
+export const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/@+\[\]-]*$/u);
 export const sessionModels = z.strictObject({
   claude: modelId.optional(), codex: modelId.optional(), agy: modelId.optional(), omo: modelId.optional(),
 });
-const projectId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+export const projectId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).refine(id => id !== "constructor");
 const projectSchema = z.strictObject({
   path: z.string().min(1),
-  channels: z.array(watchChannelId).default([]),
+  channels: z.array(watchChannelId).optional(),
 });
 // Zod records omit these keys. Reject them so a configured project cannot silently disappear.
 const projectsSchema = z.unknown().refine(value => value !== null && typeof value === "object"
   && !Object.hasOwn(value, "__proto__") && !Object.hasOwn(value, "constructor"))
   .pipe(z.record(projectId, projectSchema));
 export type Runner = z.infer<typeof runnerSchema>;
-export type Project = z.infer<typeof projectSchema>;
+export { runnerSchema as slackRunner };
+export type Project = { path: string; channels: string[] };
 export const mainHost = z.enum(["codex", "claude", "omo", "agy"]);
 export const mainSession = z.strictObject({ runner: mainHost, model: modelId.optional() });
 export type MainSession = z.infer<typeof mainSession>;
+const voiceString = z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f]+$/u);
+const whisperLanguage = z.string().regex(/^(?:auto|[a-z]{2,3})$/);
+export const slackVoiceSchema = z.strictObject({
+  enabled: z.boolean(),
+  voiceConfig: voiceString.optional(),
+  modelPath: voiceString.optional(),
+  binary: voiceString.optional(),
+  language: whisperLanguage.optional(),
+  maxBytes: z.number().int().min(1024).max(25_000_000).optional(),
+  maxSeconds: z.number().int().min(1).max(600).optional(),
+  timeoutMs: z.number().int().min(1000).max(600_000).optional(),
+});
 
 const configSchema = z.strictObject({
   team: z.string().regex(/^T[A-Z0-9]+$/),
@@ -39,19 +55,20 @@ const configSchema = z.strictObject({
   ownerUser: userId,
   ownerDm: z.string().regex(/^D[A-Z0-9]+$/).optional(),
   watchChannels: z.array(watchChannelId),
-  blockedUsers: z.array(userId).default([]),
-  otherUserReplyRate: z.record(channelId, z.number().min(0).max(1)).default({}),
+  blockedUsers: z.array(userId).optional(),
+  otherUserReplyRate: z.record(channelId, z.number().min(0).max(1)).optional(),
   botTokenFile: z.string().min(1).optional(),
   appTokenFile: z.string().min(1).optional(),
-  stateFile: z.string().min(1).default("~/.local/state/ein/inbound.sqlite"),
+  stateFile: z.string().min(1).optional(),
   herdrWorkspace: z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f]+$/u).optional(),
   runner: runnerSchema.optional(),
   models: sessionModels.optional(),
   taskVerification: z.strictObject({ enabled: z.boolean(), verifierModel: modelId.optional(), verifierRunner: runnerSchema.optional() }).optional(),
-  projects: projectsSchema.default({}),
+  slackVoice: slackVoiceSchema.optional(),
+  projects: projectsSchema.optional(),
 });
 
-export type Config = z.infer<typeof configSchema>;
+export type Config = ReturnType<typeof loadConfig>;
 
 export function sessionModel(host: Runner | "agy", models?: Config["models"]): string | undefined {
   return models?.[host] ?? (host === "omo" ? undefined : defaultModels[host]);
@@ -61,7 +78,7 @@ export function selectVerifier(config: Config, main: MainSession): { runner: Run
   const policy = config.taskVerification;
   // Before runner selection was supported, an explicit verifierModel always named a Codex model.
   const runner = policy?.verifierRunner ?? (policy?.verifierModel ? "codex" : main.runner);
-  if (runner === "agy") throw new SetupError("Antigravity 메인 세션에는 taskVerification.verifierRunner를 codex, claude 또는 omo로 지정하세요.");
+  if (runner === "agy") throw new PublicSetupError("Antigravity 메인 세션에는 taskVerification.verifierRunner를 codex, claude 또는 omo로 지정하세요.");
   const model = policy?.verifierModel ?? (runner === main.runner ? main.model : undefined) ?? sessionModel(runner, config.models);
   return { runner, model };
 }
@@ -71,69 +88,93 @@ function pathFrom(base: string, path: string): string {
   return path.startsWith("~/") ? join(homedir(), path.slice(2)) : resolve(base, path);
 }
 
-function readConfig(path: string): unknown {
+function readConfig(path: string): string {
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    return readFileSync(path, "utf8");
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      throw new SetupError(`설정 파일이 없습니다. ${einCommand} setup으로 Slack을 연결하세요.`);
+      throw new PublicSetupError(`설정 파일이 없습니다. ${einCommand} setup으로 Slack을 연결하세요.`, { cause: error });
     }
-    throw new SetupError("Could not read config as a JSON file.");
+    throw new PublicSetupError("설정 파일을 읽을 수 없습니다. 파일 권한을 확인하세요.", { cause: error });
   }
 }
 
-export function loadConfig(file: string): Config {
+export function configSnapshot(file: string) {
   const path = pathFrom(process.cwd(), file);
-  const parsed = configSchema.safeParse(readConfig(path));
+  const contents = readConfig(path);
+  let json: unknown;
+  try {
+    json = JSON.parse(contents);
+  } catch (cause) {
+    throw new PublicSetupError("설정 파일의 JSON 문법을 확인하세요.", { cause });
+  }
+  const parsed = configSchema.safeParse(json);
   if (!parsed.success) {
     const field = parsed.error.issues[0]?.path[0];
-    throw new SetupError(`Invalid config: ${typeof field === "string" ? field : "unexpected or missing field"}.`);
+    const message = typeof field === "string" && Object.hasOwn(configSchema.shape, field)
+      ? `설정 파일의 ${field} 항목을 확인하세요.` : "설정 파일의 항목 이름과 필수 항목을 확인하세요.";
+    throw new PublicSetupError(message, { cause: parsed.error });
   }
   const config = parsed.data;
   const relative = (value: string) => pathFrom(dirname(path), value);
   const projects: Record<string, Project> = Object.create(null);
   const channels = new Set<string>();
-  for (const [id, project] of Object.entries(config.projects)) {
-    for (const channel of project.channels) {
-      if (channels.has(channel)) throw new SetupError("Invalid config: projects.channels must be unique.");
+  for (const [id, project] of Object.entries(config.projects ?? {})) {
+    for (const channel of project.channels ?? []) {
+      if (channels.has(channel)) throw new PublicSetupError("projects.channels에 같은 채널을 여러 번 지정할 수 없습니다.");
       channels.add(channel);
     }
-    projects[id] = { ...project, path: relative(project.path) };
+    projects[id] = { channels: project.channels ?? [], path: relative(project.path) };
   }
-  return { ...config, projects, stateFile: relative(config.stateFile),
-    botTokenFile: config.botTokenFile && relative(config.botTokenFile),
-    appTokenFile: config.appTokenFile && relative(config.appTokenFile) };
+  const slackVoice = config.slackVoice && {
+    ...config.slackVoice,
+    ...(config.slackVoice.voiceConfig && { voiceConfig: relative(config.slackVoice.voiceConfig) }),
+    ...(config.slackVoice.modelPath && { modelPath: relative(config.slackVoice.modelPath) }),
+    ...(config.slackVoice.binary && (config.slackVoice.binary.includes("/") || config.slackVoice.binary.includes("\\"))
+      ? { binary: relative(config.slackVoice.binary) } : {}),
+  };
+  const resolved = { ...config, projects, blockedUsers: config.blockedUsers ?? [],
+    otherUserReplyRate: config.otherUserReplyRate ?? {}, stateFile: relative(config.stateFile ?? "~/.local/state/ein/inbound.sqlite"),
+    ...(slackVoice && { slackVoice }),
+    ...(config.botTokenFile && { botTokenFile: relative(config.botTokenFile) }),
+    ...(config.appTokenFile && { appTokenFile: relative(config.appTokenFile) }) };
+  return { contents, config, resolved };
+}
+
+export function loadConfig(file: string) {
+  return configSnapshot(file).resolved;
 }
 
 export function requireOrchestration(config: Config): Runner {
-  if (!config.runner) throw new SetupError("Set runner to omo, claude or codex for orchestration.");
+  if (!config.runner) throw new PublicSetupError("오케스트레이션을 실행하려면 runner를 omo, claude 또는 codex로 설정하세요.");
+  const directoryError = "projects.path에 접근 가능한 폴더를 지정하세요.";
   for (const project of Object.values(config.projects)) {
     try {
       accessSync(project.path, constants.X_OK);
       if (statSync(project.path).isDirectory()) continue;
-    } catch {
-      // Filesystem errors may include the private project path.
+    } catch (cause) {
+      throw new PublicSetupError(directoryError, { cause });
     }
-    throw new SetupError("Invalid config: projects.path must be an accessible directory.");
+    throw new PublicSetupError(directoryError);
   }
   for (const executable of [config.runner, "herdr"]) {
-    if (!Bun.which(executable)) throw new SetupError(`Missing executable on PATH: ${executable}.`);
+    if (!Bun.which(executable)) throw new PublicSetupError(`PATH에서 ${executable} 실행 파일을 찾을 수 없습니다.`);
   }
   return config.runner;
 }
 
-function token(kind: "app" | "bot", file?: string): string {
+export function token(kind: "app" | "bot", file?: string): string {
   const env = kind === "app" ? "EIN_APP_TOKEN" : "EIN_BOT_TOKEN";
   let value = process.env[env]?.trim();
   if (!value && file) {
     try {
       value = readFileSync(file, "utf8").trim();
-    } catch {
-      throw new SetupError(`Cannot read the configured ${kind} token file.`);
+    } catch (cause) {
+      throw new PublicSetupError(`${kind}TokenFile을 읽을 수 없습니다. 파일 경로와 권한을 확인하세요.`, { cause });
     }
   }
   if (!value || !value.startsWith(kind === "app" ? "xapp-" : "xoxb-") || /\s/.test(value)) {
-    throw new SetupError(`Configure ${env} or ${kind}TokenFile with a Slack ${kind} token.`);
+    throw new PublicSetupError(`${env} 또는 ${kind}TokenFile에 유효한 Slack 토큰을 지정하세요.`);
   }
   return value;
 }

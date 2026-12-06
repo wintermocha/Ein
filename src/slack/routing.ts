@@ -1,3 +1,4 @@
+import { extname } from "node:path";
 import { z } from "zod";
 import { redactCredentials } from "../redaction";
 
@@ -7,20 +8,45 @@ export type Policy = {
   readonly watchChannels: readonly string[];
   readonly blockedUsers: readonly string[];
   readonly otherUserReplyRate: Readonly<Record<string, number>>;
+  readonly slackVoice?: { readonly enabled: boolean } | undefined;
 };
 
+export type ReactionPolicy = Pick<Policy, "botUser" | "blockedUsers">;
+export function isReactionUserAllowed(user: string, policy?: ReactionPolicy): boolean {
+  return user !== "USLACKBOT" && user !== policy?.botUser && !policy?.blockedUsers.includes(user);
+}
+
 export type RoutingContext = {
+  readonly mayBufferReaction?: (channel: string, itemTs: string, user: string, emoji: string) => boolean;
   readonly ownsThread: (channel: string, threadTs: string) => boolean;
   readonly parentOf: (channel: string, ts: string) => string | undefined;
   readonly random: () => number;
+};
+
+export type AudioAttachment = {
+  readonly id?: string;
+  readonly name: string;
+  readonly mimetype?: string;
+  readonly filetype?: string;
+  readonly subtype?: string;
+  readonly size?: number;
+  readonly durationMs?: number;
+  readonly url: string;
+};
+
+export type VoicePayload = {
+  readonly files: readonly AudioAttachment[];
+  readonly caption: string;
 };
 
 type Thread = { readonly channel: string; readonly threadTs: string };
 type Inbound = RecordFields & {
   readonly line: string;
   readonly bookmarkTs?: string;
+  readonly reaction?: { readonly name: string; readonly itemTs: string };
   readonly recoverThread?: false;
   readonly allowReply: boolean;
+  readonly voice?: VoicePayload;
 };
 export type RoutedEvent = {
   readonly track?: Thread & { readonly ts: string };
@@ -30,6 +56,19 @@ export type RoutedEvent = {
 const channelId = z.string().regex(/^[CDG][A-Z0-9]+$/);
 const userId = z.string().regex(/^[UW][A-Z0-9]+$/);
 const timestamp = z.string().regex(/^\d+\.\d{1,6}$/);
+const slackFileSchema = z.object({
+  id: z.string().nullish(),
+  name: z.string().nullish(),
+  title: z.string().nullish(),
+  mimetype: z.string().nullish(),
+  filetype: z.string().nullish(),
+  subtype: z.string().nullish(),
+  size: z.number().nonnegative().nullish(),
+  duration_ms: z.number().nonnegative().nullish(),
+  url_private_download: z.string().nullish(),
+  url_private: z.string().nullish(),
+  is_external: z.boolean().nullish(),
+});
 const messageSchema = z.object({
   type: z.enum(["message", "app_mention"]),
   channel: channelId,
@@ -43,7 +82,7 @@ const messageSchema = z.object({
   bot_id: z.string().optional(),
   app_id: z.string().optional(),
   bot_profile: z.object({ user_id: userId.optional() }).optional(),
-  files: z.array(z.object({ name: z.string().optional(), title: z.string().optional() })).optional(),
+  files: z.array(slackFileSchema).optional(),
 });
 const reactionSchema = z.object({
   type: z.literal("reaction_added"),
@@ -56,8 +95,39 @@ const reactionSchema = z.object({
 const eventSchema = z.discriminatedUnion("type", [messageSchema, reactionSchema]);
 type Message = z.infer<typeof messageSchema>;
 type Reaction = z.infer<typeof reactionSchema>;
+type SlackFile = z.infer<typeof slackFileSchema>;
 
-type RecordFields = Thread & {
+const AUDIO_EXTENSIONS = new Set(["wav", "mp3", "m4a", "ogg", "oga", "opus", "flac", "aac", "mpga"]);
+const GENERIC_BINARY_MIMES = new Set(["application/octet-stream", "binary/octet-stream"]);
+
+function isAudioFile(file: SlackFile): boolean {
+  if (file.is_external === true) return false;
+  if (file.subtype?.toLowerCase() === "slack_audio") return true;
+  const mimetype = file.mimetype?.split(";")[0]?.toLowerCase().trim();
+  if (mimetype) {
+    if (mimetype.startsWith("audio/")) return true;
+    if (!GENERIC_BINARY_MIMES.has(mimetype)) return false;
+  }
+  const filetype = file.filetype?.toLowerCase().trim();
+  if (filetype && AUDIO_EXTENSIONS.has(filetype)) return true;
+  const ext = file.name ? extname(file.name).toLowerCase().replace(/^\./, "") : "";
+  return Boolean(ext && AUDIO_EXTENSIONS.has(ext));
+}
+
+function toAudioAttachment(file: SlackFile): AudioAttachment {
+  return {
+    ...(file.id ? { id: file.id } : {}),
+    name: file.title || file.name || "audio",
+    ...(file.mimetype ? { mimetype: file.mimetype } : {}),
+    ...(file.filetype ? { filetype: file.filetype } : {}),
+    ...(file.subtype ? { subtype: file.subtype } : {}),
+    ...(file.size !== undefined && file.size !== null ? { size: file.size } : {}),
+    ...(file.duration_ms !== undefined && file.duration_ms !== null ? { durationMs: file.duration_ms } : {}),
+    url: file.url_private_download ?? file.url_private ?? "",
+  };
+}
+
+export type RecordFields = Thread & {
   readonly source: "dm" | "dm-thread" | "mention" | "thread-mention" | "own-thread" | "reaction";
   readonly ts: string;
   readonly user: string;
@@ -65,7 +135,7 @@ type RecordFields = Thread & {
   readonly key: string;
 };
 
-function inbound(record: RecordFields, policy: Policy, context: RoutingContext): Inbound {
+export function formatInboundRecord(record: RecordFields, policy: Policy, context: Pick<RoutingContext, "random">): Inbound {
   const { channel, threadTs, ts, user, text, source } = record;
   const redacted = redactCredentials(text);
   const quoted = JSON.stringify(redacted).replace(
@@ -102,22 +172,52 @@ function routeMessage(event: Message, policy: Policy, context: RoutingContext): 
   } else {
     return {};
   }
+  if (policy.slackVoice?.enabled && event.files?.length) {
+    const audioFiles: SlackFile[] = [];
+    const otherFiles: SlackFile[] = [];
+    for (const file of event.files) {
+      if (isAudioFile(file)) audioFiles.push(file);
+      else otherFiles.push(file);
+    }
+    if (audioFiles.length > 0) {
+      if (user === policy.ownerUser) {
+        const caption = event.text.trim();
+        const record = { source, channel, threadTs, ts, user, text: caption, key: `m:${channel}:${ts}` };
+        return {
+          ...(ownRoot ? { track: { channel, threadTs, ts: threadTs } } : {}),
+          inbound: {
+            ...formatInboundRecord(record, policy, context),
+            voice: { files: audioFiles.map(toAudioAttachment), caption },
+          },
+        };
+      }
+      const otherNames = otherFiles.map((file) => file.title || file.name || "file").join(", ");
+      if (!event.text.trim() && !otherNames) return {};
+      const text = event.text || `[file] ${otherNames}`;
+      const record = { source, channel, threadTs, ts, user, text, key: `m:${channel}:${ts}` };
+      return {
+        ...(ownRoot ? { track: { channel, threadTs, ts: threadTs } } : {}),
+        inbound: formatInboundRecord(record, policy, context),
+      };
+    }
+  }
   const fileNames = event.files?.map((file) => file.title || file.name || "file").join(", ");
   const text = event.text || (fileNames ? `[file] ${fileNames}` : "");
   const record = { source, channel, threadTs, ts, user, text, key: `m:${channel}:${ts}` };
   return {
     ...(ownRoot ? { track: { channel, threadTs, ts: threadTs } } : {}),
-    inbound: inbound(record, policy, context),
+    inbound: formatInboundRecord(record, policy, context),
   };
 }
 
 function routeReaction(event: Reaction, policy: Policy, context: RoutingContext): RoutedEvent {
   const { user, item, item_user, event_ts, reaction } = event;
-  if (user === policy.botUser || user === "USLACKBOT" || policy.blockedUsers.includes(user)) return {};
+  if (!isReactionUserAllowed(user, policy)) return {};
   if (item_user !== undefined && item_user !== policy.botUser) return {};
   const parent = context.parentOf(item.channel, item.ts);
   const monitored = item.channel.startsWith("D") || policy.watchChannels.includes(item.channel);
-  if (parent === undefined && (item_user !== policy.botUser || !monitored)) return {};
+  if (parent === undefined && (item_user !== policy.botUser || !monitored)
+    && !context.mayBufferReaction?.(item.channel, item.ts, user, reaction)) return {};
   const record: RecordFields = {
     source: "reaction",
     channel: item.channel,
@@ -127,8 +227,9 @@ function routeReaction(event: Reaction, policy: Policy, context: RoutingContext)
     text: `:${reaction}:`,
     key: `r:${item.channel}:${item.ts}:${user}:${reaction}:${event_ts}`,
   };
-  const result = inbound(record, policy, context);
-  return { inbound: { ...result, ...(parent === undefined ? { recoverThread: false } : {}),
+  const result = formatInboundRecord(record, policy, context);
+  return { inbound: { ...result, reaction: { name: reaction, itemTs: item.ts },
+    ...(parent === undefined ? { recoverThread: false } : {}),
     ...(reaction === "bookmark" && user === policy.ownerUser ? { bookmarkTs: item.ts } : {}) } };
 }
 

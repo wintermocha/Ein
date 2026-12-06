@@ -156,6 +156,7 @@ export class SessionRouting {
     const memoryScope = this.memoryScope(job, kind, target.project, session);
     return { jobId: job.id, attempt: job.attempt, role: kind, input, session, memoryScope,
       ...(verification && { verification }),
+      ...(verification === "plan" && answers.length > 0 && { canCancelPlan: true }),
       ...(threadWindow ? { threadWindow, legacyInput } : {}),
       projects: projects.map(p => p.id).filter(id => scopedProject === null || id === scopedProject), canAssign,
       canEscalate: stage === "conversation" || stage === "project" };
@@ -176,6 +177,9 @@ export class SessionRouting {
     if (reason) throw new DispatchHold(reason);
     const next = (t: Target) => this.queue.advance(job.id, job.attempt, { ...t, sessionId: null });
     switch (result.kind) {
+      case "cancel":
+        this.queue.answer(job.id, job.attempt, "프로젝트 작업 요청을 취소했습니다.");
+        return;
       case "assign": {
         const resolved = target.stage.startsWith("review-");
         const route = this.forProject(job, result.project, resolved);

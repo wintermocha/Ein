@@ -29,7 +29,8 @@ if (reviewer) {
   }
   text = JSON.stringify({ reply: text, evidence: ["internal inventory observation"] });
 }
-if (runner === "claude") console.log(text);
+if (runner === "claude") console.log(process.argv.includes("stream-json")
+  ? JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text }) : text);
 else if (runner === "omo") console.log(JSON.stringify({ type: "message_end", message: {
   role: "assistant", stopReason: "stop", content: [{ type: "text", text }] } }));
 else {

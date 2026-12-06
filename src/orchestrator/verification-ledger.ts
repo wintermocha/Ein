@@ -91,17 +91,23 @@ export abstract class VerificationLedger {
   protected abstract requestReview(original: string, escalation: string, id: string, context: string): void;
 
   escalate(id: string, attempt: number, reason: string, evidence?: VerificationEvidence) {
-    this.db.transaction(() => {
+    this.handoff(id, attempt, reason, false, evidence);
+  }
+
+  protected handoff(id: string, attempt: number, reason: string, confirmed: boolean, evidence?: VerificationEvidence): boolean {
+    return this.db.transaction(() => {
       const receipt = randomUUID();
-      const row = this.db.query<{receipt: string; spec: string}, [string, string, string, number]>(
+      const row = this.db.query<{receipt: string; spec: string}, [string, string, string, number, number]>(
         `UPDATE verified_tasks SET phase = 'escalated', escalation = ? WHERE session = ? AND id = ? AND attempt = ?
-          AND phase IN ('running','pending') RETURNING receipt, spec`).get(receipt, this.session, id, attempt);
-      if (!row) return;
+          AND CASE WHEN ? THEN phase = 'awaiting_approval' ELSE phase IN ('running','pending') END RETURNING receipt, spec`)
+        .get(receipt, this.session, id, attempt, Number(confirmed));
+      if (!row) return false;
       this.record(id, attempt, "escalated", reason, evidence);
       const spec = taskSpec.parse(JSON.parse(row.spec));
       const artifact = spec.mode === "write" ? "\n작업 브랜치: codex/ein-task-" + id : "";
       const context = "Task Verification " + id + " · " + attempt + "차 · " + spec.goal + artifact + "\n" + reason;
       this.requestReview(row.receipt, receipt, id, redactCredentials(context));
+      return true;
     })();
   }
 

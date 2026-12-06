@@ -166,3 +166,10 @@ test("parses slackVoice settings, resolves paths, and rejects invalid overrides"
     expect(() => config({ slackVoice })).toThrow("slackVoice");
   }
 });
+
+test("task-wide budgets default to null and apply independently", () => {
+  expect(config({ taskVerification: { enabled: true } }).taskVerification).toMatchObject({ maxMinutes: null, maxTokens: null });
+  expect(config({ taskVerification: { enabled: true, maxTokens: 8000 } }).taskVerification)
+    .toMatchObject({ maxMinutes: null, maxTokens: 8000 });
+  expect(() => config({ taskVerification: { enabled: true, maxMinutes: -1 } })).toThrow();
+});

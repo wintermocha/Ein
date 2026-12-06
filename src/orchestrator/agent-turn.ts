@@ -78,6 +78,9 @@ function makePrompt(request: TurnRequest, resultFile: string, thread: readonly T
   return [
     `EIN_TURN ${oneLine({ jobId, attempt, resultFile, role, memoryScope, snifferArgv, verification: request.verification })}`,
     duties[role],
+    ...(request.verification === "delegate" ? [
+      "Reply directly when the conversation provides everything needed. To inspect or change the project, delegate the work.",
+    ] : []),
     ...(request.verification === "plan" || request.verification === "delegate" ? [
       "Delegate project work through the assign result. The worker runs separately. Put all relevant thread context, clarifications and corrections into a self-contained goal. Use the default project in EIN_INPUT.project when appropriate.",
       'Specify checks (an array of {"path":"relative file","contains":"optional literal"}) and/or criteria (an array of independently verifiable requirements). Include at least one. Set mode to "write" for file changes or "read" (default) for inspection. Include memoryQuery with criteria when project memory is needed. If you know your current model ID, include it as mainModel alongside task in the assign result.',

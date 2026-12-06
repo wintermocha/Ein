@@ -60,7 +60,11 @@ test.each([
     const target = routing.initial(job);
     expect(target.project).toBe("tracker");
     const request = routing.request(job, target, routing.reserve(job, target));
-    expect(request).toMatchObject({ role: "main", verification: "plan", projects: ["tracker"], memoryScope: null });
+    expect(request).toMatchObject({
+      role: "main", memoryScope: null,
+      verification: channel === "DDM" ? "plan" : "delegate",
+    });
+    expect(request.projects).toEqual(channel === "DDM" ? ["tracker"] : expect.arrayContaining(["tracker"]));
     routing.apply(job, target, request, { kind: "assign", project: "tracker",
       task: { goal: "Review the repository", mode: "read", checks: [{ path: "README.md" }], criteria: [] } });
     const assigned = state.jobs.get(job.id);

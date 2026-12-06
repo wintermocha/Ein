@@ -53,7 +53,7 @@ test.each([
   expect(f.end).toHaveBeenCalledTimes(1);
   const error = f.end.mock.calls[0]?.[1];
   expect(error).toBeInstanceOf(Error);
-  expect(error.message).toMatch(/local event processing failed/);
+  expect(error.message).toMatch(/이벤트를 처리하지 못했습니다/);
   expect(error.message).not.toContain("private");
   expect(f.ack).not.toHaveBeenCalled();
 });
@@ -167,7 +167,7 @@ test("waits at least the connection API Retry-After before another attempt", asy
 test("reports a rejected app token without echoing Slack's response body", async () => {
   const f = fixture();
   const fetch = async () => Response.json({ ok: false, error: "invalid_auth", detail: "private detail" });
-  await expect(listenSocket(f.options, { fetch })).rejects.toThrow(/^Slack apps.connections.open: invalid_auth$/);
+  await expect(listenSocket(f.options, { fetch })).rejects.toThrow("Slack 앱 연결을 열 수 없습니다 (apps.connections.open: invalid_auth).");
 });
 
 test("rejects an insecure WebSocket URL from the connection API", async () => {

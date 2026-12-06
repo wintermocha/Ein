@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { z } from "zod";
 import { installFixtureHerdr } from "./fixtures/attached-herdr";
+import { ReceiverState } from "../src/state";
+import { taskSpec } from "../src/orchestrator/task-spec";
 
 const cli = join(import.meta.dir, "../src/cli.ts");
 const wire = join(import.meta.dir, "fixtures/attached-slack.ts");
@@ -39,25 +42,53 @@ function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.", agentE
     const complete = Promise.withResolvers<void>();
     const posts: unknown[] = [];
     const acks: string[] = [];
+    const reactions: { channel: string; name: string; timestamp: string }[] = [];
+    const statusPosts: { channel: string; thread?: string; text: string; ts: string }[] = [];
+    const statusUpdates: { channel: string; ts: string; text: string }[] = [];
+    const waiters: { check: () => boolean; resolve: () => void }[] = [];
+    const checkWaiters = () => {
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        if (waiters[i]!.check()) {
+          waiters[i]!.resolve();
+          waiters.splice(i, 1);
+        }
+      }
+    };
     const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", wire, cli, "slack", "connect", ...target], {
       cwd: folder, env: { ...env, FIXTURE: folder, FIXTURE_ROOT_TEXT: rootText, FIXTURE_PARALLEL: parallel ? "1" : "",
+        FIXTURE_MANUAL_EVENTS: agentEnv.FIXTURE_MANUAL_EVENTS ?? "",
         EIN_APP_TOKEN: "xapp-test", EIN_BOT_TOKEN: "xoxb-test" },
       stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 12000, killSignal: "SIGKILL",
       ipc(message: unknown) {
         if (typeof message === "string") {
           acks.push(message);
           if (message === "root") ready.resolve();
+        } else if (message && typeof message === "object" && "kind" in message) {
+          const typed = message as { kind: string; [key: string]: unknown };
+          if (typed.kind === "reaction") reactions.push(typed as unknown as (typeof reactions)[number]);
+          else if (typed.kind === "status_post") statusPosts.push(typed as unknown as (typeof statusPosts)[number]);
+          else if (typed.kind === "status_update") statusUpdates.push(typed as unknown as (typeof statusUpdates)[number]);
         } else {
           posts.push(message);
           if (posts.length === expectedPosts) complete.resolve();
         }
+        checkWaiters();
       },
     });
     const diagnostics = new Response(child.stderr).text();
     const until = (event: Promise<void>) => Promise.race([event, child.exited.then(async code => {
       throw new Error(`Receiver exited (${code}): ${await diagnostics}`);
     })]);
-    return { child, posts, acks, ready: () => until(ready.promise), complete: () => until(complete.promise) };
+    const waitFor = (check: () => boolean) => {
+      if (check()) return Promise.resolve();
+      const pending = Promise.withResolvers<void>();
+      waiters.push({ check, resolve: pending.resolve });
+      return until(pending.promise);
+    };
+    return {
+      child, posts, acks, reactions, statusPosts, statusUpdates,
+      ready: () => until(ready.promise), complete: () => until(complete.promise), waitFor,
+    };
   }
 
   mkdirSync(bin);
@@ -65,6 +96,105 @@ function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.", agentE
     watchChannels: ["CPROJECT"], otherUserReplyRate: { CPROJECT: 1 }, stateFile: "state.sqlite" }));
   return { folder, bin, run, success, connect, configFile: env.EIN_CONFIG };
 }
+
+function seedHeldReview(folder: string) {
+  const session = JSON.stringify(["UOWNER", folder, "session:lead"]);
+  const stateFile = join(folder, "state.sqlite");
+  const state = new ReceiverState(stateFile, "TTEST", "UBOT", { session });
+  try {
+    const inbox = state.inbox!;
+    const source = { channel: "DCHOICE", threadTs: null, user: "UOWNER" };
+    const original = inbox.enqueue({ ...source, key: "inspect", ts: "1810000000.0", text: "Inspect changes" });
+    expect(inbox.claim(true)?.receipt).toBe(original);
+    const task = inbox.tasks.delegate(original, taskSpec.parse({ goal: "Inspect", criteria: ["Reviewed"] }), folder, "codex");
+    inbox.tasks.escalate(task, 1, "choose area");
+    const review = inbox.claim(true)!;
+    inbox.ask(review.receipt, "Review all?", { mode: "yesno" }, source.user);
+    const item = state.jobs.claimDelivery(Date.now())!;
+    state.jobs.settleDelivery(item.id, { kind: "held", reason: "delivery_unconfirmed" });
+    const ts = "1810000001.000000";
+    const receipt = inbox.enqueue({ ...source, threadTs: ts, key: "decision", ts: "1810000002.0", text: "Review all" });
+    expect(inbox.claim(true)).toBeUndefined();
+    writeFileSync(join(folder, "choice-history.json"), JSON.stringify({ ts, user: "UBOT", metadata: {
+      event_type: "ein_delivery", event_payload: { delivery_id: createHash("sha256").update("ein-delivery-v1\0" + item.id).digest("hex") },
+    } }));
+    return { session, stateFile, task, receipt, original };
+  } finally { state.close(); }
+}
+
+test("offline slack recheck confirms only the selected session and defers review inheritance until that session returns", () => {
+  const { folder, configFile } = sessionFixture();
+  try {
+    const { session, stateFile, receipt, original } = seedHeldReview(folder);
+    const recheck = (name: string) => Bun.spawnSync([process.execPath, "--no-env-file", "--preload", wire, cli, "slack", "recheck"], {
+      cwd: folder, env: { HOME: folder, EIN_CONFIG: configFile, EIN_AGENT_SESSION: name, EIN_BOT_TOKEN: "xoxb-test",
+        EIN_SNIFFER_DELEGATION: "none", FIXTURE: folder }, timeout: 4000,
+    });
+    expect(recheck("other").stdout.toString()).toContain("재확인할 선택지 질문이 없습니다");
+    const result = recheck("lead");
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stdout.toString()).toContain("게시 확인 1건");
+    const state = new ReceiverState(stateFile, "TTEST", "UBOT", { session });
+    try {
+      expect(state.inbox!.claim(true)).toBeUndefined();
+      expect(state.choices!.catchUpOwnedPrompts()).toBe(true);
+      expect(state.inbox!.claim(true)?.receipt).toBe(receipt);
+      state.inbox!.reply(receipt, "reviewed");
+      expect(state.jobs.claimDelivery(Date.now())?.id).toBe("attached:" + original);
+    } finally { state.close(); }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test("slack recheck on a running connection resumes a held review and the final reply closes its original delivery", async () => {
+  const { folder, connect, success } = sessionFixture();
+  let receiver: ReturnType<typeof connect> | undefined;
+  try {
+    const { task, receipt } = seedHeldReview(folder);
+    receiver = connect(undefined, 1);
+    await receiver.ready();
+    expect(await success(["slack", "recheck"])).toContain("게시 확인 1건");
+    const decision = readTurn(await success(["slack", "next", "--session", "lead"]));
+    expect(decision.receipt).toBe(receipt);
+    expect(decision.message).toBe("Review all");
+    await success(["slack", "reply", receipt, "reviewed"]);
+    await receiver.complete();
+    expect(JSON.parse(await success(["slack", "task", "status", task])).delivery).toBe("sent");
+    expect(receiver.posts).toEqual([{ channel: "DCHOICE", text: "reviewed" }]);
+  } finally {
+    receiver?.child.kill("SIGTERM");
+    await receiver?.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 16000);
+
+test("slack ask posts an O/X question, accepts the owner's click and returns a fresh reply receipt", async () => {
+  const { folder, connect, success } = sessionFixture("Choose a target", { FIXTURE_MANUAL_EVENTS: "1" });
+  const receiver = connect(undefined, 2);
+  try {
+    await receiver.ready();
+    const next = () => success(["slack", "next", "--session", "lead"]);
+    const first = readTurn(await next());
+    await success(["slack", "ask", first.receipt, "--stdin"],
+      JSON.stringify({ question: "Deploy xoxb-private?", mode: "yesno", options: ["now", "later"] }));
+    await receiver.waitFor(() => receiver.reactions.some(row => row.name === "x"));
+    const choices = receiver.reactions.filter(row => row.name !== "eyes");
+    expect(choices.map(row => row.name)).toEqual(["o", "x"]);
+    const ts = choices[0]!.timestamp;
+    receiver.child.send({ id: "decision", event: { type: "reaction_added", user: "UOWNER", item_user: "UBOT", reaction: "x",
+      event_ts: "1810000030.000000", item: { type: "message", channel: first.channel, ts } } });
+    const answer = readTurn(await next());
+    expect(answer.message).toBe('[이모지 선택] 질문: "Deploy [REDACTED]?" / 선택: X (later)');
+    expect(answer.receipt).not.toBe(first.receipt);
+    await success(["slack", "reply", answer.receipt, "Postponed"]);
+    await receiver.complete();
+    expect(receiver.posts).toEqual(["Deploy [REDACTED]?\n\n:o: now\n:x: later", "Postponed"].map(text =>
+      ({ channel: first.channel, thread: first.thread, text })));
+  } finally {
+    receiver.child.kill("SIGTERM");
+    await receiver.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 16000);
 
 test("an attached lead recovers a Slack turn and delegates a follow-up in the same thread only while enabled", async () => {
   const { folder, bin, run, success, connect } = sessionFixture();
@@ -88,6 +218,10 @@ console.log(JSON.stringify({ type: "turn.completed" }));
     const first = readTurn(await next());
     expect(first.message).toBe("<@UBOT> Stand by for the inventory.");
     expect(receiver.acks).toEqual(["outsider", "root"]);
+    await receiver.waitFor(() => receiver!.reactions.length === 1 && receiver!.statusPosts.length === 1);
+    expect(receiver.reactions).toEqual([{ kind: "reaction", channel: "CPROJECT", name: "eyes", timestamp: "1810000000.000001" } as unknown as (typeof receiver.reactions)[number]]);
+    const initialStatus = receiver.statusPosts[0]!;
+    expect(initialStatus.thread).toBe("1810000000.000001");
     receiver.child.kill("SIGKILL");
     await receiver.child.exited;
 
@@ -116,9 +250,16 @@ console.log(JSON.stringify({ type: "turn.completed" }));
     expect((await run(["task", last.message])).code).toBe(1);
     await reply(last.receipt, "Handoff confirmed.");
     await receiver.complete();
+    await receiver.waitFor(() =>
+      receiver!.statusUpdates.filter(update => update.text.startsWith("완료")).length === 3,
+    );
     expect(receiver.posts).toEqual([confirmation, "Ready items: 2", "Handoff confirmed."].map(text =>
       ({ channel: "CPROJECT", thread: "1810000000.000001", text })));
     expect(receiver.acks).toEqual(["outsider", "root", "followup-1", "followup-2"]);
+    // After restart, the first request must NOT post a duplicate status message or reaction.
+    expect(receiver.statusPosts).toHaveLength(2);
+    expect(receiver.reactions.map(item => item.timestamp)).toEqual(["1810000001.000000", "1810000002.000000"]);
+    expect(receiver.statusUpdates.some(update => update.ts === initialStatus.ts && update.text.startsWith("완료"))).toBe(true);
     receiver.child.kill("SIGTERM");
     expect(await receiver.child.exited).toBe(0);
   } finally {
@@ -169,6 +310,19 @@ test.each(["checks", "default verifier", "configured verifier", "Claude main", "
     await success(["slack", "reply", second.receipt, "B answered"]);
     writeFileSync(join(folder, "continue"), "");
     await receiver.complete();
+    await receiver.waitFor(() =>
+      receiver.statusUpdates.filter(update => update.text.startsWith("완료")).length === 2,
+    );
+    const reactionTargets = receiver.reactions.map(item => item.timestamp);
+    expect(reactionTargets).toContain("1810000000.000001");
+    expect(reactionTargets).toContain("1810000010.000001");
+    expect(reactionTargets).not.toContain("1810000000.000000");
+    expect(receiver.statusPosts.length).toBeGreaterThanOrEqual(2);
+    const firstStatus = receiver.statusPosts.find(post => post.thread === first.thread)!;
+    const firstUpdates = receiver.statusUpdates.filter(update => update.ts === firstStatus.ts).map(update => update.text);
+    expect(firstUpdates.some(text => text.startsWith("검수 중"))).toBe(true);
+    expect(firstUpdates.some(text => text.startsWith("보완 재작업 1차"))).toBe(true);
+    expect(firstUpdates.at(-1)?.startsWith("완료")).toBe(true);
     expect(receiver.posts[0]).toEqual({ channel: "CPROJECT", thread: second.thread, text: "B answered" });
     const posted = z.object({ thread: z.string(), text: z.string() }).parse(receiver.posts[1]);
     expect(posted.thread).toBe(first.thread);
@@ -199,6 +353,56 @@ test.each(["checks", "default verifier", "configured verifier", "Claude main", "
   }
 }, 20000);
 
+const exportQuestion = "1. 무료 미리보기  2. 12크레딧으로 내보내기\n비용 없이 확인할 수 있는 1번을 추천합니다. 어느 쪽으로 진행할까요?";
+const approvalRequest = JSON.stringify({ kind: "ask", question: exportQuestion });
+
+test.each([
+  { label: "approval question", output: approvalRequest },
+  { label: "fenced question", output: ["```json", approvalRequest, "```"].join("\n") },
+  { label: "plain text", output: "The file is ready." },
+])("a passing file check cannot approve a worker's $label", async ({ output }) => {
+  const { folder, bin, success, connect, configFile } = sessionFixture();
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  config.taskVerification = { enabled: true };
+  writeFileSync(configFile, JSON.stringify(config));
+  writeFileSync(join(folder, "quote.txt"), "12 credits");
+  writeFileSync(join(bin, "codex"), `#!${process.execPath}
+if (process.argv.includes("mcp")) { console.log("[]"); process.exit(0); }
+await Bun.stdin.text();
+const text = ${JSON.stringify(output)};
+console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }));
+console.log(JSON.stringify({ type: "turn.completed" }));
+`, { mode: 0o700 });
+  const receiver = connect(undefined, 1);
+  const next = () => success(["slack", "next", "--session", "lead"]);
+  try {
+    await receiver.ready();
+    const prompt = await next();
+    expect(prompt).toContain(await Bun.file(join(import.meta.dir, "../docs/AGENT-PRINCIPLES.md")).text());
+    expect(prompt).not.toContain("grants no approval");
+    const first = readTurn(prompt);
+    const id = (await success(["slack", "delegate", first.receipt, "--stdin"], JSON.stringify({
+      goal: "Prepare an export", checks: [{ path: "quote.txt", contains: "12 credits" }],
+    }))).trim();
+    const reviewPrompt = await next();
+    expect(reviewPrompt).toContain("grants no approval");
+    const escalation = readTurn(reviewPrompt);
+    const status = JSON.parse(await success(["slack", "task", "status", id]));
+    expect(status.phase).toBe("escalated");
+    expect(status.attempt).toBe(1);
+    expect(escalation.receipt).not.toBe(first.receipt);
+    if (output === approvalRequest) expect(escalation.message).toContain(exportQuestion);
+    expect(receiver.posts).toEqual([]);
+    await success(["slack", "reply", escalation.receipt, exportQuestion]);
+    await receiver.complete();
+    expect(receiver.posts).toEqual([{ channel: first.channel, thread: first.thread, text: exportQuestion }]);
+  } finally {
+    receiver.child.kill("SIGTERM");
+    await receiver.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 16000);
+
 test("invalid verifier verdict retries verification alone and returns the issue to the lead", async () => {
   const { folder, bin, success, connect, configFile } = sessionFixture();
   const config = JSON.parse(readFileSync(configFile, "utf8"));
@@ -217,10 +421,17 @@ test("invalid verifier verdict retries verification alone and returns the issue 
     expect(escalation.receipt).not.toBe(first.receipt);
     expect(escalation.message).toContain("유효한 판정");
     expect(receiver.posts).toEqual([]);
+    await receiver.waitFor(() =>
+      receiver.statusPosts.length === 1 &&
+      receiver.statusUpdates.some(update => update.text.startsWith("보류/이관")),
+    );
     const calls = readFileSync(join(folder, "calls"), "utf8").trim().split("\n").map(line => JSON.parse(line).reviewer);
     expect(calls).toEqual([false, true, true]);
     await success(["slack", "reply", escalation.receipt, "Resolved by lead"]);
     await receiver.complete();
+    await receiver.waitFor(() => receiver.statusUpdates.some(update => update.text.startsWith("완료")));
+    expect(receiver.statusPosts).toHaveLength(1);
+    expect(receiver.statusUpdates.filter(update => update.ts === receiver.statusPosts[0]!.ts).at(-1)?.text.startsWith("완료")).toBe(true);
     expect(receiver.posts).toEqual([{ channel: first.channel, thread: first.thread, text: "Resolved by lead" }]);
   } finally {
     receiver.child.kill("SIGTERM");

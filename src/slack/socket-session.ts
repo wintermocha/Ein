@@ -71,7 +71,7 @@ export class SocketSession {
     if (this.#closed) return false;
     const parsed = helloInfo.safeParse(info);
     if (!parsed.success || parsed.data.app_id !== this.options.appId) {
-      this.finish("app_id_mismatch", new SocketFailure("Check that the Slack app token matches the configured app ID"));
+      this.finish("app_id_mismatch", new SocketFailure("Slack 앱 토큰이 설정의 app ID와 일치하는지 확인하세요."));
       return false;
     }
     if (this.#ready) return false;
@@ -81,8 +81,8 @@ export class SocketSession {
       this.options.onReady();
       this.options.onHealthy();
       return true;
-    } catch {
-      this.finish("setup_failed", new SocketFailure("local receiver setup failed"));
+    } catch (cause) {
+      this.finish("setup_failed", new SocketFailure("로컬 수신기를 시작하지 못했습니다.", { cause }));
       return false;
     }
   }
@@ -93,8 +93,8 @@ export class SocketSession {
     if (type === "events_api") {
       try {
         if (!dispatch(body, this.options)) return this.finish("invalid_event_payload");
-      } catch {
-        return this.finish("processing_failed", new SocketFailure("local event processing failed"));
+      } catch (cause) {
+        return this.finish("processing_failed", new SocketFailure("수신한 이벤트를 처리하지 못했습니다.", { cause }));
       }
     }
     // dispatch synchronously commits new work and dedup keys (or a rate-limit notice).
@@ -108,7 +108,7 @@ export class SocketSession {
     if (!this.#ready || this.#closed) return;
     if (this.recordActivity()) return this.finish("socket_liveness_gap");
     try { this.options.onHealthy(); }
-    catch { this.finish("checkpoint_failed", new SocketFailure("local receiver checkpoint failed")); }
+    catch (cause) { this.finish("checkpoint_failed", new SocketFailure("수신 위치를 저장하지 못했습니다.", { cause })); }
   }
 
   private recordActivity(): boolean {
@@ -127,7 +127,7 @@ export class SocketSession {
   finish(reason: string, error?: SocketFailure): void {
     if (this.#closed) return;
     try { this.close(); }
-    catch { error = new SocketFailure("local disconnect handling failed"); }
+    catch (cause) { error = new SocketFailure("수신기 연결을 종료하지 못했습니다.", { cause }); }
     this.end(reason, error);
   }
 }

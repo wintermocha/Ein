@@ -86,6 +86,7 @@ test("publishes a private result address, delivers one prompt and reuses the mat
   expect(await createRunTurn(runner, privateRoot, options)(request, signal, ignoreUpdate)).toEqual(reply);
   expect(ensured).toHaveLength(1);
   expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain(readFileSync(join(import.meta.dir, "../docs/AGENT-PRINCIPLES.md"), "utf8"));
 });
 
 test("a restored pane executes the current turn's memory command with its actual cwd and fresh binding", async () => {
@@ -435,6 +436,18 @@ test("accepts a configured assignment from the main session", async () => {
   const assignment = { kind: "assign", project: "ein" } as const;
   const runner = runtime(frame => publish(frame.resultFile, body(frame, assignment)));
   expect(await submit(runner)).toEqual(assignment);
+});
+
+test.each([
+  ["an unchecked reply", reply],
+  ["a bare assignment", { kind: "assign", project: "ein" }],
+  ["a different project", { kind: "assign", project: "other", task: { goal: "inspect", criteria: ["report findings"] } }],
+  ["missing completion conditions", { kind: "assign", project: "ein", task: { goal: "inspect" } }],
+  ["an overridden task project", { kind: "assign", project: "ein", task: { project: "other", goal: "inspect", checks: [{ path: "README.md" }] } }],
+])("a verified project plan rejects %s", async (_label, result) => {
+  request = { ...request, role: "main", canAssign: true, verification: "plan" };
+  const runner = runtime(frame => publish(frame.resultFile, body(frame, result)));
+  await expect(submit(runner)).rejects.toThrow();
 });
 
 test("a project worker cannot assign itself a different repository", async () => {

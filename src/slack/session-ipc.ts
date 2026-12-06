@@ -7,11 +7,17 @@ import { einCommand } from "../cli-invocation";
 import { mainSession, SetupError } from "../config";
 import { ensurePrivateDirectory } from "../private-directory";
 import { taskSpec } from "../orchestrator/task-spec";
+import { choiceSpecSchema, MAX_SLACK_TEXT_LENGTH } from "./choice-spec";
 
+const question = z.string().trim().min(1).max(MAX_SLACK_TEXT_LENGTH);
+export const askInputSchema = z.looseObject({ question })
+  .transform(({ question, ...choices }) => ({ question, choices })).pipe(z.object({ question, choices: choiceSpecSchema }));
 const requestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("next"), client: z.string().min(1) }),
   z.strictObject({ kind: z.literal("read"), receipt: z.uuid() }),
   z.strictObject({ kind: z.literal("reply"), receipt: z.string().min(1), text: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("ask"), receipt: z.string().min(1), question, choices: choiceSpecSchema }),
+  z.strictObject({ kind: z.literal("recheck") }),
   z.strictObject({ kind: z.literal("delegate"), receipt: z.uuid(), spec: taskSpec, main: mainSession.optional() }),
   z.strictObject({ kind: z.literal("task-status"), id: z.uuid() }),
 ]);
@@ -23,6 +29,7 @@ const responseSchema = z.discriminatedUnion("ok", [
 ]);
 const maxFrameBytes = 1024 * 1024;
 const unavailable = () => new SetupError(`Slack 세션에 연결할 수 없습니다. 같은 폴더와 EIN_CONFIG에서 ${einCommand} slack connect를 실행하세요.`);
+export class SessionNotRunning extends SetupError {}
 
 function socketPath(stateFile: string, cwd: string) {
   const directory = ensurePrivateDirectory(join("/tmp", "ein-slack-" + process.getuid?.()));
@@ -154,6 +161,9 @@ export async function sessionRequest(stateFile: string, cwd: string, request: Se
     return result.data.value;
   } catch (error) {
     signal.throwIfAborted();
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ECONNREFUSED")) {
+      throw new SessionNotRunning(unavailable().message, { cause: error });
+    }
     if (error instanceof SetupError) throw error;
     throw unavailable();
   } finally {

@@ -31,7 +31,7 @@ async function runService(config: object) {
 test("orchestrate requires an explicit runner before opening receiver state", async () => {
   const result = await runService({});
   expect(result.code).toBe(1);
-  expect(result.err).toContain("Set runner");
+  expect(result.err).toContain("runner를");
   expect(existsSync(stateFile)).toBe(false);
 });
 

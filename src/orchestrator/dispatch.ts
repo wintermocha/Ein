@@ -1,8 +1,9 @@
 import type { Config, Runner } from "../config";
 import type { Job, JobQueue } from "./job-queue";
-import { DispatchHold, SessionRouting, nonOwnerReply, role, savedTarget, type Target } from "./session-routing";
+import { SessionRouting, nonOwnerReply, role, savedTarget, type Target } from "./session-routing";
 import { AmbiguousWorkspaceError, RunnerError, type SessionRef } from "../herdr/runners";
-import { turnResultSchema, type RunTurn } from "./turn-contract";
+import { DispatchHold, turnResultSchema, type RunTurn } from "./turn-contract";
+import { TaskRunner } from "./task-runner";
 import { SessionLostError, TurnError } from "./turn-files";
 
 function holdReason(error: unknown, runner: Runner): string {
@@ -41,6 +42,7 @@ type DispatchOptions = {
 
 export class Dispatcher {
   private readonly routing: SessionRouting;
+  private readonly verifier: TaskRunner;
   private readonly lifetime = new AbortController();
   private readonly running = new Map<number, { readonly main: boolean; readonly task: Promise<void> }>();
   private scanTask: Promise<void> | undefined;
@@ -48,6 +50,8 @@ export class Dispatcher {
 
   constructor(private readonly options: DispatchOptions) {
     this.routing = new SessionRouting(options.queue, options.config, options.runner, options.neutralDirectory);
+    this.verifier = new TaskRunner(options.queue.verification, options.config, () => this.changed(),
+      this.lifetime.signal, { runner: options.runner });
   }
 
   wake(): void {
@@ -95,6 +99,7 @@ export class Dispatcher {
 
   private scan(): void {
     const queue = this.options.queue;
+    queue.catchUpOwnedChoices();
     // On restart a previously submitted main turn owns its session ahead of newly eligible requests.
     const jobs = queue.ready().sort((a, b) =>
       Number(b.stage.startsWith("running/")) - Number(a.stage.startsWith("running/")) || a.id - b.id);
@@ -106,10 +111,22 @@ export class Dispatcher {
         continue;
       }
       try {
+        if (job.stage === "verification") {
+          if (this.hasCapacity(false)) {
+            const task = queue.verification.claim(job);
+            if (task) this.start(job, false, () => this.verifier.run(task));
+          }
+          continue;
+        }
         const target = job.stage === "new" ? this.routing.initial(job) : savedTarget(job);
+        if (target.stage === "verification-plan" && !this.options.config.taskVerification?.enabled) {
+          queue.advance(job.id, job.attempt, { stage: "verification-review", sessionId: null,
+            context: "Task Verification was disabled before project work was delegated." });
+          this.changed();
+          continue;
+        }
         const main = role(target.stage) === "main";
-        const used = Array.from(this.running.values()).filter(lane => lane.main === main).length;
-        if (used >= (main ? 1 : 3)) continue;
+        if (!this.hasCapacity(main)) continue;
         const session = this.routing.reserve(job, target);
         let active = job;
         if (!job.stage.startsWith("running/")) {
@@ -118,10 +135,11 @@ export class Dispatcher {
           });
           if (!claimed) continue;
           active = claimed;
+          this.options.onChange?.();
         } else if (job.sessionId !== session.id) {
           throw new DispatchHold("The interrupted turn has a different session reservation.");
         }
-        this.start(active, target, session, main);
+        this.start(active, main, () => this.execute(active, target, session));
       } catch (error) {
         if (!(error instanceof DispatchHold)) throw error;
         this.hold(job, error.message);
@@ -129,9 +147,14 @@ export class Dispatcher {
     }
   }
 
-  private start(job: Job, target: Target, session: SessionRef, main: boolean): void {
+  private hasCapacity(main: boolean): boolean {
+    const used = Array.from(this.running.values()).filter(lane => lane.main === main).length;
+    return used < (main ? 1 : 3);
+  }
+
+  private start(job: Job, main: boolean, execute: () => Promise<void>): void {
     const task = Promise.resolve()
-      .then(() => this.execute(job, target, session))
+      .then(execute)
       .catch(error => this.fail(error))
       .finally(() => {
         this.running.delete(job.id);

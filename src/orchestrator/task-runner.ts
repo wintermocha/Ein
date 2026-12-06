@@ -3,24 +3,27 @@ import { realpath } from "node:fs/promises";
 import { selectVerifier, sessionModel, SetupError, type Config, type MainSession } from "../config";
 import { redactCredentials } from "../redaction";
 import { submission, verdict } from "./task-spec";
+import { ownerQuestion } from "./turn-contract";
 import { inspectChecks, matchesSnapshot, projectMemory, snapshot, taskWorkspace, reviewWorkspace } from "./task-workspace";
-import type { VerificationEvidence, VerificationStore, VerificationTask } from "./verification-store";
+import type { VerificationEvidence, VerificationLedger, VerificationTask } from "./verification-ledger";
 import { runWorker } from "./worker-task";
 
 const maxAttempts = 3;
+const workerResult = submission.or(ownerQuestion);
 
-function parseSubmission(value: string) {
-  try { return submission.safeParse(JSON.parse(value)); }
+function parseWorkerResult(value: string) {
+  try { return workerResult.parse(JSON.parse(value)); }
   catch { return undefined; }
 }
 
 export class TaskRunner {
-  constructor(private store: VerificationStore, private config: Config, private wake: () => void,
+  constructor(private store: VerificationLedger, private config: Config, private wake: () => void,
     private signal: AbortSignal, private main: MainSession) {}
 
   async run(task: VerificationTask) {
     let cleanup: (() => Promise<void>) | undefined;
     let receipt: VerificationEvidence | undefined;
+    this.wake();
     try {
       const project = task.spec.project;
       const assigned = project ? this.config.projects[project]?.path : process.cwd();
@@ -29,34 +32,41 @@ export class TaskRunner {
       const memory = redactCredentials(await projectMemory(task, this.signal));
       const inputs = { request: redactCredentials(task.request), goal: task.spec.goal, criteria: task.spec.criteria, checks: task.spec.checks,
         memory, attempt: task.attempt, feedback: task.feedback };
-      const output = await runWorker({ runner: task.runner, model: sessionModel(task.runner, this.config.models),
+      const output = await runWorker({ purpose: "task", runner: task.runner, model: sessionModel(task.runner, this.config.models),
         access: task.spec.mode, cwd, signal: this.signal, task: [
-          task.spec.criteria.length
-            ? 'Complete the request. Return only JSON {"reply":"requester-facing reply in their language","evidence":["specific observations and artifact references"]}.'
-            : "Complete the requested work in this workspace. The runner will report the checked facts.",
+          'On completion, return only JSON {"reply":"requester-facing reply in their language","evidence":["specific observations and artifact references"]}.',
           "Use the provided project memory when relevant. Never send Slack messages. Keep internal notes and credentials private.",
           "Work only on the assigned task and branch. Do not push, merge, switch branches or deliver externally.",
+          'If an owner decision or approval is needed, leave that action pending and return only {"kind":"ask","question":"..."} instead of a completed result.',
           JSON.stringify(inputs),
         ].join("\n") });
       const revision = await snapshot(task, cwd, this.signal);
+      const candidate = parseWorkerResult(output);
+      receipt = { revision: revision || null, checks: [], ...(memory ? {
+        memoryHash: createHash("sha256").update(memory).digest("hex"),
+      } : {}) };
+      if (!candidate) {
+        if (task.spec.criteria.length) return this.rework(task,
+          '완료했으면 {"reply":"…","evidence":["…"]}, 사용자 결정이 필요하면 {"kind":"ask","question":"…"} JSON으로 제출하세요.', receipt);
+        return this.store.escalate(task.id, task.attempt, "워커 응답에서 완료 여부를 확인할 수 없습니다. 작업 상태와 승인 필요 여부를 확인하세요.", receipt);
+      }
+      if ("kind" in candidate) return this.store.escalate(task.id, task.attempt, candidate.question, receipt);
+      this.store.markVerifying(task);
+      this.wake();
       const review = await reviewWorkspace(cwd, revision, this.signal);
       cleanup = review.close;
       const evidence = await inspectChecks(review.cwd, task.spec.checks);
-      receipt = { revision: revision || null, checks: evidence, ...(memory ? {
-        memoryHash: createHash("sha256").update(memory).digest("hex"),
-      } : {}) };
+      receipt.checks = evidence;
       const failed = evidence.filter(item => !item.matched);
       if (failed.length) return this.rework(task, "자동 검사 실패: " + JSON.stringify(failed), receipt);
       const reference = revision ? "\nGit: " + revision + " (codex/ein-task-" + task.id + ")" : "";
       let reply = "자동 검사 통과\n" + evidence.map(item =>
         "• " + item.path + (item.contains ? " · " + item.contains + " 확인" : " · 파일 확인")).join("\n");
       if (task.spec.criteria.length) {
-        const candidate = parseSubmission(output);
-        if (!candidate?.success) return this.rework(task, '답변과 근거를 {"reply":"…","evidence":["…"]} JSON으로 제출하세요.', receipt);
-        const answer = redactCredentials(candidate.data.reply);
+        const answer = redactCredentials(candidate.reply);
         if (answer.length + reference.length > 40_000) return this.rework(task, "요청자용 답변을 줄이세요.", receipt);
         const verifier = selectVerifier(this.config, task.main ?? this.main);
-        const decision = await this.review(verifier, review.cwd, { ...inputs, answer, workerEvidence: candidate.data.evidence.map(redactCredentials), evidence, revision });
+        const decision = await this.review(verifier, review.cwd, { ...inputs, answer, workerEvidence: candidate.evidence.map(redactCredentials), evidence, revision });
         receipt.verifier = { runner: verifier.runner, model: verifier.model ?? null, decision: decision.decision, findings: decision.findings };
         if (decision.decision === "escalate") return this.store.escalate(task.id, task.attempt, decision.feedback, receipt);
         if (decision.decision === "rework") return this.rework(task, [decision.feedback,
@@ -97,7 +107,7 @@ export class TaskRunner {
     for (let attempt = 0; attempt < 2; attempt++) {
       this.signal.throwIfAborted();
       try {
-        const raw = await runWorker({ ...verifier, access: "read", cwd, signal: this.signal, task: prompt });
+        const raw = await runWorker({ ...verifier, purpose: "verification", access: "read", cwd, signal: this.signal, task: prompt });
         const result = verdict.parse(JSON.parse(raw));
         if (result.findings.length !== inputs.criteria.length ||
             !inputs.criteria.every((_, i) => result.findings.some(f => f.criterion === i)) ||

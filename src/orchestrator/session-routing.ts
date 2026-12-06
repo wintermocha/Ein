@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { sessionModel, SetupError, type Config, type Runner } from "../config";
-import { jobClarifications, threadCutoff, type Job, type JobQueue } from "./job-queue";
+import { confirmedProject, jobClarifications, threadCutoff, type Job, type JobQueue } from "./job-queue";
 import { ensurePrivateDirectory } from "../private-directory";
 import type { SessionRef } from "../herdr/runners";
 import { snifferEnvironment } from "../memory/sniffer";
@@ -76,23 +76,24 @@ export class SessionRouting {
     const tags = Array.from(job.text.matchAll(/(?:^|[\s(`])project:([^\s)`]*)/giu),
       match => (match[1] ?? "").replace(/[.,;!?]+$/u, ""));
     const ids = [...new Set(tags)];
-    const explicit = ids[0];
+    const [id] = ids;
+    const explicit = ids.length === 1 && id && this.registered(id) ? id : undefined;
     const directoryHint = /(?:^|[\s(`"'=<])(?:~\/|\.{1,2}\/|\/(?!\/)|[a-z]:[\\/])/iu.test(job.text);
-    if (directoryHint || ids.length > 1 || (explicit !== undefined && !this.registered(explicit))) {
-      return { stage: "main", project: null };
-    }
     const bound = this.queue.projectFor(job.conversation);
     const channel = Object.entries(this.config.projects).find(([, p]) => p.channels.includes(job.channel))?.[0];
-    const defaultProject = bound ?? channel;
-    if (!explicit && defaultProject && this.config.taskVerification?.enabled) {
-      return { stage: "main", project: defaultProject };
+    const project = explicit ?? bound ?? channel;
+    const verifiedProject = this.config.taskVerification?.enabled ? project ?? null : null;
+    const ambiguous = directoryHint || (ids.length > 0 && !explicit);
+    if (ambiguous || (!explicit && verifiedProject !== null)) {
+      return { stage: "main", project: verifiedProject };
     }
     if (this.primary(job) || bound) {
       if (explicit) return this.routeProject(job, explicit);
       return { stage: "conversation", project: bound ?? null };
     }
-    if (explicit && channel && explicit !== channel) return { stage: "main", project: null };
-    const project = explicit ?? channel;
+    if (explicit && channel && explicit !== channel) {
+      return { stage: "main", project: verifiedProject };
+    }
     if (project) return this.routeProject(job, project);
     return { stage: Object.keys(this.config.projects).length ? "main" : "conversation", project: null };
   }
@@ -124,13 +125,23 @@ export class SessionRouting {
 
   request(job: Job, target: Target, session: SessionRef): TurnRequest {
     const projects = Object.entries(this.config.projects).map(([id, project]) => ({ id, channels: project.channels }));
+    const stage = target.stage;
+    const kind = role(stage);
+    const canAssign = (kind === "main" || stage === "conversation") && stage !== "verification-review";
+    const verification = stage === "verification-review" ? "review" : stage === "verification-plan" ? "plan"
+      : canAssign && this.config.taskVerification?.enabled ? "delegate" : undefined;
+    const answers = jobClarifications(job);
+    let scopedProject: string | null = null;
+    if (verification === "plan" || verification === "delegate") {
+      // Earlier versions persisted some mapped-channel main turns without their project.
+      scopedProject = confirmedProject(answers) ?? target.project ?? this.initial(job).project;
+    }
     const corrections = this.queue.corrections.prior(job.id, job.attempt);
     const fields = {
       text: job.text, sender: job.user, channel: job.channel, thread: job.threadTs,
-      context: job.context, project: job.project, registeredProjects: projects,
+      context: job.context, project: scopedProject ?? job.project, registeredProjects: projects,
       ...(corrections.length > 0 && { corrections }),
     };
-    const answers = jobClarifications(job);
     const legacyInput = () => JSON.stringify({
       ...fields, history: this.queue.history(job.conversation, job.id, this.config.ownerUser),
       clarifications: answers.map(({ question, answer }) => ({ question, answer })),
@@ -142,16 +153,11 @@ export class SessionRouting {
     const after = threadWindow?.after;
     const clarifications = after ? answers.filter(entry => entry.ts && compareSlackTs(entry.ts, after) > 0) : answers;
     const input = threadWindow ? JSON.stringify({ ...fields, clarifications }) : legacyInput();
-    const stage = target.stage;
-    const kind = role(stage);
     const memoryScope = this.memoryScope(job, kind, target.project, session);
-    const canAssign = (kind === "main" || stage === "conversation") && stage !== "verification-review";
-    const verification = stage === "verification-review" ? "review" : stage === "verification-plan" ? "plan"
-      : canAssign && this.config.taskVerification?.enabled ? "delegate" : undefined;
     return { jobId: job.id, attempt: job.attempt, role: kind, input, session, memoryScope,
       ...(verification && { verification }),
       ...(threadWindow ? { threadWindow, legacyInput } : {}),
-      projects: stage === "verification-plan" && target.project ? [target.project] : projects.map(p => p.id), canAssign,
+      projects: projects.map(p => p.id).filter(id => scopedProject === null || id === scopedProject), canAssign,
       canEscalate: stage === "conversation" || stage === "project" };
   }
 

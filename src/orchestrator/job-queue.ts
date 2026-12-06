@@ -20,7 +20,7 @@ type SessionRow = Pick<SessionRef, "id" | "runner" | "cwd"> & { paneId: string |
 type HistoryEntry = { user: string; text: string; answer: string };
 type Step = { stage: string; project?: string | null; sessionId?: string | null; context?: string | null };
 
-export { jobClarifications, threadCutoff } from "./job-questions";
+export { confirmedProject, jobClarifications, threadCutoff } from "./job-questions";
 
 export class JobQueue extends DeliveryStore {
   readonly installationId: string;
@@ -161,15 +161,15 @@ export class JobQueue extends DeliveryStore {
 
   createChoiceStore(): ChoiceStore {
     this.choices ??= new ChoiceStore(this.db, { targetKind: "orchestrate" }, {
-      answer: (prompt, text, ts) => this.answerChoiceClarification(prompt.deliveryId, { text, ts }),
+      answer: (prompt, text, ts, singleOption) => this.answerChoiceClarification(prompt.deliveryId, { text, ts }, singleOption),
       catchUpText: prompt => this.questions.catchUp(prompt.deliveryId),
       queueDelivery: this.queueDelivery.bind(this),
     });
     return this.choices;
   }
 
-  answerChoiceClarification(deliveryId: string, answer: { text: string; ts: string }): boolean {
-    return this.db.transaction(() => this.questions.answerChoice(deliveryId, answer)).immediate();
+  answerChoiceClarification(deliveryId: string, answer: { text: string; ts: string }, singleOption?: string): boolean {
+    return this.db.transaction(() => this.questions.answerChoice(deliveryId, answer, singleOption)).immediate();
   }
 
   catchUpOwnedChoices(): void {

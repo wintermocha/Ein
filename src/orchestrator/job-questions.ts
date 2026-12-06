@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { projectId } from "../config";
 import { cancelChoicePrompt } from "../slack/choice-store";
 import type { ProgressStore } from "../slack/progress-store";
 import { compareSlackTs } from "../slack/thread-history";
@@ -6,13 +7,26 @@ import type { Job, JobInput } from "./job-schema";
 
 type ConfirmedQuestion = Job & { question: string; questionTs: string; questionDelivery: string };
 type Response = Pick<Job, "id" | "key" | "text" | "ts">;
-type Clarification = { question: string; answer: string; ts?: string };
+type Clarification = { question: string; answer: string; ts?: string; selectedProject?: string };
 const confirmedQuestion = `SELECT jobs.*, d.slackTs AS questionTs FROM jobs
   JOIN slack_deliveries d ON d.id = jobs.questionDelivery
   WHERE jobs.status = 'waiting' AND d.status = 'sent'`;
 
 export function jobClarifications(job: Job): Clarification[] {
   return job.clarification ? JSON.parse(job.clarification) as Clarification[] : [];
+}
+
+function projectSelector(text: string): string | undefined {
+  const selector = text.trim();
+  if (!selector.startsWith("project:")) return;
+  return projectId.safeParse(selector.slice("project:".length)).data;
+}
+
+export function confirmedProject(answers: readonly Clarification[]): string | undefined {
+  for (const entry of answers.toReversed()) {
+    const project = entry.selectedProject ?? projectSelector(entry.answer);
+    if (project) return project;
+  }
 }
 
 export function threadCutoff(job: Job, answers = jobClarifications(job)): string {
@@ -43,10 +57,10 @@ export class JobQuestions {
     return this.catchUpText(waiting) === id;
   }
 
-  answerChoice(deliveryId: string, answer: Pick<Response, "text" | "ts">): boolean {
+  answerChoice(deliveryId: string, answer: Pick<Response, "text" | "ts">, singleOption?: string): boolean {
     const waiting = this.db.query<ConfirmedQuestion, [string]>(`${confirmedQuestion} AND d.id = ?`).get(deliveryId);
     if (!waiting) return false;
-    this.resume(waiting, answer);
+    this.resume(waiting, answer, singleOption && projectSelector(singleOption));
     return true;
   }
 
@@ -84,9 +98,9 @@ export class JobQuestions {
     this.progress()?.suppress("job:" + response.key);
   }
 
-  private resume(job: ConfirmedQuestion, { text, ts }: Pick<Response, "text" | "ts">): void {
+  private resume(job: ConfirmedQuestion, { text, ts }: Pick<Response, "text" | "ts">, selectedProject?: string): void {
     const history = jobClarifications(job);
-    history.push({ question: job.question, answer: text, ts });
+    history.push({ question: job.question, answer: text, ts, ...(selectedProject && { selectedProject }) });
     const stage = job.stage.replace(/^running\//u, "");
     this.db.query(`UPDATE jobs SET status = 'active', attempt = attempt + 1, stage = ?, clarification = ?,
       question = NULL, questionDelivery = NULL WHERE id = ?`).run(stage, JSON.stringify(history), job.id);

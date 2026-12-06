@@ -8,7 +8,12 @@ import { ReceiverState } from "../../src/state";
 import type { RunTurn, TurnRequest } from "../../src/orchestrator/turn-contract";
 
 type SendOptions = { readonly channel?: string; readonly root?: string; readonly user?: string };
-type Options = { readonly file?: string; readonly runner?: Runner; readonly verification?: boolean };
+type Options = {
+  readonly file?: string;
+  readonly runner?: Runner;
+  readonly verification?: boolean;
+  readonly projects?: Config["projects"];
+};
 let sequence = 0;
 export const timestamp = () => `1700000000.${String(++sequence).padStart(6, "0")}`;
 
@@ -20,7 +25,7 @@ export function createHarness(runTurn: RunTurn, options: Options = {}) {
     watchChannels: ["CSHARED", "CWEB", "CAPI"], blockedUsers: [], otherUserReplyRate: {},
     stateFile: options.file ?? ":memory:", runner: options.runner ?? "omo",
     ...(options.verification && { taskVerification: { enabled: true } }),
-    projects: { web: { path: "/repo/web", channels: ["CWEB"] }, api: { path: "/repo/api", channels: ["CAPI"] } },
+    projects: options.projects ?? { web: { path: "/repo/web", channels: ["CWEB"] }, api: { path: "/repo/api", channels: ["CAPI"] } },
   };
   const state = new ReceiverState(config.stateFile, config.team, config.botUser, "orchestrate");
   const calls: TurnRequest[] = [];

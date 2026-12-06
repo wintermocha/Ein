@@ -11,6 +11,7 @@ export const ownerQuestion = z.strictObject({
 });
 
 export const turnResultSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("cancel") }),
   z.strictObject({ kind: z.literal("assign"), project: z.string().min(1), task: projectTask.optional(), mainModel: modelId.optional() }),
   ownerQuestion.extend({
     choices: choiceSpecSchema.optional(),
@@ -61,11 +62,15 @@ export type TurnRequest = {
   readonly projects: readonly string[];
   readonly canAssign: boolean;
   readonly canEscalate: boolean;
+  readonly canCancelPlan?: true;
   readonly verification?: "plan" | "delegate" | "review";
 };
 
 export function unavailableDecision(request: TurnRequest, result: TurnResult): string | undefined {
   switch (result.kind) {
+    case "cancel":
+      if (!request.canCancelPlan) return "Cancellation requires an owner response to a project plan.";
+      return;
     case "assign":
       if (!request.canAssign || request.role === "project" || !request.projects.includes(result.project)) {
         return "Turn returned an unavailable project.";

@@ -49,6 +49,7 @@ function threadLines(window: ThreadWindow | undefined, messages: readonly Thread
 function makePrompt(request: TurnRequest, resultFile: string, thread: readonly ThreadMessage[] | undefined): string {
   const { jobId, attempt, role, projects, memoryScope } = request;
   const choices = ['{"kind":"ask","question":"..."}'];
+  if (request.canCancelPlan) choices.push('{"kind":"cancel"}');
   if (request.verification !== "plan") choices.push('{"kind":"reply","text":"..."}');
   if (request.canAssign && role !== "project") choices.push(request.verification
     ? '{"kind":"assign","project":"<allowed project ID>","task":{"goal":"...","criteria":["..."]}}'
@@ -79,6 +80,9 @@ function makePrompt(request: TurnRequest, resultFile: string, thread: readonly T
   return [
     `EIN_TURN ${oneLine({ jobId, attempt, resultFile, role, memoryScope, snifferArgv, verification: request.verification })}`,
     duties[role],
+    ...(request.canCancelPlan ? [
+      "If the owner's clarification declines or withdraws the project task, choose cancel. Ein will acknowledge the cancellation. If the owner wants to proceed, delegate the agreed work with its completion conditions.",
+    ] : []),
     ...(request.verification === "delegate" ? [
       "Reply directly when the conversation provides everything needed. To inspect or change the project, delegate the work.",
     ] : []),

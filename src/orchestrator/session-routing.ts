@@ -1,20 +1,23 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import type { Config, Runner } from "../config";
-import { jobClarifications, threadCutoff, type Job, type JobQueue } from "./job-queue";
+import { sessionModel, SetupError, type Config, type Runner } from "../config";
+import { confirmedProject, jobClarifications, threadCutoff, type Job, type JobQueue } from "./job-queue";
 import { ensurePrivateDirectory } from "../private-directory";
 import type { SessionRef } from "../herdr/runners";
 import { snifferEnvironment } from "../memory/sniffer";
 import { compareSlackTs } from "../slack/thread-history";
-import { DispatchHold, type MemoryScope, type TurnRequest, type TurnResult } from "./turn-contract";
+import { verificationWorkerRunner } from "./task-options";
+import { DispatchHold, unavailableDecision, type MemoryScope, type TurnRequest, type TurnResult } from "./turn-contract";
 
 export type Stage = "main" | "conversation" | "project" | "summary" | "review-conversation" |
-  "review-project" | "resolved-conversation" | "resolved-project";
+  "review-project" | "resolved-conversation" | "resolved-project" | "verification-plan" | "verification-review";
 export type Target = { readonly stage: Stage; readonly project: string | null; readonly context?: string | null };
 
 export function role(stage: Stage): TurnRequest["role"] {
   switch (stage) {
-    case "main": case "review-conversation": case "review-project": return "main";
+    case "main": case "review-conversation": case "review-project":
+    case "verification-plan": case "verification-review": return "main";
     case "project": case "resolved-project": return "project";
     case "conversation": case "summary": case "resolved-conversation": return "conversation";
     default: return stage satisfies never;
@@ -26,6 +29,7 @@ export function savedTarget(job: Job): Target {
   switch (stage) {
     case "main": case "conversation": case "project": case "summary":
     case "review-conversation": case "review-project": case "resolved-conversation": case "resolved-project":
+    case "verification-plan": case "verification-review":
       return { stage, project: job.project };
     default: throw new DispatchHold("Unrecognized stored orchestration stage.");
   }
@@ -72,21 +76,30 @@ export class SessionRouting {
     const tags = Array.from(job.text.matchAll(/(?:^|[\s(`])project:([^\s)`]*)/giu),
       match => (match[1] ?? "").replace(/[.,;!?]+$/u, ""));
     const ids = [...new Set(tags)];
-    const explicit = ids[0];
+    const [id] = ids;
+    const explicit = ids.length === 1 && id && this.registered(id) ? id : undefined;
     const directoryHint = /(?:^|[\s(`"'=<])(?:~\/|\.{1,2}\/|\/(?!\/)|[a-z]:[\\/])/iu.test(job.text);
-    if (directoryHint || ids.length > 1 || (explicit !== undefined && !this.registered(explicit))) {
-      return { stage: "main", project: null };
-    }
-    const existing = this.primary(job);
-    if (existing) {
-      return explicit ? this.forProject(job, explicit)
-        : { stage: "conversation", project: this.queue.projectFor(job.conversation) ?? null };
-    }
+    const bound = this.queue.projectFor(job.conversation);
     const channel = Object.entries(this.config.projects).find(([, p]) => p.channels.includes(job.channel))?.[0];
-    if (explicit && channel && explicit !== channel) return { stage: "main", project: null };
-    const project = explicit ?? channel;
-    if (project) return this.forProject(job, project);
+    const project = explicit ?? bound ?? channel;
+    const verifiedProject = this.config.taskVerification?.enabled ? project ?? null : null;
+    const ambiguous = directoryHint || (ids.length > 0 && !explicit);
+    if (ambiguous || (!explicit && verifiedProject !== null)) {
+      return { stage: "main", project: verifiedProject };
+    }
+    if (this.primary(job) || bound) {
+      if (explicit) return this.routeProject(job, explicit);
+      return { stage: "conversation", project: bound ?? null };
+    }
+    if (explicit && channel && explicit !== channel) {
+      return { stage: "main", project: verifiedProject };
+    }
+    if (project) return this.routeProject(job, project);
     return { stage: Object.keys(this.config.projects).length ? "main" : "conversation", project: null };
+  }
+
+  private routeProject(job: Job, project: string): Target {
+    return this.config.taskVerification?.enabled ? { stage: "verification-plan", project } : this.forProject(job, project);
   }
 
   reserve(job: Job, target: Target): SessionRef {
@@ -112,13 +125,23 @@ export class SessionRouting {
 
   request(job: Job, target: Target, session: SessionRef): TurnRequest {
     const projects = Object.entries(this.config.projects).map(([id, project]) => ({ id, channels: project.channels }));
+    const stage = target.stage;
+    const kind = role(stage);
+    const canAssign = (kind === "main" || stage === "conversation") && stage !== "verification-review";
+    const verification = stage === "verification-review" ? "review" : stage === "verification-plan" ? "plan"
+      : canAssign && this.config.taskVerification?.enabled ? "delegate" : undefined;
+    const answers = jobClarifications(job);
+    let scopedProject: string | null = null;
+    if (verification === "plan" || verification === "delegate") {
+      // Earlier versions persisted some mapped-channel main turns without their project.
+      scopedProject = confirmedProject(answers) ?? target.project ?? this.initial(job).project;
+    }
     const corrections = this.queue.corrections.prior(job.id, job.attempt);
     const fields = {
       text: job.text, sender: job.user, channel: job.channel, thread: job.threadTs,
-      context: job.context, project: job.project, registeredProjects: projects,
+      context: job.context, project: scopedProject ?? job.project, registeredProjects: projects,
       ...(corrections.length > 0 && { corrections }),
     };
-    const answers = jobClarifications(job);
     const legacyInput = () => JSON.stringify({
       ...fields, history: this.queue.history(job.conversation, job.id, this.config.ownerUser),
       clarifications: answers.map(({ question, answer }) => ({ question, answer })),
@@ -130,12 +153,12 @@ export class SessionRouting {
     const after = threadWindow?.after;
     const clarifications = after ? answers.filter(entry => entry.ts && compareSlackTs(entry.ts, after) > 0) : answers;
     const input = threadWindow ? JSON.stringify({ ...fields, clarifications }) : legacyInput();
-    const stage = target.stage;
-    const kind = role(stage);
     const memoryScope = this.memoryScope(job, kind, target.project, session);
     return { jobId: job.id, attempt: job.attempt, role: kind, input, session, memoryScope,
+      ...(verification && { verification }),
+      ...(verification === "plan" && answers.length > 0 && { canCancelPlan: true }),
       ...(threadWindow ? { threadWindow, legacyInput } : {}),
-      projects: projects.map(p => p.id), canAssign: kind === "main" || stage === "conversation",
+      projects: projects.map(p => p.id).filter(id => scopedProject === null || id === scopedProject), canAssign,
       canEscalate: stage === "conversation" || stage === "project" };
   }
 
@@ -150,12 +173,32 @@ export class SessionRouting {
   }
 
   apply(job: Job, target: Target, request: TurnRequest, result: TurnResult): void {
+    const reason = unavailableDecision(request, result);
+    if (reason) throw new DispatchHold(reason);
     const next = (t: Target) => this.queue.advance(job.id, job.attempt, { ...t, sessionId: null });
     switch (result.kind) {
+      case "cancel":
+        this.queue.answer(job.id, job.attempt, "프로젝트 작업 요청을 취소했습니다.");
+        return;
       case "assign": {
-        if (!request.canAssign) throw new DispatchHold("Assignment is not available for this turn.");
         const resolved = target.stage.startsWith("review-");
         const route = this.forProject(job, result.project, resolved);
+        if (result.task) {
+          const project = this.config.projects[result.project];
+          if (!project) throw new DispatchHold("The selected project is not registered.");
+          const runner = request.session.runner;
+          try {
+            const cwd = realpathSync(project.path);
+            this.queue.verification.delegate(job, {
+              spec: { ...result.task, project: result.project }, cwd, worker: verificationWorkerRunner(cwd, this.runner),
+              main: { runner, model: result.mainModel ?? sessionModel(runner, this.config.models) }, bindProject: role(route.stage) === "conversation",
+            });
+          } catch (error) {
+            if (!(error instanceof SetupError || (error instanceof Error && "syscall" in error))) throw error;
+            throw new DispatchHold("Check the registered project directory and its runner before delegating this task.");
+          }
+          return;
+        }
         if (request.role === "conversation" && role(route.stage) !== "project") {
           throw new DispatchHold("The conversation session requested its own project again.");
         }
@@ -163,7 +206,6 @@ export class SessionRouting {
         return;
       }
       case "escalate":
-        if (!request.canEscalate) throw new DispatchHold("Main review is not available for this turn.");
         next({ stage: request.role === "project" ? "review-project" : "review-conversation",
           project: target.project, context: result.reason });
         return;
@@ -178,7 +220,7 @@ export class SessionRouting {
           next({ stage: "summary", project: this.queue.projectFor(job.conversation) ?? null,
             context: JSON.stringify({ project: target.project, result: result.text }) });
         } else {
-          if (target.stage === "main" && !this.primary(job)) {
+          if (target.stage === "main" && target.project === null && !this.primary(job) && !this.queue.projectFor(job.conversation)) {
             this.reserve(job, { stage: "conversation", project: null });
           }
           this.queue.answer(job.id, job.attempt, result.text);

@@ -13,7 +13,7 @@ import { runSender } from "./sender";
 import { askInputSchema, SessionNotRunning, sessionRequest, startSessionSocket, type SessionRequest } from "./session-ipc";
 import type { ReceiverState } from "../state";
 import { snifferEnvironment } from "../memory/sniffer";
-import { orchestrationRunner, taskGuide } from "../orchestrator/task-options";
+import { orchestrationRunner, verificationWorkerRunner, taskGuide } from "../orchestrator/task-options";
 import { TaskRunner } from "../orchestrator/task-runner";
 import { taskSpec } from "../orchestrator/task-spec";
 
@@ -94,7 +94,7 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
       const host = target.pane?.runner ?? request.main?.runner ?? defaultMain.runner;
       if (request.main?.model && request.main.runner !== host) throw new SetupError("위임한 실행기가 연결된 pane과 다릅니다.");
       const model = request.main?.model ?? sessionModel(host, config.models);
-      const id = inbox.tasks.delegate(request.receipt, request.spec, cwd, orchestrationRunner(cwd) ?? config.runner ?? "codex",
+      const id = inbox.tasks.delegate(request.receipt, request.spec, cwd, verificationWorkerRunner(cwd, config.runner),
         { runner: host, model });
       wake();
       return id;

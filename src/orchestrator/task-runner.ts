@@ -5,7 +5,7 @@ import { redactCredentials } from "../redaction";
 import { submission, verdict } from "./task-spec";
 import { ownerQuestion } from "./turn-contract";
 import { inspectChecks, matchesSnapshot, projectMemory, snapshot, taskWorkspace, reviewWorkspace } from "./task-workspace";
-import type { VerificationEvidence, VerificationStore, VerificationTask } from "./verification-store";
+import type { VerificationEvidence, VerificationLedger, VerificationTask } from "./verification-ledger";
 import { runWorker } from "./worker-task";
 
 const maxAttempts = 3;
@@ -17,7 +17,7 @@ function parseWorkerResult(value: string) {
 }
 
 export class TaskRunner {
-  constructor(private store: VerificationStore, private config: Config, private wake: () => void,
+  constructor(private store: VerificationLedger, private config: Config, private wake: () => void,
     private signal: AbortSignal, private main: MainSession) {}
 
   async run(task: VerificationTask) {

@@ -53,10 +53,14 @@ switch (command) {
     const prompt = args.at(-1)!;
     const line = prompt.split("\n").find(item => item.startsWith("EIN_TURN "));
     if (!line || !snapshot.agents.length) throw Error("Missing turn metadata or active session");
-    const { jobId, attempt, role, resultFile } = JSON.parse(line.slice("EIN_TURN ".length));
+    const { jobId, attempt, role, resultFile, verification } = JSON.parse(line.slice("EIN_TURN ".length));
     if (dirname(resultFile) !== snapshot.agents[0]?.resultDir) throw Error("Result path is outside the granted directory");
-    log({ command, jobId, attempt, role, pane: args[2], prompt });
-    const result = { jobId, attempt, result: { kind: "reply", text: `verified job ${jobId}` } };
+    log({ command, jobId, attempt, role, verification, pane: args[2], prompt });
+    const assignment = join(directory, "assignment.json");
+    const decision = verification === "review" ? { kind: "reply", text: "Inventory still needs review." }
+      : verification === "plan" || verification === "delegate" ? JSON.parse(readFileSync(assignment, "utf8"))
+      : { kind: "reply", text: `verified job ${jobId}` };
+    const result = { jobId, attempt, result: decision };
     writeFileSync(resultFile + ".part", JSON.stringify(result));
     renameSync(resultFile + ".part", resultFile);
     output({ type: "ok" });

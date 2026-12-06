@@ -3,9 +3,13 @@ import { createHash } from "node:crypto";
 import { ReceiverState } from "../src/state";
 import { waitFor } from "./fixtures/sdk-peer";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Config } from "../src/config";
+import type { projectTask } from "../src/orchestrator/task-spec";
+import type { z } from "zod";
 
 function installRunner(bin: string) {
   mkdirSync(bin);
@@ -16,7 +20,7 @@ function installRunner(bin: string) {
   }
 }
 
-test("orchestrate recovers an ACKed mention and an accepted POST, then sends only new thread context to the same session", async () => {
+function orchestrateFixture() {
   const dir = mkdtempSync(join(tmpdir(), "ein-orchestrate-cli-"));
   const bin = join(dir, "bin");
   const project = join(dir, "project");
@@ -29,13 +33,13 @@ test("orchestrate recovers an ACKed mention and an accepted POST, then sends onl
     const file = join(dir, filename);
     return existsSync(file) ? readFileSync(file, "utf8").trimEnd().split("\n").map(line => JSON.parse(line)) : [];
   };
-  const run = async (phase: string, runner: string) => {
+  const run = async (phase: string, runner: string, taskVerification?: Config["taskVerification"], channelMention?: string) => {
     const models = { codex: phase === "followup" ? "changed-model" : "configured-model" };
-    writeFileSync(configFile, JSON.stringify({ ...config, runner, models }));
+    writeFileSync(configFile, JSON.stringify({ ...config, runner, models, taskVerification }));
     const child = Bun.spawn([
       process.execPath, "--no-env-file", "--preload", "./test/fixtures/orchestrate-slack.ts", "src/cli.ts", "orchestrate",
     ], {
-      env: { HOME: dir, PATH: bin, EIN_CONFIG: configFile, FIXTURE_ROOT: dir, FIXTURE_PHASE: phase,
+      env: { HOME: dir, PATH: bin, EIN_CONFIG: configFile, FIXTURE_ROOT: dir, FIXTURE_PHASE: phase, FIXTURE_CHANNEL_MENTION: channelMention,
         EIN_APP_TOKEN: "xapp-test", EIN_BOT_TOKEN: "xoxb-test" },
       stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 7000, killSignal: "SIGKILL",
     });
@@ -44,9 +48,23 @@ test("orchestrate recovers an ACKed mention and an accepted POST, then sends onl
     ]);
     return { out, err, code };
   };
+  installRunner(bin);
+  mkdirSync(project);
+  const assign = (task: z.input<typeof projectTask>, mainModel?: string) => {
+    const fixture = readFileSync(join(import.meta.dir, "fixtures", "verification-codex.ts"), "utf8");
+    writeFileSync(join(bin, "codex"), `#!${process.execPath}\n${fixture}`, { mode: 0o700 });
+    writeFileSync(join(dir, "continue"), "");
+    writeFileSync(join(dir, "assignment.json"), JSON.stringify({ kind: "assign", project: "ein", task, mainModel }));
+  };
+  const jobDetails = () => execFileSync(process.execPath, ["--no-env-file", "src/cli.ts", "jobs", "show", "1"], {
+    env: { HOME: dir, PATH: bin, EIN_CONFIG: configFile }, encoding: "utf8",
+  });
+  return { dir, bin, project, run, rows, assign, jobDetails };
+}
+
+test("orchestrate recovers an ACKed mention and an accepted POST, then sends only new thread context to the same session", async () => {
+  const { dir, project, run, rows } = orchestrateFixture();
   try {
-    installRunner(bin);
-    mkdirSync(project);
     expect(await run("crash", "codex")).toEqual({ code: 42, out: "", err: "" });
     expect(rows("posts.jsonl")).toHaveLength(0);
     expect(await run("recover", "codex")).toEqual({ code: 43, out: "", err: "" });
@@ -155,4 +173,130 @@ test("a live orchestrator resumes a held DM question once after an external jobs
     expect(prompts[0].prompt).toContain("actual text");
     expect(JSON.parse(readFileSync(join(dir, "posts.jsonl"), "utf8"))).toMatchObject({channel: "DROOM", text: "verified job 1"});
   } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 12_000);
+
+test.each(["criteria", "files"])("orchestrate posts one verified reply in the original thread after %s rework", async kind => {
+  const { dir, bin, project, assign, run, rows, jobDetails } = orchestrateFixture();
+  try {
+    const files = kind === "files";
+    assign(files
+      ? { goal: "Prepare inventory", mode: "write", checks: [{ path: "result.txt", contains: "ready" }] }
+      : { goal: "Report inventory", checks: [{ path: "inventory.txt" }], criteria: ["Count ready inventory"] }, "resumed-model");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: project, encoding: "utf8" }).trim();
+    if (files) {
+      symlinkSync(Bun.which("git")!, join(bin, "git"));
+      git("init", "--quiet");
+      git("-c", "user.name=Fixture", "-c", "user.email=test@localhost", "-c", "core.hooksPath=/dev/null",
+        "commit", "--no-gpg-sign", "--allow-empty", "-m", "base");
+    } else {
+      writeFileSync(join(project, "inventory.txt"), "ready");
+    }
+
+    expect(await run("verification", "codex", { enabled: true })).toEqual({ code: 0, out: "", err: "" });
+    const posts = rows("posts.jsonl");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ channel: "CPROJECT", thread_ts: "1000000000.000001" });
+    const calls = rows("calls");
+    expect(calls.filter(call => !call.reviewer).map(call => call.attempt)).toEqual([1, 2]);
+    if (files) {
+      expect(calls.filter(call => call.reviewer)).toHaveLength(0);
+      expect(posts[0].text).toContain("result.txt · ready 확인");
+      const revision = posts[0].text.match(/Git: ([0-9a-f]{40}) \(codex\/ein-task-/u)?.[1];
+      expect(revision).toBeDefined();
+      expect(git("show", revision + ":result.txt")).toBe("ready");
+      expect(existsSync(join(project, "result.txt"))).toBe(false);
+    } else {
+      expect(calls.filter(call => call.reviewer).map(call => [call.attempt, call.model, call.sandbox]))
+        .toEqual([[1, "resumed-model", "read-only"], [2, "resumed-model", "read-only"]]);
+      expect(posts[0].text).toBe("Verified project answer");
+      const details = jobDetails();
+      expect(details).toContain("Task Verification: approved (시도 2)");
+      expect(details).toContain("1차 rework");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 12_000);
+
+test("a fresh project-channel mention can get a conversational reply without starting a verified task", async () => {
+  const { dir, run, rows } = orchestrateFixture();
+  try {
+    writeFileSync(join(dir, "assignment.json"), JSON.stringify({ kind: "reply", text: "천만에요." }));
+    const result = await run("verification", "codex", { enabled: true }, "<@UBOT> 고마워");
+    using db = new Database(join(dir, "state.sqlite"), { readonly: true });
+    expect(db.query("SELECT status, project FROM jobs").all()).toEqual([{ status: "done", project: "ein" }]);
+    expect(result).toEqual({ code: 0, out: "", err: "" });
+    expect(rows("herdr.jsonl").filter(call => call.command === "agent prompt").map(call => call.role)).toEqual(["main"]);
+    expect(db.query("SELECT id FROM verified_tasks").all()).toEqual([]);
+    expect(rows("posts.jsonl").map(post => [post.channel, post.thread_ts, post.text])).toEqual([
+      ["CPROJECT", "1000000001.000001", "천만에요."],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 12_000);
+
+test("a fresh project-channel work request waits for verification before posting to its thread", async () => {
+  const { dir, run, rows, assign } = orchestrateFixture();
+  try {
+    assign({ goal: "Report inventory", criteria: ["Count ready inventory"] });
+    rmSync(join(dir, "continue"));
+    const execution = run("verification", "codex", { enabled: true }, "<@UBOT> report the inventory");
+    try {
+      await waitFor(() => rows("calls").some(call => !call.reviewer) || rows("posts.jsonl").length > 0, "inventory worker or reply");
+      expect(rows("posts.jsonl")).toEqual([]);
+    } finally {
+      writeFileSync(join(dir, "continue"), "");
+      expect(await execution).toEqual({ code: 0, out: "", err: "" });
+    }
+    using db = new Database(join(dir, "state.sqlite"), { readonly: true });
+    expect(db.query("SELECT json_extract(spec, '$.project') AS project, phase FROM verified_tasks").all())
+      .toEqual([{ project: "ein", phase: "approved" }]);
+    expect(rows("posts.jsonl").map(post => [post.channel, post.thread_ts, post.text])).toEqual([
+      ["CPROJECT", "1000000001.000001", "Verified project answer"],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 12_000);
+
+test("orchestrate returns an invalid verdict to the lead before replying to the thread", async () => {
+  const { dir, assign, run, rows } = orchestrateFixture();
+  try {
+    assign({ goal: "Report inventory", criteria: ["Count ready inventory"] });
+    const result = await run("verification", "codex", { enabled: true, verifierModel: "malformed-verifier" });
+    expect(result).toEqual({ code: 0, out: "", err: "" });
+    const review = rows("herdr.jsonl").find(turn => turn.verification === "review");
+    expect(review?.role).toBe("main");
+    expect(review?.prompt).toContain("Report inventory");
+    expect(review?.prompt).toContain("유효한 판정");
+    expect(rows("calls").map(call => call.reviewer)).toEqual([false, true, true]);
+    expect(rows("posts.jsonl").map(post => [post.channel, post.thread_ts, post.text])).toEqual([
+      ["CPROJECT", "1000000000.000001", "Inventory still needs review."],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 12_000);
+
+test("a verification planner can ask the owner an emoji choice before delegating", async () => {
+  const { dir, run, rows } = orchestrateFixture();
+  try {
+    const question = "Which inventory?";
+    writeFileSync(join(dir, "assignment.json"), JSON.stringify({
+      kind: "ask", question, choices: { mode: "single", options: ["Ready", "All"] },
+    }));
+    expect(await run("verification", "codex", { enabled: true })).toEqual({ code: 0, out: "", err: "" });
+    expect(rows("posts.jsonl").map(post => [post.channel, post.thread_ts, post.text])).toEqual([
+      ["CPROJECT", "1000000000.000001", question + "\n\n:one: Ready\n:two: All"],
+    ]);
+    using db = new Database(join(dir, "state.sqlite"), { readonly: true });
+    expect(db.query("SELECT status FROM jobs WHERE id = 1").get()).toEqual({ status: "waiting" });
+    expect(db.query("SELECT question, mode, expectedUser FROM slack_choice_prompts").get()).toEqual({
+      question, mode: "single", expectedUser: "UOWNER",
+    });
+    expect(db.query("SELECT id FROM verified_tasks").all()).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }, 12_000);

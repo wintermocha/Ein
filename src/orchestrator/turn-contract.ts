@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { choiceSpecSchema, MAX_SLACK_TEXT_LENGTH, sanitizeChoicePrompt } from "../slack/choice-spec";
+import { modelId } from "../config";
 import type { SessionRef } from "../herdr/runners";
+import { choiceSpecSchema, MAX_SLACK_TEXT_LENGTH, sanitizeChoicePrompt } from "../slack/choice-spec";
+import { projectTask } from "./task-spec";
 
 export class DispatchHold extends Error {}
 
@@ -9,7 +11,8 @@ export const ownerQuestion = z.strictObject({
 });
 
 export const turnResultSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("assign"), project: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("cancel") }),
+  z.strictObject({ kind: z.literal("assign"), project: z.string().min(1), task: projectTask.optional(), mainModel: modelId.optional() }),
   ownerQuestion.extend({
     choices: choiceSpecSchema.optional(),
   }).superRefine(({ question, choices }, ctx) => {
@@ -59,7 +62,32 @@ export type TurnRequest = {
   readonly projects: readonly string[];
   readonly canAssign: boolean;
   readonly canEscalate: boolean;
+  readonly canCancelPlan?: true;
+  readonly verification?: "plan" | "delegate" | "review";
 };
+
+export function unavailableDecision(request: TurnRequest, result: TurnResult): string | undefined {
+  switch (result.kind) {
+    case "cancel":
+      if (!request.canCancelPlan) return "Cancellation requires an owner response to a project plan.";
+      return;
+    case "assign":
+      if (!request.canAssign || request.role === "project" || !request.projects.includes(result.project)) {
+        return "Turn returned an unavailable project.";
+      }
+      if (request.verification && !result.task) return "Project delegation requires a goal and completion conditions.";
+      if (!request.verification && (result.task || result.mainModel)) return "Task Verification is disabled for this assignment.";
+      return;
+    case "reply":
+      if (request.verification === "plan") return "This project request must be delegated for verification.";
+      return;
+    case "escalate":
+      if (!request.canEscalate || request.role === "main") return "Turn returned an unavailable escalation.";
+      return;
+    case "ask": return;
+    default: return result satisfies never;
+  }
+}
 
 export type RunTurn = (
   request: TurnRequest,

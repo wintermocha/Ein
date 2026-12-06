@@ -82,12 +82,15 @@ export class SessionRouting {
       return { stage: "main", project: null };
     }
     const bound = this.queue.projectFor(job.conversation);
+    const channel = Object.entries(this.config.projects).find(([, p]) => p.channels.includes(job.channel))?.[0];
+    const defaultProject = bound ?? channel;
+    if (!explicit && defaultProject && this.config.taskVerification?.enabled) {
+      return { stage: "main", project: defaultProject };
+    }
     if (this.primary(job) || bound) {
       if (explicit) return this.routeProject(job, explicit);
-      if (bound && this.config.taskVerification?.enabled) return { stage: "main", project: bound };
       return { stage: "conversation", project: bound ?? null };
     }
-    const channel = Object.entries(this.config.projects).find(([, p]) => p.channels.includes(job.channel))?.[0];
     if (explicit && channel && explicit !== channel) return { stage: "main", project: null };
     const project = explicit ?? channel;
     if (project) return this.routeProject(job, project);
@@ -207,7 +210,7 @@ export class SessionRouting {
           next({ stage: "summary", project: this.queue.projectFor(job.conversation) ?? null,
             context: JSON.stringify({ project: target.project, result: result.text }) });
         } else {
-          if (target.stage === "main" && !this.primary(job) && !this.queue.projectFor(job.conversation)) {
+          if (target.stage === "main" && target.project === null && !this.primary(job) && !this.queue.projectFor(job.conversation)) {
             this.reserve(job, { stage: "conversation", project: null });
           }
           this.queue.answer(job.id, job.attempt, result.text);

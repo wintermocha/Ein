@@ -9,8 +9,9 @@ const channel = "CPROJECT";
 const rootTs = "1000000000.000001";
 const root = { ts: rootTs, user: "UDESIGN", text: "The rollout starts on Tuesday." };
 const prior = { thread_ts: rootTs, ts: "1000000000.000002", user: "UOPS", text: "Start with the blue cluster." };
-const mention = { thread_ts: rootTs, ts: "1000000001.000001", user: "UOWNER",
-  text: phase === "verification" ? "<@UBOT> project:ein report the inventory" : "<@UBOT> project:ein summarize the rollout" };
+const channelMention = process.env.FIXTURE_CHANNEL_MENTION;
+const mention = { ...(channelMention ? {} : { thread_ts: rootTs }), ts: "1000000001.000001", user: "UOWNER",
+  text: channelMention ?? (phase === "verification" ? "<@UBOT> project:ein report the inventory" : "<@UBOT> project:ein summarize the rollout") };
 const update = { thread_ts: rootTs, ts: "1000000001.000002", user: "UOPS", text: "Green is ready now." };
 const followup = { thread_ts: rootTs, ts: "1000000002.000001", user: "UOWNER", text: "What changed since then?" };
 const later = { thread_ts: rootTs, ts: "1000000002.000002", user: "UDESIGN", text: "A later decision." };

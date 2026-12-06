@@ -130,6 +130,8 @@ ein setup --confirm <사용자 ID> --task-verification on
 | 설정 키 | 기본값 | 설명 |
 | --- | --- | --- |
 | `taskVerification.enabled` | `false` | `ein slack delegate`와 `ein orchestrate`의 프로젝트 위임에 Task Runner 검수를 활성화합니다. |
+| `taskVerification.maxMinutes` | `null` | `ein slack delegate` 워커와 검수의 누적 활성 시간 상한(분). 대기 및 일시정지 시간은 제외합니다. |
+| `taskVerification.maxTokens` | `null` | `ein slack delegate` 최초 실행, 재작업, 검수 및 검수 재시도의 토큰 합계 상한입니다. |
 | `taskVerification.verifierRunner` | 메인 세션 상속 | `criteria` 검수를 고정할 실행기(`codex`, `claude`, `omo`)입니다. 생략하면 메인 세션을 따릅니다. |
 | `taskVerification.verifierModel` | 메인 모델 상속 | 검수에 사용할 모델 ID입니다. `verifierRunner` 없이 `verifierModel`만 지정하면 하위 호환을 위해 `codex` 모델 ID로 해석합니다. |
 
@@ -181,6 +183,7 @@ EOF
 | `memoryQuery` | 선택 | 문자열 (1~4,000자) | 지정한 `project`의 Sniffer 기억을 최대 8건 조회해 작업·검수 세션에 제공. **`project`와 `criteria`가 모두 있을 때만 사용 가능** |
 | `mode` | 선택 | `"read"` \| `"write"` (기본 `"read"`) | `"read"`는 대상 폴더에서 직접 읽기 전용으로 실행, `"write"`는 전용 Git worktree에서 수정 |
 | `checks` | 선택* | 배열 (최대 20개) | `{ "path": "상대/경로", "contains": "선택 문자열" }` 목록. 파일 존재 및 문자열 포함 여부 자동 검사 |
+| `maxMinutes` / `maxTokens` | 선택 | 양수(토큰은 정수) 또는 `null` | 이 작업의 추가 상한. config와 명세가 모두 지정하면 더 작은 값을 적용합니다. |
 | `criteria` | 선택* | 문자열 배열 (최대 20개) | Verifier Session이 근거와 답변을 대조해 판정할 정성 완료 기준 |
 
 \* **`checks`와 `criteria` 중 최소 하나는 반드시 포함해야 합니다.**
@@ -261,6 +264,16 @@ EOF
 
 `ein slack connect`에서 이관된 작업은 `Task Verification <ID> · <시도>차 · <목표>` 요약과 작업 브랜치(쓰기 작업일 때), 실패 사유를 원 요청 본문에 붙여 새 접수 번호로 아인의 수신함에 들어갑니다. 에이전트가 `ein slack reply <새 접수 번호>`로 답장해도 내부 발송 키는 원래 요청의 `attached:<원본 receipt>`를 사용하므로 같은 요청에 두 번 답장되지 않습니다.
 
+## 작업 제어와 이관 승인
+
+이 명령과 실행 예산은 `ein slack delegate`로 위임한 작업에 적용합니다. 연결한 폴더에서 `ein slack task pause <ID>`, `ein slack task resume <ID>`, `ein slack task cancel <ID>`를 실행합니다. Slack에서는 등록된 소유자(`ownerUser`)가 원래 DM 또는 스레드에서 `작업 일시정지 <ID>`, `작업 재개 <ID>`, `작업 취소 <ID>`를 보낼 수 있습니다. 해당 명령을 적용할 작업이 하나면 ID를 생략할 수 있습니다.
+
+A를 일시정지하면 워커나 검수기 프로세스 그룹의 정지를 확인한 뒤 B를 실행합니다. B가 실행 중일 때 A를 재개하면 B가 끝난 뒤 같은 프로세스를 이어갑니다. 사용자가 재개하거나 취소할 때까지 정지 상태와 작업 폴더를 보존합니다. 수신기를 재시작하면 살아 있던 워커는 정리됩니다. 이때 시작 전 대기 작업은 다시 대기열에 넣을 수 있고, 실행 도중 정지한 작업은 원래 프로세스를 확인할 수 없어 재개 미검증을 반환합니다.
+
+작업 출력과 쓰기용 worktree의 파일이 **15분** 동안 변하지 않으면 원래 대화에 경고합니다. **1시간** 동안 진전이 없거나 설정한 예산에 도달하면 실행을 멈추고 같은 대화에 이관 여부를 묻습니다. 소유자가 `작업 이관 승인 <ID>`를 보내야 메인 세션이 원래 요청·사유·작업 브랜치를 받습니다. `작업 이관 보류 <ID>`를 보내거나 응답을 미루면 작업은 승인 대기 상태를 유지합니다. 종료하려면 `작업 취소 <ID>`를 보냅니다.
+
+토큰 상한은 실행기가 사용량을 보고할 때마다 판정합니다. 사용량이 호출 끝에 보고되면 마지막 호출에서 상한을 넘을 수 있습니다. 보고가 빠지면 `usageStatus`가 `usage_unavailable`이 되고 `reportedTokens`에는 확인된 부분만 표시합니다. 활성 시간 상한과 무진전 감지는 계속 적용됩니다.
+
 ## 진행 상태와 검수 근거 확인 (`ein slack task status`)
 
 `ein slack connect`에서 위임 시 받은 작업 ID로 진행 단계, 시도별 결과, 검증 모델 판정, Slack 발송 상태를 JSON으로 조회할 수 있습니다.
@@ -308,7 +321,8 @@ ein slack task status <TASK_ID>
 
 | 필드 | 가능한 값 | 의미 |
 | --- | --- | --- |
-| `phase` | `pending`, `running`, `approved`, `escalated` | 작업의 현재 생애주기 상태 |
+| `phase` | `pending`, `running`, `paused`, `resume_pending`, `awaiting_approval`, `cancelling`, `cancelled`, `pause_unverified`, `cancel_unverified`, `approved`, `escalated` | 작업의 현재 생애주기 상태 |
+| `activeMs`, `tokens`, `usageStatus` | 누적 밀리초, 토큰 합계, 측정 상태 | 대기 시간을 제외한 실행량입니다. 전체 토큰을 확인할 수 없으면 `tokens`는 `null`입니다. |
 | `attempt` | `1` ~ `3` | 마지막으로 기록된 시도 번호 |
 | `revision` | 커밋 SHA 또는 `null` | `write` 작업에서 최종 승인된 커밋 해시 (`read` 작업은 `null`) |
 | `delivery` | `null`, `queued`, `sending`, `uncertain`, `checking`, `sent`, `held` | `DeliveryStore`의 Slack 발송 상태. `sent`면 게시 확인 완료, `held`면 수동 확인 필요(불확실한 발송은 발송기가 대화 기록과 대조) |
@@ -345,6 +359,5 @@ git worktree remove "${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>"
 ### 현재 알려진 제약
 
 - **동시 실행:** `ein slack connect`는 연결당 한 작업을 처리합니다. `ein orchestrate`에서는 같은 대화의 작업을 순서대로 처리하고 독립적인 대화는 기존 워커 동시 실행 한도 안에서 처리합니다.
-- **실행 중 취소 미지원:** 이미 위임된 백그라운드 작업을 중간에 취소하는 CLI 명령은 아직 없습니다.
 - **Antigravity 메인 세션:** Antigravity(`agy`)는 읽기 전용 Verifier 실행기로 직접 호출할 수 없으므로 `taskVerification.verifierRunner`를 `codex`, `claude`, `omo` 중 하나로 지정해야 합니다.
 - **worktree 수동 정리:** 완료되거나 이관된 쓰기 작업의 `${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>` 폴더는 결과 확인·반영을 위해 자동 삭제하지 않으므로 필요에 따라 `git worktree remove`로 정리하세요.

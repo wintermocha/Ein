@@ -1,66 +1,16 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
-import { realpathSync } from "node:fs";
-import { createInterface } from "node:readline";
-import type { Readable } from "node:stream";
-import { text } from "node:stream/consumers";
+import { realpathSync, watch, type FSWatcher } from "node:fs";
+import { guardWorker, signalGroup, terminateWorkerGroup, workerControl, WorkerCleanupError, type WorkerObserver } from "./worker-process";
+import { finalReply } from "./worker-output";
+export { WorkerCleanupError, groupHasExited, type WorkerObserver, type WorkerProcess } from "./worker-process";
 import { z } from "zod";
 import agentPrinciples from "../../docs/AGENT-PRINCIPLES.md" with { type: "text" };
 import { SetupError, type Runner } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
 import { orchestrationRunner, parseTask, taskUsage, type CodexEffort } from "./task-options";
 import { createTaskWorktree, reportTaskWorktree, worktreeCwd, worktreeEnvironment } from "./git-worktree";
-
-const textBlock = z.object({ type: z.literal("text"), text: z.string() });
-const codexItem = z.object({ type: z.literal("item.completed"),
-  item: z.object({ type: z.literal("agent_message"), text: z.string() }) });
-const omoMessage = z.object({ type: z.literal("message_end"), message: z.object({
-  role: z.literal("assistant"), stopReason: z.string(), content: z.array(z.unknown()),
-}) });
-const progressTypes = {
-  codex: new Set(["thread.started", "turn.started", "item.started", "item.updated", "item.completed", "turn.completed"]),
-  omo: new Set(["agent_start", "turn_start", "message_start", "message_update", "message_end",
-    "tool_execution_start", "tool_execution_update", "tool_execution_end", "turn_end", "agent_end"]),
-};
-const typedEvent = z.object({ type: z.string() });
-
-async function finalReply(runner: Runner, stream: Readable, onProgress: (type: string) => void) {
-  if (runner === "claude") return text(stream);
-  const lines = createInterface({ input: stream, crlfDelay: Infinity });
-  // Destroying the worker pipe after SIGKILL can emit close without end.
-  stream.once("close", () => lines.close());
-  let reply = "";
-  let completed = false;
-  for await (const line of lines) {
-    if (!line.trim()) continue;
-    let event: unknown;
-    try { event = JSON.parse(line); }
-    catch { throw new SetupError(`Invalid ${runner} task output.`); }
-    const parsed = typedEvent.safeParse(event);
-    if (!parsed.success) {
-      if (runner === "codex") throw new SetupError("Invalid codex task output.");
-      continue;
-    }
-    const { type } = parsed.data;
-    if (progressTypes[runner].has(type)) onProgress(type);
-    if (runner === "codex") {
-      if (type === "turn.failed") throw new SetupError("Codex task failed before completion.");
-      if (type === "turn.completed") completed = true;
-      const result = codexItem.safeParse(event);
-      if (result.success) reply = result.data.item.text;
-    } else {
-      const result = omoMessage.safeParse(event);
-      if (!result.success) continue;
-      const { stopReason, content } = result.data.message;
-      reply = stopReason === "stop" ? content.flatMap(block => {
-        const parsed = textBlock.safeParse(block);
-        return parsed.success ? [parsed.data.text] : [];
-      }).join("\n") : "";
-    }
-  }
-  return runner === "codex" && !completed ? "" : reply;
-}
 
 function durationMs(key: string, fallback: number): number {
   const raw = process.env[key];
@@ -72,6 +22,7 @@ function durationMs(key: string, fallback: number): number {
 }
 
 type WorkerRequest = {
+  readonly observer?: WorkerObserver;
   readonly purpose: "task" | "verification";
   readonly runner: Runner;
   readonly model: string | undefined;
@@ -83,7 +34,7 @@ type WorkerRequest = {
   readonly signal: AbortSignal;
 };
 
-async function workerArgs({ purpose, runner, model, effort, cwd, signal, access }: WorkerRequest, executable: string,
+async function workerArgs({ purpose, runner, model, effort, cwd, signal, access, observer }: WorkerRequest, executable: string,
   env: NodeJS.ProcessEnv): Promise<string[]> {
   const modelArgs = model ? ["--model", model] : [];
   const appendedPrompt = purpose === "task" ? ["--append-system-prompt", agentPrinciples] : [];
@@ -107,7 +58,7 @@ async function workerArgs({ purpose, runner, model, effort, cwd, signal, access 
         "--", purpose === "task" ? agentPrinciples : "-"];
     }
     case "claude": return ["--print", ...modelArgs, ...appendedPrompt, ...(access === "read" ? ["--tools", "Read,Grep,Glob"] : []),
-      "--output-format", "text", "--no-session-persistence", "--strict-mcp-config", "--safe-mode"];
+      ...(observer ? ["--verbose", "--output-format", "stream-json"] : ["--output-format", "text"]), "--no-session-persistence", "--strict-mcp-config", "--safe-mode"];
     case "omo": return ["--print", ...modelArgs, ...appendedPrompt, "--mode", "json", "--no-session", "--no-extensions",
       "--tools", access === "read" ? "read,grep,find,ls" : "read,bash,edit,write,grep,find,ls", "-"];
   }
@@ -143,11 +94,11 @@ export async function workerTask(args: string[]) {
 }
 
 export async function runWorker(request: WorkerRequest): Promise<string> {
-  const { runner, cwd, task, signal, access } = request;
+  const { runner, cwd, task, signal, access, observer } = request;
   signal.throwIfAborted();
-  const silenceMs = durationMs("EIN_TASK_SILENCE_MS", 15 * 60_000);
-  const timeoutMs = durationMs("EIN_TASK_TIMEOUT_MS", 60 * 60_000);
-  const executable = Bun.which(runner);
+  const silenceMs = observer ? undefined : durationMs("EIN_TASK_SILENCE_MS", 15 * 60_000);
+  const timeoutMs = observer ? undefined : durationMs("EIN_TASK_TIMEOUT_MS", 60 * 60_000);
+  const executable = Bun.which(runner, request.env?.PATH ? { PATH: request.env.PATH } : undefined);
   if (!executable) throw new SetupError(`Missing executable on PATH: ${runner}.`);
   const inheritedSession = /^(?:EIN_(?:SNIFFER_|AGENT_SESSION$)|SLACK_|CLAUDECODE$|CLAUDE_CODE_(?:SESSION|ENTRYPOINT|PARENT|SSE|REMOTE_SESSION)|CODEX_(?:THREAD|SESSION|PARENT|INTERNAL|APP_TOOLS_PIPE|TOOL_CALL|TASK_WORKSPACE)|(?:OMO|PI|SENPI)_(?:RPC|SESSION|PARENT|TASK|AGENT_ID))/;
   const env = Object.fromEntries(Object.entries(request.env ?? herdrEnvironment()).filter(([key]) => !inheritedSession.test(key)));
@@ -155,29 +106,37 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   if (access) delete env.EIN_CONFIG;
   const argv = await workerArgs(request, executable, env);
   signal.throwIfAborted();
-  const child = spawn(executable, argv, {
+  // Hold the worker until the independent crash guard is listening. EOF before the
+  // handshake makes this shell exit, including a receiver crash during startup.
+  const child = spawn(observer ? "/bin/sh" : executable, observer ? [
+    "-c", 'IFS= read -r ready && exec "$@"', "ein-worker", executable, ...argv,
+  ] : argv, {
     cwd: realpathSync(cwd), env,
     stdio: ["pipe", "pipe", "inherit"], detached: true,
   });
   const closed = once(child, "close").catch(() => {
     throw new SetupError(`Could not start the ${runner} worker. Check its executable on PATH.`);
   });
+  void closed.catch(() => {});
   // A CLI may exit before reading stdin, for example if it rejects an option.
   child.stdin.on("error", () => {});
-  child.stdin.end(task);
+  const guard = observer && child.pid ? guardWorker(child.pid) : undefined;
+  const interrupted = Promise.withResolvers<never>();
+  void interrupted.promise.catch(() => {});
+  const pid = child.pid;
+  // Descendants can keep stdout open after the group leader exits, including during a
+  // control transition. Reap them on exit so waiting for pipe EOF cannot strand them.
+  let terminating: Promise<void> | undefined;
+  const terminate = () => terminating ??= pid ? terminateWorkerGroup(pid) : Promise.resolve();
+  if (observer && pid) child.once("exit", () => { void terminate().catch(interrupted.reject); });
+  let output: Promise<string> | undefined;
+  let files: FSWatcher | undefined;
   let stopped: "cancelled" | "timeout" | undefined;
   let killed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  function kill(signal: NodeJS.Signals) {
-    if (child.pid === undefined) return;
-    try { process.kill(-child.pid, signal); }
-    catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
-    }
-  }
   function forceStop() {
     if (killed) return;
-    kill("SIGKILL");
+    if (child.pid) signalGroup(child.pid, "SIGKILL");
     killed = true;
     child.stdout.destroy();
     child.stdin.destroy();
@@ -185,7 +144,11 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   function stop(reason: "cancelled" | "timeout") {
     if (stopped) return;
     stopped = reason;
-    kill("SIGTERM");
+    if (observer) {
+      interrupted.reject(signal.reason);
+      return;
+    }
+    if (child.pid) signalGroup(child.pid, "SIGTERM");
     timer = setTimeout(forceStop, 1500);
   }
   const cancel = () => stop("cancelled");
@@ -200,29 +163,67 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
       : `no progress event for ${quiet}s (last: ${lastEvent})`;
     console.error(`Ein: ${runner} task running for ${elapsed}s; ${detail}.`);
   };
-  const silence = setTimeout(warn, silenceMs);
-  const deadline = setTimeout(() => stop("timeout"), timeoutMs);
+  const silence = silenceMs && setTimeout(warn, silenceMs);
+  const deadline = timeoutMs && setTimeout(() => stop("timeout"), timeoutMs);
   function progress(type: string) {
     lastActivity = performance.now();
     lastEvent = type;
-    silence.refresh();
+    if (silence) silence.refresh();
   }
   signal.addEventListener("abort", cancel, { once: true });
   if (signal.aborted) cancel();
   try {
-    const [[code, signal], reply] = await Promise.all([closed, finalReply(runner, child.stdout, progress)]);
-    if (stopped || code !== 0) throw new SetupError(`${runner} task failed (${signal ?? code}).`);
+    if (guard) await guard.ready;
+    signal.throwIfAborted();
+    if (observer && access === "write") {
+      files = watch(cwd, { recursive: true }, (_event, filename) => {
+        if (filename && !filename.split("/").some(name => name === ".git" || name === "node_modules")) observer.progress();
+      });
+      // Output remains observable if the OS loses the watch while a task is running.
+      files.on("error", () => files?.close());
+    }
+    if (observer && pid) observer.process(workerControl(child, pid, () => interrupted.reject(new WorkerCleanupError())));
+    child.stdin.end(observer ? "ready\n" + task : task);
+    output = finalReply(runner, child.stdout, progress, observer);
+    const result = Promise.all([closed, output]);
+    const [[code, exitSignal], reply] = guard
+      ? await Promise.race([result, interrupted.promise, guard.lost]) : await result;
+    if (stopped || code !== 0) throw new SetupError(`${runner} task failed (${exitSignal ?? code}).`);
     if (!reply.trim()) throw new SetupError(`${runner} returned no final reply.`);
     return reply;
   } catch (error) {
-    forceStop();
-    await closed;
+    if (!observer) {
+      forceStop();
+      await closed;
+    }
     if (stopped === "timeout") throw new SetupError(`${runner} task exceeded EIN_TASK_TIMEOUT_MS (${timeoutMs} ms).`);
     throw error;
   } finally {
     clearTimeout(timer);
-    clearTimeout(deadline);
-    clearTimeout(silence);
+    if (deadline) clearTimeout(deadline);
+    if (silence) clearTimeout(silence);
     signal.removeEventListener("abort", cancel);
+    files?.close();
+    if (observer) {
+      let confirmed = false;
+      try {
+        child.stdout.destroy();
+        child.stdin.destroy();
+        await terminate();
+        confirmed = true;
+        // Finish accounting any buffered events before the scheduler releases this task.
+        if (output) await Promise.allSettled([closed, output]);
+      } catch (cause) {
+        throw cause instanceof WorkerCleanupError ? cause : new WorkerCleanupError(cause);
+      } finally {
+        try {
+          if (guard) await guard.close(confirmed);
+        } catch (cause) {
+          throw new WorkerCleanupError(cause);
+        } finally {
+          if (confirmed) observer.process(undefined);
+        }
+      }
+    }
   }
 }

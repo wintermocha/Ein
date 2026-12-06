@@ -10,7 +10,7 @@ import type { TaskSpec } from "./task-spec";
 import { VerificationLedger, type VerificationTask } from "./verification-ledger";
 
 type Assignment = {
-  readonly spec: TaskSpec & { project: string };
+  readonly spec: Omit<TaskSpec, "maxMinutes" | "maxTokens"> & { project: string };
   readonly cwd: string;
   readonly worker: Runner;
   readonly main: MainSession;

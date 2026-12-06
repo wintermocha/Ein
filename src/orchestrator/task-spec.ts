@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { taskBudgetFields } from "./task-budget";
 
 const line = z.string().trim().min(1).max(4000);
 const path = z.string().min(1).max(512).refine(value =>
@@ -16,7 +17,7 @@ const fields = z.strictObject({
 const checksComplete = (s: z.infer<typeof fields>) =>
   s.checks.length + s.criteria.length > 0 && (!s.memoryQuery || s.criteria.length > 0);
 export const projectTask = fields.omit({ project: true }).refine(checksComplete);
-export const taskSpec = fields.refine(s => checksComplete(s) && (!s.memoryQuery || s.project !== undefined));
+export const taskSpec = fields.extend(taskBudgetFields).refine(s => checksComplete(s) && (!s.memoryQuery || s.project !== undefined));
 export type TaskSpec = z.infer<typeof taskSpec>;
 
 export const submission = z.strictObject({

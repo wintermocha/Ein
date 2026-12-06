@@ -38,11 +38,12 @@ function connect(cwd: string, ...args: string[]) {
 test.each([
   { channel: "CNEW", text: "Review this repository", args: ["--channel", "CNEW"] },
   { channel: "DDM", text: "project:tracker Review this repository", args: [] },
+  { channel: "COLD", text: "project:tracker Review this repository", args: [] },
 ])("project connect sends a request from $channel to the registered working directory", ({ channel, text, args }) => {
   const result = connect(project, "--id", "tracker", "--runner", "codex", ...args);
   expect(result.exitCode, result.stderr.toString()).toBe(0);
   const config = loadConfig(configFile);
-  const channels = channel === "CNEW" ? [channel] : [];
+  const channels = args.length ? [channel] : [];
   expect(JSON.parse(readFileSync(configFile, "utf8"))).toMatchObject({
     ...original, runner: "codex", watchChannels: [...original.watchChannels, ...channels],
     projects: { ...original.projects, tracker: { path: project } },
@@ -64,7 +65,7 @@ test.each([
       role: "main", memoryScope: null,
       verification: channel === "DDM" ? "plan" : "delegate",
     });
-    expect(request.projects).toEqual(channel === "DDM" ? ["tracker"] : expect.arrayContaining(["tracker"]));
+    expect(request.projects).toEqual(["tracker"]);
     routing.apply(job, target, request, { kind: "assign", project: "tracker",
       task: { goal: "Review the repository", mode: "read", checks: [{ path: "README.md" }], criteria: [] } });
     const assigned = state.jobs.get(job.id);
@@ -74,7 +75,7 @@ test.each([
     const next = routing.initial(followUp);
     expect(next.project).toBe("tracker");
     expect(routing.request(followUp, next, routing.reserve(followUp, next))).toMatchObject({
-      role: "main", verification: "delegate", projects: expect.arrayContaining(["old", "tracker"]),
+      role: "main", verification: "delegate", projects: ["tracker"],
     });
     const legacy = new SessionRouting(state.jobs, { ...config, taskVerification: { enabled: false } }, config.runner, neutral);
     expect(legacy.reserve(followUp, legacy.initial(followUp))).toMatchObject({ cwd: project, runner: "codex" });

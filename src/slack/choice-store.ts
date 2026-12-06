@@ -38,7 +38,7 @@ export type ChoiceReaction = {
   readonly reaction: string;
 };
 type ChoiceTarget = Pick<DeliveryStore, "queueDelivery"> & {
-  answer(prompt: ChoicePrompt, text: string, ts: string): boolean;
+  answer(prompt: ChoicePrompt, text: string, ts: string, singleOption?: string): boolean;
   catchUpText(prompt: ChoicePrompt): void;
 };
 
@@ -160,7 +160,10 @@ export class ChoiceStore {
     return this.db.transaction(() => {
       const current = this.pendingPrompt(prompt.id);
       if (!current || !this.allowsReaction(current.expectedUser)) return false;
-      if (!this.target.answer(current, formatChoiceSelection(current, selected), eventTs)) return false;
+      const [index] = selected;
+      const singleOption = current.mode === "single" && selected.length === 1 && index !== undefined
+        ? current.options[index] : undefined;
+      if (!this.target.answer(current, formatChoiceSelection(current, selected), eventTs, singleOption)) return false;
       this.db.query(`UPDATE slack_choice_prompts SET status = 'resolved', needsCatchup = 0, needsReconcile = 0,
         resolvedAt = ?, resolvedByKey = ?, selectedJson = ? WHERE id = ?`)
         .run(Date.now(), eventKey, JSON.stringify(selected), current.id);

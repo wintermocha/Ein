@@ -7,6 +7,41 @@ import { createHarness, timestamp } from "./fixtures/dispatch";
 const policy = { ownerUser: "UOWNER", botUser: "UBOT", blockedUsers: ["UBLOCKED"],
   watchChannels: ["CWEB"], otherUserReplyRate: { CWEB: 0 } };
 
+test.each([
+  { answer: "project:api", allowed: "api" },
+  { answer: "two", allowed: "api" },
+  { answer: "x", allowed: "web" },
+  { answer: "api", allowed: "web" },
+])("a scoped project turn only changes projects on an explicit owner selection ($answer)", async ({ answer, allowed }) => {
+  const h = createHarness(async request => {
+    if (request.attempt === 1) return {
+      kind: "ask", question: "Use project:api?",
+      choices: answer === "x" ? { mode: "yesno" } : { mode: "single", options: ["project:web", "project:api"] },
+    };
+    if (request.attempt === 3) return { kind: "ask", question: "Which branch?" };
+    return { kind: "reply", text: "Done" };
+  }, { verification: true });
+  try {
+    const channel = "CWEB";
+    const root = h.send("Check the repository", { channel });
+    await h.dispatcher.idle();
+    const posted = timestamp();
+    h.settle(posted);
+    if (answer === "two" || answer === "x") {
+      h.state.consume({ type: "reaction_added", user: policy.ownerUser, event_ts: timestamp(), reaction: answer,
+        item: { type: "message", channel, ts: posted }, item_user: policy.botUser }, policy);
+    } else {
+      h.send(answer, { channel, root });
+    }
+    await h.dispatcher.idle();
+    h.settle();
+    h.send("develop", { channel, root });
+    await h.dispatcher.idle();
+    expect(h.calls.map(turn => turn.projects)).toEqual([["web"], [allowed], [allowed]]);
+    expect(h.settle().map(delivery => delivery.text)).toEqual(["Done"]);
+  } finally { await h.close(); }
+});
+
 for (const [spec, emoji, selection, early] of [
   [{ mode: "single", options: ["green", "Bearer confidential"] }, "two", "2. Bearer [REDACTED]", true],
   [{ mode: "yesno" }, "x", "X (아니오)", false],

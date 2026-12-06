@@ -19,6 +19,7 @@ const requestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("ask"), receipt: z.string().min(1), question, choices: choiceSpecSchema }),
   z.strictObject({ kind: z.literal("recheck") }),
   z.strictObject({ kind: z.literal("delegate"), receipt: z.uuid(), spec: taskSpec, main: mainSession.optional() }),
+  z.strictObject({ kind: z.literal("task-control"), id: z.uuid(), action: z.enum(["cancel", "pause", "resume"]) }),
   z.strictObject({ kind: z.literal("task-status"), id: z.uuid() }),
 ]);
 export type SessionRequest = z.infer<typeof requestSchema>;

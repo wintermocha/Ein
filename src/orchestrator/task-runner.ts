@@ -6,7 +6,7 @@ import { submission, verdict } from "./task-spec";
 import { ownerQuestion } from "./turn-contract";
 import { inspectChecks, matchesSnapshot, projectMemory, snapshot, taskWorkspace, reviewWorkspace } from "./task-workspace";
 import type { VerificationEvidence, VerificationLedger, VerificationTask } from "./verification-ledger";
-import { runWorker } from "./worker-task";
+import { runWorker, WorkerCleanupError, type WorkerObserver } from "./worker-task";
 
 const maxAttempts = 3;
 const workerResult = submission.or(ownerQuestion);
@@ -18,7 +18,7 @@ function parseWorkerResult(value: string) {
 
 export class TaskRunner {
   constructor(private store: VerificationLedger, private config: Config, private wake: () => void,
-    private signal: AbortSignal, private main: MainSession) {}
+    private signal: AbortSignal, private main: MainSession, private controls?: WorkerObserver & { checkpoint(): Promise<void> }) {}
 
   async run(task: VerificationTask) {
     let cleanup: (() => Promise<void>) | undefined;
@@ -33,14 +33,18 @@ export class TaskRunner {
       const inputs = { request: redactCredentials(task.request), goal: task.spec.goal, criteria: task.spec.criteria, checks: task.spec.checks,
         memory, attempt: task.attempt, feedback: task.feedback };
       const output = await runWorker({ purpose: "task", runner: task.runner, model: sessionModel(task.runner, this.config.models),
-        access: task.spec.mode, cwd, signal: this.signal, task: [
+        access: task.spec.mode, cwd, signal: this.signal, ...(this.controls && { observer: this.controls }), task: [
           'On completion, return only JSON {"reply":"requester-facing reply in their language","evidence":["specific observations and artifact references"]}.',
           "Use the provided project memory when relevant. Never send Slack messages. Keep internal notes and credentials private.",
           "Work only on the assigned task and branch. Do not push, merge, switch branches or deliver externally.",
           'If an owner decision or approval is needed, leave that action pending and return only {"kind":"ask","question":"..."} instead of a completed result.',
           JSON.stringify(inputs),
         ].join("\n") });
+      await this.controls?.checkpoint();
+      this.signal.throwIfAborted();
       const revision = await snapshot(task, cwd, this.signal);
+      await this.controls?.checkpoint();
+      this.signal.throwIfAborted();
       const candidate = parseWorkerResult(output);
       receipt = { revision: revision || null, checks: [], ...(memory ? {
         memoryHash: createHash("sha256").update(memory).digest("hex"),
@@ -57,6 +61,8 @@ export class TaskRunner {
       cleanup = review.close;
       const evidence = await inspectChecks(review.cwd, task.spec.checks);
       receipt.checks = evidence;
+      await this.controls?.checkpoint();
+      this.signal.throwIfAborted();
       const failed = evidence.filter(item => !item.matched);
       if (failed.length) return this.rework(task, "자동 검사 실패: " + JSON.stringify(failed), receipt);
       const reference = revision ? "\nGit: " + revision + " (codex/ein-task-" + task.id + ")" : "";
@@ -73,15 +79,17 @@ export class TaskRunner {
           ...decision.findings.filter(f => !f.met).map(f => f.evidence)].join("\n"), receipt);
         reply = answer;
       }
-      if (!await matchesSnapshot(review.cwd, revision, this.signal) ||
-          JSON.stringify(await inspectChecks(review.cwd, task.spec.checks)) !== JSON.stringify(evidence)) {
-        return this.store.escalate(task.id, task.attempt, "검수 중 산출물이 변경됐습니다.", receipt);
-      }
+      const intact = await matchesSnapshot(review.cwd, revision, this.signal) &&
+        JSON.stringify(await inspectChecks(review.cwd, task.spec.checks)) === JSON.stringify(evidence);
+      await this.controls?.checkpoint();
       this.signal.throwIfAborted();
+      if (!intact) return this.store.escalate(task.id, task.attempt, "검수 중 산출물이 변경됐습니다.", receipt);
       const body = redactCredentials(reply + reference);
       if (body.length > 40_000) return this.store.escalate(task.id, task.attempt, "검수한 답변이 Slack 길이 제한을 넘었습니다.");
       this.store.approve(task, body, revision || null, receipt);
     } catch (error) {
+      if (error instanceof WorkerCleanupError) throw error;
+      if (!this.signal.aborted) await this.controls?.checkpoint();
       if (!this.signal.aborted) this.store.escalate(task.id, task.attempt,
         error instanceof SetupError ? error.message : "작업 환경 또는 검수 세션 실행에 실패했습니다. 작업 폴더와 실행기를 확인하세요.", receipt);
     } finally {
@@ -105,16 +113,20 @@ export class TaskRunner {
       JSON.stringify(inputs),
     ].join("\n");
     for (let attempt = 0; attempt < 2; attempt++) {
+      await this.controls?.checkpoint();
       this.signal.throwIfAborted();
       try {
-        const raw = await runWorker({ ...verifier, purpose: "verification", access: "read", cwd, signal: this.signal, task: prompt });
+        const raw = await runWorker({ ...verifier, purpose: "verification", access: "read", cwd, signal: this.signal, ...(this.controls && { observer: this.controls }), task: prompt });
+        await this.controls?.checkpoint();
+        this.signal.throwIfAborted();
         const result = verdict.parse(JSON.parse(raw));
         if (result.findings.length !== inputs.criteria.length ||
             !inputs.criteria.every((_, i) => result.findings.some(f => f.criterion === i)) ||
             (result.decision === "pass" && result.findings.some(f => !f.met)) ||
             (result.decision !== "pass" && !result.feedback)) throw new Error("Incomplete verdict");
         return result;
-      } catch {
+      } catch (error) {
+        if (error instanceof WorkerCleanupError) throw error;
         if (attempt === 1) throw new SetupError("Verifier Session에서 유효한 판정을 두 번 받지 못했습니다. 모델과 검수 근거를 확인하세요.");
       }
     }

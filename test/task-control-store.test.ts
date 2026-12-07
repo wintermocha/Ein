@@ -13,6 +13,42 @@ function delegate(inbox: AttachedInbox, text: string, threadTs: string | null = 
   return { id: inbox.tasks.delegate(receipt, spec, "/project", "codex"), receipt };
 }
 
+test("paused-exit handoff requires confirmed cleanup and settles a pending resume once", () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const { id } = delegate(inbox, "paused exit");
+  const task = inbox.tasks.claim()!;
+  const queued = delegate(inbox, "queued pause", null, "11.000001");
+  expect(inbox.tasks.setPaused(queued.id, "pending")).toBe(true);
+  expect(inbox.tasks.escalatePausedExit(queued.id, 1, "not a live exit")).toBe(false);
+  expect(inbox.tasks.status(queued.id).phase).toBe("paused");
+  inbox.tasks.setProcessGroup(id, 123);
+  expect(inbox.tasks.setPaused(id, "running")).toBe(true);
+  expect(inbox.tasks.setResumePending(id)).toBe(true);
+  expect(inbox.tasks.escalatePausedExit(id, task.attempt, "confirmed exit")).toBe(false);
+  expect(inbox.tasks.status(id)).toMatchObject({ phase: "resume_pending", attempts: [] });
+  inbox.tasks.setProcessGroup(id, null);
+  expect(inbox.tasks.escalatePausedExit(id, task.attempt, "confirmed exit")).toBe(true);
+  expect(inbox.tasks.escalatePausedExit(id, task.attempt, "duplicate")).toBe(false);
+  expect(inbox.tasks.claimResumed(id)).toBe(false);
+  expect(inbox.tasks.status(id)).toMatchObject({ phase: "escalated", pausedFrom: null, holdReason: null,
+    attempts: [{ outcome: "escalated", feedback: "confirmed exit" }] });
+  expect(inbox.claim(false)?.text).toContain("confirmed exit");
+});
+
+test("paused-exit handoff cannot replace cancellation already in progress", () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const { id } = delegate(inbox, "cancel paused exit");
+  inbox.tasks.claim();
+  expect(inbox.tasks.setPaused(id, "running")).toBe(true);
+  expect(inbox.tasks.beginCancel(id)).toBe(true);
+  expect(inbox.tasks.escalatePausedExit(id, 1, "cancel took priority")).toBe(false);
+  expect(inbox.tasks.cancelTask(id)).toBe(true);
+  expect(inbox.tasks.status(id)).toMatchObject({ phase: "cancelled", attempts: [] });
+});
+
+
 for (const phase of ["pending", "running"] as const) {
   test(`cancelling a ${phase} task delivers one cancellation and ignores a late completion`, () => {
     using db = new Database(":memory:", { strict: true });
@@ -262,4 +298,91 @@ test("the receiver retains its process group for a later verified cancellation",
   expect(restored.tasks.cancelTask(id)).toBe(true);
   expect(restored.tasks.processGroup(id)).toBeNull();
   expect(deliveries.claimDelivery(Date.now())?.id).toBe("attached:" + receipt);
+});
+
+test("recovery blocks orphan groups independently of task phase and session", () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const { id: paused } = delegate(inbox, "paused orphan");
+  const { id: running } = delegate(inbox, "running orphan");
+  expect(inbox.tasks.claim()?.id).toBe(paused);
+  inbox.tasks.setProcessGroup(paused, 10101);
+  inbox.tasks.setPaused(paused, "running");
+  expect(inbox.tasks.claim()?.id).toBe(running);
+  inbox.tasks.setProcessGroup(running, 20202);
+  expect(inbox.tasks.cleanupBlockers()).toEqual([]);
+
+  const other = new AttachedInbox(db, deliveries, "other");
+  other.tasks.recover(true);
+  expect(inbox.tasks.cleanupBlockers()).toEqual([]);
+  const restored = new AttachedInbox(db, deliveries, "lead");
+  restored.tasks.recover(true);
+  expect(restored.tasks.controlPhase(paused)).toBe("paused");
+  expect(restored.tasks.controlPhase(running)).toBe("escalated");
+  expect(other.tasks.cleanupBlockers()).toEqual([]);
+  const groups = restored.tasks.cleanupBlockers();
+  expect(groups).toHaveLength(2);
+  expect(groups).toContainEqual({ id: paused, processGroup: 10101 });
+  expect(groups).toContainEqual({ id: running, processGroup: 20202 });
+
+  other.tasks.confirmGroupExit(paused, 10101);
+  restored.tasks.confirmGroupExit(paused, 20202);
+  expect(restored.tasks.processGroup(paused)).toBe(10101);
+  restored.tasks.confirmGroupExit(paused, 10101);
+  restored.tasks.recover(true);
+  expect(restored.tasks.cleanupBlockers()).toEqual([{ id: running, processGroup: 20202 }]);
+  expect(restored.tasks.processGroup(paused)).toBeNull();
+  expect(restored.tasks.groupExitConfirmed(paused)).toBe(true);
+  expect(restored.tasks.controlPhase(paused)).toBe("paused");
+});
+
+test("a legacy unverified cancellation retains its request after exit until the owner cancels", () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const { id, receipt } = delegate(inbox, "unverified before upgrade");
+  expect(inbox.tasks.claim()?.id).toBe(id);
+  inbox.tasks.setProcessGroup(id, 30303);
+  inbox.tasks.cancellationUnverified(id);
+  db.exec(`DROP INDEX verified_cleanup;
+    ALTER TABLE verified_tasks DROP COLUMN groupCleanup;
+    ALTER TABLE verified_tasks DROP COLUMN processGroupBootId`);
+
+  const restored = new AttachedInbox(db, deliveries, "lead");
+  restored.tasks.recover(true);
+  expect(db.query("SELECT processGroupBootId FROM verified_tasks WHERE id = ?").get(id)).toEqual({ processGroupBootId: null });
+  expect(restored.tasks.cleanupBlockers()).toEqual([{ id, processGroup: 30303 }]);
+  restored.tasks.confirmGroupExit(id, 30303);
+  restored.tasks.confirmGroupExit(id, 30303);
+  restored.tasks.recover(true);
+  expect(restored.tasks.cleanupBlockers()).toEqual([]);
+  expect(restored.tasks.groupExitConfirmed(id)).toBe(true);
+  expect(restored.tasks.status(id)).toMatchObject({ phase: "cancel_unverified", holdReason: expect.stringContaining("작업 취소 " + id) });
+  expect(db.query("SELECT text FROM attached_inbox WHERE receipt = ?").get(receipt)).toEqual({ text: "unverified before upgrade" });
+  const warning = deliveries.claimDelivery(Date.now())!;
+  expect(warning.text).toContain("취소 미검증");
+  deliveries.settleDelivery(warning.id, { kind: "sent", ts: "21.0" });
+  expect(deliveries.claimDelivery(Date.now())).toBeNull();
+  expect(restored.tasks.cancelTask(id)).toBe(true);
+  expect(restored.tasks.cancelTask(id)).toBe(false);
+  const cancelled = deliveries.claimDelivery(Date.now())!;
+  expect(cancelled.id).toBe("attached:" + receipt);
+  deliveries.settleDelivery(cancelled.id, { kind: "sent", ts: "22.0" });
+  expect(deliveries.claimDelivery(Date.now())).toBeNull();
+});
+
+test("a failed Slack notice leaves the unverified group blocking dispatch", () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const { id } = delegate(inbox, "failed cleanup notice");
+  inbox.tasks.claim();
+  inbox.tasks.setProcessGroup(id, 40404);
+  inbox.tasks.blockProcessGroup(id, 50505);
+  expect(inbox.tasks.cleanupBlockers()).toEqual([]);
+  db.exec(`CREATE TRIGGER reject_warning BEFORE INSERT ON slack_deliveries
+    WHEN NEW.id LIKE 'task-cancel-unverified:%' BEGIN SELECT RAISE(ABORT, 'outbox write failure'); END;`);
+  expect(() => inbox.tasks.cancellationUnverified(id)).toThrow("outbox write failure");
+  expect(inbox.tasks.cleanupBlockers()).toEqual([{ id, processGroup: 40404 }]);
 });

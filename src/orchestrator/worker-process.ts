@@ -13,6 +13,7 @@ export class WorkerCleanupError extends SetupError {
 export type WorkerProcess = { readonly groupId: number; pause(): Promise<boolean>; resume(): Promise<boolean> };
 export type WorkerObserver = {
   process(control: WorkerProcess | undefined): void;
+  cleanupPending?(groupId: number): void;
   progress(): void;
   usage(tokens: number | null): void;
 };
@@ -56,11 +57,15 @@ export function workerControl(child: ChildProcess, groupId: number, onUncertain:
     try {
       if (await setState(pid, pause)) return true;
     } catch { /* A signal or the independent process-state check failed. */ }
-    if (!alive()) return false;
+    if (!alive()) {
+      // Descendants can outlive the leader after the group received SIGCONT.
+      onUncertain();
+      return false;
+    }
     // An unverified resume may have left the group running. Stop the task if its
     // original state cannot be restored either.
     try {
-      if (!await setState(pid, !pause) && alive()) onUncertain();
+      if (!await setState(pid, !pause)) onUncertain();
     } catch { onUncertain(); }
     return false;
   }

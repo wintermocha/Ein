@@ -246,6 +246,7 @@ test.each(["criteria", "files"])("orchestrate posts one verified reply in the or
     } else {
       expect(calls.filter(call => call.reviewer).map(call => [call.attempt, call.model, call.sandbox]))
         .toEqual([[1, "resumed-model", "read-only"], [2, "resumed-model", "read-only"]]);
+      expect(calls.find(call => call.reviewer && call.attempt === 1)?.warnings).toContainEqual(expect.stringContaining("테스트"));
       expect(posts[0].text).toBe("Verified project answer");
       const details = jobDetails();
       expect(details).toContain("Task Verification: approved (시도 2)");

@@ -100,7 +100,7 @@ export class DeliveryStore {
   }
 
   protected rejectQuestion(id: string, _reason: string): boolean {
-    return id.startsWith("attached-ask:");
+    return id.startsWith("attached-ask:") || id.startsWith("check-approval:");
   }
 
   settleDelivery(id: string, result: DeliverySettlement): void {

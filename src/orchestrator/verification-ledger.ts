@@ -1,8 +1,11 @@
 import type { Database } from "bun:sqlite";
+import { join } from "node:path";
+import { snifferEnvironment } from "../memory/sniffer";
 import { createHash, randomUUID } from "node:crypto";
 import { mainSession, type MainSession, type Runner } from "../config";
 import { redactCredentials } from "../redaction";
 import type { ProgressTransition } from "../slack/progress-store";
+import type { CheckEvidence } from "./task-checks";
 import { taskSpec, type TaskSpec } from "./task-spec";
 
 type Row = {
@@ -12,7 +15,8 @@ export type VerificationTask = Omit<Row, "spec"> & { spec: TaskSpec; request: st
 export type VerificationEvidence = {
   revision: string | null;
   memoryHash?: string;
-  checks: { path: string; matched: boolean; hash: string }[];
+  checks: CheckEvidence[];
+  skipped?: { command: string[]; reason: string }[];
   verifier?: { runner: Runner; model: string | null; decision: string; findings: { criterion: number; met: boolean; evidence: string }[] };
 };
 
@@ -114,7 +118,9 @@ export abstract class VerificationLedger {
       if (!row) return false;
       this.record(id, attempt, "escalated", reason, evidence);
       const spec = taskSpec.parse(JSON.parse(row.spec));
-      const artifact = spec.mode === "write" ? "\n작업 브랜치: codex/ein-task-" + id : "";
+      const artifact = this.session === "orchestrate"
+        ? (spec.mode === "write" ? "\n작업 브랜치: codex/ein-task-" + id : "")
+        : "\n전용 작업 폴더: " + join(snifferEnvironment().EIN_HOME, "task-worktrees", id);
       const context = "Task Verification " + id + " · " + attempt + "차 · " + spec.goal + artifact + "\n" + reason;
       this.requestReview(row.receipt, receipt, id, redactCredentials(context));
       return true;

@@ -18,6 +18,10 @@ test("paused-exit handoff requires confirmed cleanup and settles a pending resum
   const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
   const { id } = delegate(inbox, "paused exit");
   const task = inbox.tasks.claim()!;
+  const queued = delegate(inbox, "queued pause", null, "11.000001");
+  expect(inbox.tasks.setPaused(queued.id, "pending")).toBe(true);
+  expect(inbox.tasks.escalatePausedExit(queued.id, 1, "not a live exit")).toBe(false);
+  expect(inbox.tasks.status(queued.id).phase).toBe("paused");
   inbox.tasks.setProcessGroup(id, 123);
   expect(inbox.tasks.setPaused(id, "running")).toBe(true);
   expect(inbox.tasks.setResumePending(id)).toBe(true);
@@ -30,11 +34,6 @@ test("paused-exit handoff requires confirmed cleanup and settles a pending resum
   expect(inbox.tasks.status(id)).toMatchObject({ phase: "escalated", pausedFrom: null, holdReason: null,
     attempts: [{ outcome: "escalated", feedback: "confirmed exit" }] });
   expect(inbox.claim(false)?.text).toContain("confirmed exit");
-
-  const queued = delegate(inbox, "queued pause");
-  expect(inbox.tasks.setPaused(queued.id, "pending")).toBe(true);
-  expect(inbox.tasks.escalatePausedExit(queued.id, 1, "not a live exit")).toBe(false);
-  expect(inbox.tasks.status(queued.id).phase).toBe("paused");
 });
 
 test("paused-exit handoff cannot replace cancellation already in progress", () => {

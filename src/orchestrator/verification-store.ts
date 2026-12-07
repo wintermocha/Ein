@@ -65,6 +65,7 @@ export class VerificationStore extends TaskControlStore {
   }
 
   recover(enabled: boolean) {
+    this.recoverProcessGroups();
     // A receiver interruption may lose the final usage event of an in-flight worker or verifier.
     this.db.query(`UPDATE verified_tasks SET usageUnavailable = 1 WHERE session = ?
       AND (phase IN ('running','cancelling') OR (phase IN ('paused','resume_pending') AND pausedFrom = 'running'))`).run(this.session);

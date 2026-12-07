@@ -32,23 +32,21 @@ export function hasApprovals(reviews, head) {
   });
 }
 
-function validMergeSHA(pr) {
-  const merge = pr.merge_commit_sha;
-  return shaRE.test(merge ?? '') && merge !== pr.head?.sha && merge !== pr.base?.sha ? merge : null;
+function validHeadSHA(pr) {
+  const head = pr.head?.sha;
+  return shaRE.test(head ?? '') ? head : null;
 }
 
 export function observation(pr, reviews = []) {
   const base = pr.base?.ref;
-  const head = pr.head?.sha;
-  const merge = validMergeSHA(pr);
+  const head = validHeadSHA(pr);
   if (!Object.hasOwn(nameFor, base) || pr.base?.repo?.id !== repoID ||
-      pr.state !== 'open' || !Number.isSafeInteger(pr.number) || !merge) return null;
-  const eligible = pr.mergeable === true && pr.draft === false &&
-    shaRE.test(head ?? '') && shaRE.test(pr.base?.sha ?? '');
+      pr.state !== 'open' || !Number.isSafeInteger(pr.number) || !head) return null;
+  const eligible = pr.draft === false && shaRE.test(pr.base?.sha ?? '') && head !== pr.base?.sha;
   const pass = eligible && (base === 'main'
     ? pr.head?.repo?.id === repoID && pr.head?.ref === 'dev'
     : hasApprovals(reviews, head));
-  return { number: pr.number, base, sha: merge, head, baseSHA: pr.base?.sha, pass };
+  return { number: pr.number, base, sha: head, head, baseSHA: pr.base?.sha, pass };
 }
 
 export function plan(before, after) {
@@ -96,11 +94,11 @@ async function read(api) {
       if (pr.state !== 'open') continue;
       if (pr.base?.ref !== base) {
         if (pr.base?.repo?.id === repoID) {
-          const merge = validMergeSHA(pr);
-          if (merge) {
-            result.push({ number: pr.number, base, sha: merge, head: '', baseSHA: '', pass: false });
+          const head = validHeadSHA(pr);
+          if (head) {
+            result.push({ number: pr.number, base, sha: head, head: '', baseSHA: '', pass: false });
             if (Object.hasOwn(nameFor, pr.base?.ref)) {
-              result.push({ number: pr.number, base: pr.base.ref, sha: merge, head: '', baseSHA: '', pass: false });
+              result.push({ number: pr.number, base: pr.base.ref, sha: head, head: '', baseSHA: '', pass: false });
             }
           }
         }

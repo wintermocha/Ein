@@ -11,6 +11,8 @@ import { runWorker, WorkerCleanupError, type WorkerObserver } from "./worker-tas
 const maxAttempts = 3;
 const workerResult = submission.or(ownerQuestion);
 
+class PausedWorkerExit extends SetupError {}
+
 function parseWorkerResult(value: string) {
   try { return workerResult.parse(JSON.parse(value)); }
   catch { return undefined; }
@@ -18,7 +20,30 @@ function parseWorkerResult(value: string) {
 
 export class TaskRunner {
   constructor(private store: VerificationLedger, private config: Config, private wake: () => void,
-    private signal: AbortSignal, private main: MainSession, private controls?: WorkerObserver & { checkpoint(): Promise<void> }) {}
+    private signal: AbortSignal, private main: MainSession, private controls?: WorkerObserver & {
+      checkpoint(): Promise<void>;
+      workerEndedWhilePaused(): boolean;
+    }) {}
+
+  private async runObservedWorker(request: Parameters<typeof runWorker>[0]) {
+    const verifyPause = () => {
+      if (!this.signal.aborted && this.controls?.workerEndedWhilePaused()) {
+        const role = request.purpose === "verification" ? "검수기" : "워커";
+        throw new PausedWorkerExit(`일시정지 중 ${role}가 종료됐습니다. 같은 실행을 재개할 수 없어 메인 세션에 이관합니다.`);
+      }
+    };
+    let output: string;
+    try {
+      output = await runWorker(request);
+    } catch (error) {
+      // An unconfirmed cleanup must preserve the scheduler's existing safety hold.
+      if (!(error instanceof WorkerCleanupError)) verifyPause();
+      throw error;
+    }
+    // A process externally resumed and completed still cannot bypass owner resume.
+    verifyPause();
+    return output;
+  }
 
   async run(task: VerificationTask) {
     let cleanup: (() => Promise<void>) | undefined;
@@ -32,7 +57,7 @@ export class TaskRunner {
       const memory = redactCredentials(await projectMemory(task, this.signal));
       const inputs = { request: redactCredentials(task.request), goal: task.spec.goal, criteria: task.spec.criteria, checks: task.spec.checks,
         memory, attempt: task.attempt, feedback: task.feedback };
-      const output = await runWorker({ purpose: "task", runner: task.runner, model: sessionModel(task.runner, this.config.models),
+      const output = await this.runObservedWorker({ purpose: "task", runner: task.runner, model: sessionModel(task.runner, this.config.models),
         access: task.spec.mode, cwd, signal: this.signal, ...(this.controls && { observer: this.controls }), task: [
           'On completion, return only JSON {"reply":"requester-facing reply in their language","evidence":["specific observations and artifact references"]}.',
           "Use the provided project memory when relevant. Never send Slack messages. Keep internal notes and credentials private.",
@@ -89,6 +114,10 @@ export class TaskRunner {
       this.store.approve(task, body, revision || null, receipt);
     } catch (error) {
       if (error instanceof WorkerCleanupError) throw error;
+      if (error instanceof PausedWorkerExit) {
+        if (!this.signal.aborted) this.store.escalatePausedExit(task.id, task.attempt, error.message, receipt);
+        return;
+      }
       if (!this.signal.aborted) await this.controls?.checkpoint();
       if (!this.signal.aborted) this.store.escalate(task.id, task.attempt,
         error instanceof SetupError ? error.message : "작업 환경 또는 검수 세션 실행에 실패했습니다. 작업 폴더와 실행기를 확인하세요.", receipt);
@@ -116,7 +145,7 @@ export class TaskRunner {
       await this.controls?.checkpoint();
       this.signal.throwIfAborted();
       try {
-        const raw = await runWorker({ ...verifier, purpose: "verification", access: "read", cwd, signal: this.signal, ...(this.controls && { observer: this.controls }), task: prompt });
+        const raw = await this.runObservedWorker({ ...verifier, purpose: "verification", access: "read", cwd, signal: this.signal, ...(this.controls && { observer: this.controls }), task: prompt });
         await this.controls?.checkpoint();
         this.signal.throwIfAborted();
         const result = verdict.parse(JSON.parse(raw));
@@ -126,7 +155,7 @@ export class TaskRunner {
             (result.decision !== "pass" && !result.feedback)) throw new Error("Incomplete verdict");
         return result;
       } catch (error) {
-        if (error instanceof WorkerCleanupError) throw error;
+        if (error instanceof WorkerCleanupError || error instanceof PausedWorkerExit) throw error;
         if (attempt === 1) throw new SetupError("Verifier Session에서 유효한 판정을 두 번 받지 못했습니다. 모델과 검수 근거를 확인하세요.");
       }
     }

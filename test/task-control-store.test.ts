@@ -309,10 +309,13 @@ test("a legacy unverified cancellation retains its request after exit until the 
   expect(inbox.tasks.claim()?.id).toBe(id);
   inbox.tasks.setProcessGroup(id, 30303);
   inbox.tasks.cancellationUnverified(id);
-  db.exec("DROP INDEX verified_cleanup; ALTER TABLE verified_tasks DROP COLUMN groupCleanup");
+  db.exec(`DROP INDEX verified_cleanup;
+    ALTER TABLE verified_tasks DROP COLUMN groupCleanup;
+    ALTER TABLE verified_tasks DROP COLUMN processGroupBootId`);
 
   const restored = new AttachedInbox(db, deliveries, "lead");
   restored.tasks.recover(true);
+  expect(db.query("SELECT processGroupBootId FROM verified_tasks WHERE id = ?").get(id)).toEqual({ processGroupBootId: null });
   expect(restored.tasks.cleanupBlockers()).toEqual([{ id, processGroup: 30303 }]);
   restored.tasks.confirmGroupExit(id, 30303);
   restored.tasks.confirmGroupExit(id, 30303);

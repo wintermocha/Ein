@@ -16,7 +16,7 @@ if ((await Bun.file("state.txt").text()) === "incomplete") process.exit(1);
 const proposed = ["check-state", "--verify"];
 
 const commandTest = process.platform === "darwin" ? test : test.skip;
-commandTest.each(["investigation", "edit", "denial"])("%s checks its snapshot according to the owner’s decision", async kind => {
+commandTest.each(["investigation", "edit", "denial", "paused check exit"])("%s checks its snapshot according to the owner’s decision", async kind => {
   const { folder, bin, configFile, success, connect } = sessionFixture("Verify the project", { FIXTURE_MANUAL_EVENTS: "1" });
   const project = join(folder, "project");
   mkdirSync(project);
@@ -31,7 +31,13 @@ commandTest.each(["investigation", "edit", "denial"])("%s checks its snapshot ac
   }
   const config = JSON.parse(readFileSync(configFile, "utf8"));
   writeFileSync(configFile, JSON.stringify({ ...config, projects: { sample: { path: project } }, taskVerification: { enabled: true } }));
-  writeFileSync(join(bin, "check-state"), checkProgram, { mode: 0o700 });
+  const pausedCheck = `#!${process.execPath}
+import { renameSync } from "node:fs";
+await Bun.write("check.pid.tmp", String(process.pid));
+renameSync("check.pid.tmp", "check.pid");
+await Bun.sleep(30000);
+`;
+  writeFileSync(join(bin, "check-state"), kind === "paused check exit" ? pausedCheck : checkProgram, { mode: 0o700 });
   writeFileSync(join(bin, "codex"), `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
@@ -68,6 +74,28 @@ console.log(JSON.stringify({type:"turn.completed"}));
     expect(pending.commandApproval.command).toEqual(proposed);
     receiver.child.send({ id: "grant", event: { type: "message", user: "UOWNER", ts: "1810000090.000000", thread_ts: first.thread,
       text: (kind === "denial" ? "작업 검수 거절 " : "작업 검수 항상 허용 ") + approvalId } });
+    if (kind === "paused check exit") {
+      const reviews = join(folder, ".ein", "task-worktrees");
+      const markers = new Bun.Glob("review-*/check.pid");
+      const deadline = AbortSignal.timeout(4000);
+      let marker;
+      while (!(marker = [...markers.scanSync({ cwd: reviews, absolute: true })][0])) {
+        deadline.throwIfAborted();
+        await Bun.sleep(20);
+      }
+      const pid = Number(readFileSync(marker, "utf8"));
+      expect(Number.isSafeInteger(pid) && pid > 1).toBe(true);
+      await success(["slack", "task", "pause", id]);
+      expect(JSON.parse(await success(["slack", "task", "status", id])).phase).toBe("paused");
+      process.kill(pid, "SIGKILL");
+      const handoff = readTurn(await success(["slack", "next", "--session", "lead"]));
+      expect(handoff.message).toContain("일시정지");
+      expect(JSON.parse(await success(["slack", "task", "status", id]))).toMatchObject({
+        phase: "escalated", attempts: [{ attempt: 1, outcome: "escalated" }],
+      });
+      expect(() => process.kill(pid, 0)).toThrow();
+      return;
+    }
     await receiver.complete();
     if (kind === "denial") {
       const review = readTurn(await success(["slack", "next", "--session", "lead"]));

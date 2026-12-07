@@ -72,13 +72,23 @@ test.skipIf(process.platform !== "darwin")("limits combined process output and r
 test.skipIf(process.platform !== "darwin")("cancelling a running check also stops descendants before releasing the review directory", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "ein-abort-check-"));
   const controller = new AbortController();
+  const lifecycle: string[] = [];
+  let group: number | undefined;
   const child = "setTimeout(()=>require('node:fs').writeFileSync('escaped','ran'),400)";
   const script = "require('node:child_process').spawn(process.execPath,['-e',process.argv[1]],{stdio:'ignore'});" +
     "console.log('ready');setInterval(()=>{},500)";
   try {
     const done = runCommandCheck(cwd, { command: [process.execPath, "-e", script, child] }, controller.signal,
-      { process() {}, progress: () => controller.abort(), usage() {} });
+      {
+        process(control) {
+          if (control) group = control.groupId;
+          lifecycle.push(control ? "running" : "exited");
+        },
+        cleanupPending(pid) { if (pid === group) lifecycle.push("stopping"); },
+        progress: () => controller.abort(), usage() {},
+      });
     await expect(done).rejects.toThrow();
+    expect(lifecycle).toEqual(["running", "stopping", "exited"]);
     await Bun.sleep(600);
     expect(await Bun.file(join(cwd, "escaped")).exists()).toBe(false);
   } finally { await rm(cwd, { recursive: true, force: true }); }

@@ -43,7 +43,7 @@ async function rootDependencyInputs(cwd: string) {
     if (missingFile(error)) return undefined;
     throw error;
   });
-  if (manifest === undefined) return { declared: false, localPaths: [] };
+  if (manifest === undefined) return { declared: false, localPaths: [], needsProjectLinks: false };
   const invalidManifest = "검수 리비전의 의존성 명세(package.json)를 읽을 수 없습니다.";
   let pkg: unknown;
   try { pkg = JSON.parse(manifest); }
@@ -60,7 +60,9 @@ async function rootDependencyInputs(cwd: string) {
     localPaths.push(path ? ":(literal)" + path : ".");
   }
   const workspaces = isRecord(pkg.workspaces) ? pkg.workspaces.packages : pkg.workspaces;
-  return { declared: specs.length > 0 || (Array.isArray(workspaces) && workspaces.length > 0), localPaths };
+  const hasWorkspaces = Array.isArray(workspaces) && workspaces.length > 0;
+  const needsProjectLinks = hasWorkspaces || specs.some(spec => typeof spec === "string" && spec.startsWith("link:"));
+  return { declared: specs.length > 0 || hasWorkspaces, localPaths, needsProjectLinks };
 }
 
 /** Return true when the runner must obtain approval and install from this revision's Bun lock. */
@@ -73,7 +75,8 @@ export async function reviewDependencies(workspace: string, cwd: string, revisio
     "--", ...dependencyPaths, ...inputs.localPaths], signal);
   const changed = !base || Boolean(changes);
   // Older snapshots have no trailer; their captured tree is still usable for identical inputs.
-  if (!changed && (state === "imported" || !state) && await installDependencies(workspace, cwd, signal)) return false;
+  if (!changed && (state === "imported" || !state) &&
+      await installDependencies(workspace, cwd, signal, inputs.needsProjectLinks)) return false;
 
   const files = await git(cwd, ["ls-files", "-z", "--", ...globPaths(["package.json"]), ...lockPaths], signal);
   const paths = files.split("\0").filter(Boolean);

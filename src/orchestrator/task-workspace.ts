@@ -87,6 +87,7 @@ export async function taskWorkspace(task: VerificationTask, signal: AbortSignal,
           await git(root, ["update-ref", "-d", "refs/heads/codex/ein-task-" + task.id, startingHead]);
           await rm(cwd + ".base-tree", { force: true });
           await rm(cwd + ".dependencies", { recursive: true, force: true });
+          await rm(cwd + ".dependency-links", { force: true });
           throw error;
         }
       }
@@ -111,10 +112,10 @@ export async function snapshot(task: VerificationTask, cwd: string, signal: Abor
   if (readsOriginal(task)) return "";
   if (await exists(cwd + ".snapshots")) return freezeFiles(cwd, signal);
   await checkBranch(task, cwd, signal);
-  if (!task.receipt.startsWith("job:")) await checkWorkspaceLinks(cwd, signal);
   const dependencies = await exists(cwd + ".dependencies");
   const installation = task.receipt.startsWith("job:") ? undefined : await dependencySnapshot(cwd, dependencies, signal);
   const excludeModules = installation?.exclude ?? dependencies;
+  if (installation) await checkWorkspaceLinks(cwd, signal, excludeModules);
   if (excludeModules) await git(cwd, ["rm", "--cached", "--ignore-unmatch", "-rf", "--", "node_modules"], signal);
   await stageWorkspace(cwd, excludeModules, signal);
   await git(cwd, [...commitIdentity, "commit",

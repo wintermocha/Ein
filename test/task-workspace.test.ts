@@ -105,6 +105,52 @@ test("Git workers import working files and command copies preserve installed dep
   } finally { await clean.close?.(); }
 }));
 
+test("installed project links resolve inside the worker and the pinned command checkout", () => fixture(async (root, task, signal) => {
+  await git(root, ["init", "--quiet"]);
+  await writeFile(join(root, ".gitignore"), "node_modules/\n.ein/\n");
+  await writeFile(join(root, "package.json"), JSON.stringify({
+    name: "fixture", workspaces: ["packages/*"], dependencies: { linked: "link:./local-lib" },
+  }));
+  for (const [dir, name] of [["packages/shared", "@fixture/shared"], ["local-lib", "linked"]] as const) {
+    await mkdir(join(root, dir), { recursive: true });
+    await writeFile(join(root, dir, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+    await writeFile(join(root, dir, "value"), "original");
+  }
+  await mkdir(join(root, "node_modules/@fixture"), { recursive: true });
+  await mkdir(join(root, "node_modules/.bin"));
+  await symlink("../@fixture/shared/value", join(root, "node_modules/.bin/read-value"));
+  await symlink("../../packages/shared", join(root, "node_modules/@fixture/shared"));
+  await symlink("../local-lib", join(root, "node_modules/linked"));
+  await symlink("../.git", join(root, "node_modules", "private-link"));
+  await git(root, ["add", "."]);
+  await git(root, ["-c", "user.name=Fixture", "-c", "user.email=test@localhost", "commit", "-qm", "base"]);
+  const workspace = await taskWorkspace(task, signal);
+  const shared = "node_modules/@fixture/shared";
+  const linked = "node_modules/linked";
+  expect(await realpath(join(workspace, shared))).toBe(join(workspace, "packages/shared"));
+  expect(await realpath(join(workspace, linked))).toBe(join(workspace, "local-lib"));
+  await expect(access(join(workspace, "node_modules/private-link"))).rejects.toThrow();
+  await writeFile(join(workspace, shared, "value"), "reviewed");
+  const revision = await snapshot(task, workspace, signal);
+  await writeFile(join(workspace, shared, "value"), "later worker edit");
+  await rm(join(root, "local-lib"), { recursive: true });
+  const review = await reviewWorkspace(workspace, revision, signal, true);
+  try {
+    expect(review.requiresBunInstall).toBe(false);
+    expect(await realpath(join(review.cwd, shared))).toBe(join(review.cwd, "packages/shared"));
+    expect(await realpath(join(review.cwd, linked))).toBe(join(review.cwd, "local-lib"));
+    expect(await readFile(join(review.cwd, shared, "value"), "utf8")).toBe("reviewed");
+    expect(await readFile(join(review.cwd, "node_modules/.bin/read-value"), "utf8")).toBe("reviewed");
+    expect(await readFile(join(review.cwd, linked, "value"), "utf8")).toBe("original");
+  } finally { await review.close?.(); }
+  await rm(join(workspace, "packages/shared/value"));
+  const removed = await snapshot(task, workspace, signal);
+  await expect(reviewWorkspace(workspace, removed, signal, true)).rejects.toThrow(/의존성 링크/u);
+  // A cache captured by an older runner cannot reconstruct missing project links on resume.
+  await rm(workspace + ".dependency-links");
+  await expect(reviewWorkspace(workspace, revision, signal, true)).rejects.toThrow(/잠금/u);
+}));
+
 async function installLocalRelease(cwd: string, version: string) {
   await writeFile(join(cwd, "package.json"), JSON.stringify({
     name: "fixture", dependencies: { "fixture-dep": "file:./" + version },

@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
-import { expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../src/config";
@@ -16,12 +16,26 @@ import { DeliveryStore } from "../src/slack/delivery-store";
 
 const config: Config = { team: "TTEST", appId: "AEIN", botUser: "UBOT", ownerUser: "UOWNER",
   blockedUsers: [], watchChannels: [], otherUserReplyRate: {}, projects: {}, stateFile: ":memory:" };
+let project: string;
+let previousHome: string | undefined;
+beforeAll(() => {
+  project = realpathSync(mkdtempSync(join(tmpdir(), "ein-scheduler-project-")));
+  config.projects.fixture = { path: project, channels: [] };
+  previousHome = process.env.EIN_HOME;
+  process.env.EIN_HOME = join(project, ".ein");
+});
+afterAll(() => {
+  if (previousHome === undefined) delete process.env.EIN_HOME;
+  else process.env.EIN_HOME = previousHome;
+  rmSync(project, { recursive: true, force: true });
+});
+
 const answer = JSON.stringify({ kind: "ask", question: "Continue?" });
 
 function delegate(inbox: AttachedInbox, goal: string) {
   const receipt = inbox.enqueue({ key: goal, channel: "DROOM", threadTs: null, text: goal });
   expect(inbox.claim(false)?.receipt).toBe(receipt);
-  return inbox.tasks.delegate(receipt, taskSpec.parse({ goal, criteria: ["done"] }), process.cwd(), "codex");
+  return inbox.tasks.delegate(receipt, taskSpec.parse({ project: "fixture", goal, criteria: ["done"] }), project, "codex");
 }
 
 function group() {

@@ -4,7 +4,7 @@ import { recheckHeldDelivery } from "../orchestrator/job-recheck";
 import { checkReceiverIdentity, hasPrivateStateFile } from "../state-file";
 
 type Destination = { readonly session: string } | { readonly cwd: string };
-const nothingHeld = "재확인할 선택지 질문이 없습니다.";
+const nothingHeld = "재확인할 질문이 없습니다.";
 
 export async function recheckAttachedQuestions(config: Config, destination: Destination, signal: AbortSignal): Promise<string> {
   if (!hasPrivateStateFile(config.stateFile)) return nothingHeld;
@@ -12,7 +12,7 @@ export async function recheckAttachedQuestions(config: Config, destination: Dest
   db.exec("PRAGMA busy_timeout = 200");
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name = 'slack_choice_prompts'").get()) return nothingHeld;
   checkReceiverIdentity(db, config.team, config.botUser);
-  const held = `SELECT id, conversation FROM slack_deliveries WHERE id GLOB 'attached-ask:*'
+  const held = `SELECT id, conversation FROM slack_deliveries WHERE (id GLOB 'attached-ask:*' OR id GLOB 'check-approval:*')
     AND status = 'held' AND terminal = 0`;
   const rows = "session" in destination
     ? db.query<{ id: string; conversation: string }, [string]>(held + " AND conversation = ? ORDER BY seq").all(destination.session)
@@ -31,6 +31,6 @@ export async function recheckAttachedQuestions(config: Config, destination: Dest
     retryAt = Math.max(retryAt, due ?? 0);
     if (db.query("SELECT 1 FROM slack_deliveries WHERE id = ? AND status = 'sent'").get(row.id)) sent++;
   }
-  return `선택지 질문 게시 확인 ${sent}건, 보류 ${rows.length - sent}건.` +
+  return `질문 게시 확인 ${sent}건, 보류 ${rows.length - sent}건.` +
     (retryAt > Date.now() ? ` ${Math.ceil((retryAt - Date.now()) / 1000)}초 후 재확인하세요.` : "");
 }

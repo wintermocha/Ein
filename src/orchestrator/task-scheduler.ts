@@ -90,7 +90,7 @@ export class TaskScheduler {
     };
     const runner = new TaskRunner(this.store, this.config, this.wake, signal, this.main, {
       ...observer, checkpoint,
-      // In the runner this is checked only after runWorker settles, never while
+      // In the runner this is checked only after an observed process settles, never while
       // stopping. The observer drops the handle only after group exit is verified.
       workerEndedWhilePaused: () => live.gate !== undefined && live.worker === undefined,
     });

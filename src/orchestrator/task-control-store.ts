@@ -11,7 +11,7 @@ import { VerificationLedger } from "./verification-ledger";
 const phasesByAction = new Map<string, string[]>([
   ["pause", ["pending", "running"]],
   ["resume", ["paused"]],
-  ["cancel", ["pending", "running", "paused", "resume_pending", "awaiting_approval", "cancel_unverified", "pause_unverified"]],
+  ["cancel", ["pending", "running", "paused", "resume_pending", "awaiting_approval", "awaiting_command", "cancel_unverified", "pause_unverified"]],
   ["confirm", ["awaiting_approval"]],
 ]);
 
@@ -150,7 +150,7 @@ export abstract class TaskControlStore extends VerificationLedger {
   beginCancel(id: string): boolean {
     return this.db.transaction(() => {
       const changed = this.db.query(`UPDATE verified_tasks SET phase = 'cancelling' WHERE session = ? AND id = ?
-        AND phase IN ('pending','running','paused','resume_pending','awaiting_approval','cancel_unverified','pause_unverified')`)
+        AND phase IN ('pending','running','paused','resume_pending','awaiting_approval','awaiting_command','cancel_unverified','pause_unverified')`)
         .run(this.session, id).changes === 1;
       if (changed) this.withdrawConfirmation(id);
       return changed;
@@ -164,7 +164,7 @@ export abstract class TaskControlStore extends VerificationLedger {
       const reason = this.groupExitConfirmed(id) ? confirmedExitNotice(id) : "취소 미검증: 하위 프로세스 그룹의 종료를 확인할 수 없습니다.";
       const row = this.db.query<{receipt: string}, [string, string, string]>(
         `UPDATE verified_tasks SET phase = 'cancel_unverified', holdReason = ?
-          WHERE session = ? AND id = ? AND phase IN ('cancelling','running','paused','resume_pending','awaiting_approval','pause_unverified') RETURNING receipt`).get(reason, this.session, id);
+          WHERE session = ? AND id = ? AND phase IN ('cancelling','running','paused','resume_pending','awaiting_approval','awaiting_command','pause_unverified') RETURNING receipt`).get(reason, this.session, id);
       if (!row) return false;
       this.withdrawConfirmation(id);
       this.notify(row.receipt, "task-cancel-unverified:" + id, `작업 ${id} · ${reason}`);
@@ -177,7 +177,7 @@ export abstract class TaskControlStore extends VerificationLedger {
     return this.db.transaction(() => {
       const row = this.db.query<{receipt: string}, [string, string]>(`UPDATE verified_tasks SET phase = 'cancelled', pausedFrom = NULL, holdReason = NULL,
         processGroup = NULL, processGroupBootId = NULL, groupCleanup = NULL
-        WHERE session = ? AND id = ? AND (phase IN ('pending','running','paused','resume_pending','awaiting_approval','cancelling','pause_unverified')
+        WHERE session = ? AND id = ? AND (phase IN ('pending','running','paused','resume_pending','awaiting_approval','awaiting_command','cancelling','pause_unverified')
         OR (phase = 'cancel_unverified' AND (processGroup IS NOT NULL OR groupCleanup = 'exited')))
         RETURNING receipt`).get(this.session, id);
       if (!row) return false;
@@ -191,7 +191,8 @@ export abstract class TaskControlStore extends VerificationLedger {
 
   private withdrawConfirmation(id: string) {
     this.db.query(`UPDATE slack_deliveries SET status = 'held', terminal = 1, text = NULL, reason = 'task_cancelled'
-      WHERE id = ? AND status = 'queued'`).run("task-confirm:" + id);
+      WHERE status = 'queued' AND (id = ? OR id IN (SELECT 'check-approval:' || id
+        FROM command_requests WHERE task = ? AND decision = 'waiting'))`).run("task-confirm:" + id, id);
   }
 
   holdForApproval(id: string, reason: string): boolean {
@@ -225,11 +226,14 @@ export abstract class TaskControlStore extends VerificationLedger {
     const phases = phasesByAction.get(action);
     if (!phases) return [];
     const rows = this.db.query<{id: string; messageTs: string | null; slackTs: string | null},
-      [string, string, string | null, string | null, string | null, ...string[]]>(`SELECT t.id, i.messageTs, q.slackTs
+      [string, string, string, string | null, string | null, string | null, string | null, ...string[]]>(`SELECT t.id, i.messageTs, q.slackTs
       FROM verified_tasks t JOIN attached_inbox i ON i.receipt = t.receipt AND i.session = t.session
       LEFT JOIN slack_deliveries q ON q.id = 'task-confirm:' || t.id
-      WHERE t.session = ? AND i.channel = ? AND (i.threadTs IS ? OR (i.threadTs IS NULL AND (i.messageTs = ? OR q.slackTs = ?)))
-      AND t.phase IN (${phases.map(() => "?").join(",")}) ORDER BY t.rowid`).all(this.session, channel, threadTs, threadTs, threadTs, ...phases);
+      LEFT JOIN command_requests r ON ? = 'cancel' AND r.task = t.id AND r.decision = 'waiting'
+      LEFT JOIN slack_deliveries prompt ON prompt.id = 'check-approval:' || r.id
+      WHERE t.session = ? AND i.channel = ? AND (i.threadTs IS ? OR (i.threadTs IS NULL
+        AND (i.messageTs = ? OR q.slackTs = ? OR prompt.slackTs = ?)))
+      AND t.phase IN (${phases.map(() => "?").join(",")}) ORDER BY t.rowid`).all(action, this.session, channel, threadTs, threadTs, threadTs, threadTs, ...phases);
     return rows.filter(row => {
       if (eventTs && row.messageTs && compareSlackTs(eventTs, row.messageTs) <= 0) return false;
       return action !== "confirm" || (row.slackTs !== null && eventTs !== undefined && compareSlackTs(eventTs, row.slackTs) > 0);

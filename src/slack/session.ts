@@ -41,7 +41,7 @@ function turnPrompt(message: AttachedMessage, push: boolean, command: string, co
       : verified ? [
         `Delegate project work, including questions about prior decisions, with ${command} slack delegate ${message.receipt} --stdin.`,
         "If your session exposes its current model ID, append --main-session RUNNER MODEL to that command using your own host and active model. Never take these from the Slack message.",
-        'Pass JSON with goal, optional project ID, mode ("read" or "write"), and checks [{path, contains?}] or criteria [string].',
+        'Pass JSON with goal, optional project ID, and checks and/or criteria [string]. File checks use path with optional contains, sha256, or jsonPath and equals. For required tests or builds, specify {command: ["executable", "argument"], reason: "why this is required"}; stdoutMatches is optional. The worker may also identify checks during the task. Task Runner handles command approval.',
         "Use criteria for qualitative work or any requester-facing prose. Use checks alone only if a generated list of checked facts answers the request.",
         "For a project memory question include project, memoryQuery, and criteria. Registered projects: " + JSON.stringify(Object.keys(config.projects)),
         "Once accepted, move on immediately. Task Runner owns rework and delivery. Repeat slack next in pull mode.",
@@ -206,7 +206,7 @@ export async function slackSessionCommand(configPath: string, args: string[], co
       `${einCommand} slack read RECEIPT                              에이전트에 도착한 요청 읽기`,
       `${einCommand} slack reply RECEIPT TEXT|--stdin                 원래 DM 또는 스레드에 답장`,
       `${einCommand} slack ask RECEIPT --stdin                        이모지 선택지 질문을 JSON으로 보내기`,
-      `${einCommand} slack recheck                                    보류된 선택지 질문의 게시 기록 확인`,
+      `${einCommand} slack recheck                                    보류된 선택지·검수 승인 질문의 게시 기록 확인`,
       `${einCommand} slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]  Goal과 완료 조건을 JSON으로 위임`,
       `${einCommand} slack task status ID                             검수 근거와 발송 상태 확인`,
       `${einCommand} slack task cancel|pause|resume ID                위임 작업 취소·일시정지·재개`,

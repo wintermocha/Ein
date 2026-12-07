@@ -111,10 +111,11 @@ export async function importDependencies(root: string, workspace: string, exclud
 export async function installDependencies(workspace: string, cwd: string, signal: AbortSignal) {
   const installed = workspace + ".dependencies";
   const info = await lstat(installed).catch(error => { if (!missingFile(error)) throw error; });
-  if (!info?.isDirectory()) return;
+  if (!info?.isDirectory()) return false;
   const dest = join(cwd, "node_modules");
   await mkdir(dest, { mode: 0o700 });
   await copyProject(installed, dest, signal);
+  return true;
 }
 
 export async function checkWorkspaceLinks(root: string, signal: AbortSignal) {

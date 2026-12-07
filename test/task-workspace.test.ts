@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import { git } from "../src/orchestrator/git-worktree";
+import { prepareReviewDependencies } from "../src/orchestrator/task-command-check";
 import { taskSpec } from "../src/orchestrator/task-spec";
 import { existingTaskWorkspace, matchesSnapshot, reviewWorkspace, snapshot, taskReference, taskWorkspace } from "../src/orchestrator/task-workspace";
 import type { VerificationTask } from "../src/orchestrator/verification-ledger";
@@ -88,6 +89,7 @@ test("Git workers import working files and command copies preserve installed dep
   await writeFile(join(root, dep), "later original package");
   const run = await reviewWorkspace(await existingTaskWorkspace(task, signal), revision, signal, true);
   try {
+    expect(run.requiresBunInstall).toBe(false);
     const command = Bun.spawn([join(run.cwd, "node_modules/.bin/tsc")], { cwd: run.cwd, stdout: "ignore", stderr: "inherit" });
     expect(await command.exited).toBe(0);
     expect(await readFile(join(run.cwd, "cache"), "utf8")).toBe("finished");
@@ -101,6 +103,107 @@ test("Git workers import working files and command copies preserve installed dep
     expect(await readFile(join(root, dep), "utf8")).toBe("later original package");
     expect(await readFile(join(workspace, dep), "utf8")).toBe("worker package");
   } finally { await clean.close?.(); }
+}));
+
+async function installLocalRelease(cwd: string, version: string) {
+  await writeFile(join(cwd, "package.json"), JSON.stringify({
+    name: "fixture", dependencies: { "fixture-dep": "file:./" + version },
+  }));
+  const result = Bun.spawnSync([process.execPath, "install", "--offline", "--ignore-scripts"], { cwd });
+  expect(result.exitCode).toBe(0);
+}
+
+function installedVersion(cwd: string) {
+  const result = Bun.spawnSync([process.execPath, "-p", "require('fixture-dep/package.json').version"], { cwd });
+  expect(result.exitCode).toBe(0);
+  return result.stdout.toString().trim();
+}
+
+async function createDependencyProject(root: string) {
+  await git(root, ["init", "--quiet"]);
+  await writeFile(join(root, ".gitignore"), "node_modules/\n.ein/\n");
+  for (const release of ["1.0.0", "2.0.0"]) {
+    await mkdir(join(root, release));
+    await writeFile(join(root, release, "package.json"), JSON.stringify({ name: "fixture-dep", version: release }));
+  }
+  await installLocalRelease(root, "1.0.0");
+  await git(root, ["add", "."]);
+  await git(root, ["-c", "user.name=Fixture", "-c", "user.email=test@localhost", "commit", "-qm", "base"]);
+}
+
+test.skipIf(process.platform !== "darwin")("command copies verify the dependency version requested by the reviewed revision after resumption", () => fixture(async (root, task, signal) => {
+  await createDependencyProject(root);
+  const workspace = await taskWorkspace(task, signal);
+  expect(installedVersion(workspace)).toBe("1.0.0");
+  await installLocalRelease(workspace, "2.0.0");
+  expect(installedVersion(workspace)).toBe("2.0.0");
+  expect(await readFile(join(workspace, "bun.lock"), "utf8")).not.toBe(await readFile(join(root, "bun.lock"), "utf8"));
+  const revision = await snapshot(task, workspace, signal);
+  await installLocalRelease(workspace, "1.0.0");
+  const check = await reviewWorkspace(await existingTaskWorkspace(task, signal), revision, signal, true);
+  try {
+    expect(check.requiresBunInstall).toBe(true);
+    await expect(access(join(check.cwd, "node_modules"))).rejects.toThrow();
+    await prepareReviewDependencies(check.cwd, signal);
+    expect(installedVersion(check.cwd)).toBe("2.0.0");
+    expect(installedVersion(workspace)).toBe("1.0.0");
+  } finally { await check.close?.(); }
+}));
+
+test.skipIf(process.platform !== "darwin")("a mismatched lock cannot pass dependency preparation using the initially installed package", () => fixture(async (root, task, signal) => {
+  await createDependencyProject(root);
+  const workspace = await taskWorkspace(task, signal);
+  await installLocalRelease(workspace, "2.0.0");
+  await writeFile(join(workspace, "bun.lock"), await readFile(join(root, "bun.lock")));
+  const check = await reviewWorkspace(workspace, await snapshot(task, workspace, signal), signal, true);
+  try {
+    expect(check.requiresBunInstall).toBe(true);
+    await expect(prepareReviewDependencies(check.cwd, signal)).rejects.toThrow(/의존성/u);
+  } finally { await check.close?.(); }
+}));
+
+test("removing the lockfile prevents reusing installed dependencies", () => fixture(async (root, task, signal) => {
+  await createDependencyProject(root);
+  const workspace = await taskWorkspace(task, signal);
+  await rm(join(workspace, "bun.lock"));
+  const revision = await snapshot(task, workspace, signal);
+  await expect(reviewWorkspace(workspace, revision, signal, true)).rejects.toThrow(/잠금/u);
+}));
+
+test.skipIf(process.platform !== "darwin")("removing the worker install requires preparing a fresh copy for checks", () => fixture(async (root, task, signal) => {
+  await createDependencyProject(root);
+  const workspace = await taskWorkspace(task, signal);
+  await rm(join(workspace, "node_modules"), { recursive: true });
+  const check = await reviewWorkspace(workspace, await snapshot(task, workspace, signal), signal, true);
+  try {
+    expect(check.requiresBunInstall).toBe(true);
+    await expect(access(join(check.cwd, "node_modules"))).rejects.toThrow();
+    await prepareReviewDependencies(check.cwd, signal);
+    expect(installedVersion(check.cwd)).toBe("1.0.0");
+  } finally { await check.close?.(); }
+}));
+
+test("removing all dependency inputs prevents reusing the original install", () => fixture(async (root, task, signal) => {
+  await createDependencyProject(root);
+  const workspace = await taskWorkspace(task, signal);
+  for (const path of ["package.json", "bun.lock", "1.0.0", "2.0.0"])
+    await rm(join(workspace, path), { recursive: true });
+  const revision = await snapshot(task, workspace, signal);
+  await expect(reviewWorkspace(workspace, revision, signal, true)).rejects.toThrow(/의존성/u);
+}));
+
+test("resuming a legacy revision with unchanged dependency inputs restores its original installation", () => fixture(async (root, task, signal) => {
+  await createDependencyProject(root);
+  const workspace = await taskWorkspace(task, signal);
+  await git(workspace, ["-c", "user.name=Fixture", "-c", "user.email=test@localhost", "commit",
+    "--allow-empty", "-qm", "Task " + task.id + " attempt 1"]);
+  const revision = await git(workspace, ["rev-parse", "HEAD"]);
+  await installLocalRelease(workspace, "2.0.0");
+  const check = await reviewWorkspace(await existingTaskWorkspace(task, signal), revision, signal, true);
+  try {
+    expect(check.requiresBunInstall).toBe(false);
+    expect(installedVersion(check.cwd)).toBe("1.0.0");
+  } finally { await check.close?.(); }
 }));
 
 test("a committed receiver token is excluded from both worker and review while ordinary tracked files remain available", () => fixture(async (root, task, signal) => {

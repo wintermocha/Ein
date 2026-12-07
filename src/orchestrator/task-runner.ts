@@ -4,6 +4,7 @@ import { selectVerifier, sessionModel, SetupError, type Config, type MainSession
 import { redactCredentials } from "../redaction";
 import type { CommandCheckpoint } from "./command-approvals";
 import { inspectChecks, runCommandCheck, type CheckEvidence } from "./task-checks";
+import { bunDependencyInstall, prepareReviewDependencies } from "./task-command-check";
 import { submission, verdict } from "./task-spec";
 import { ownerQuestion } from "./turn-contract";
 import { existingTaskWorkspace, matchesSnapshot, projectMemory, snapshot, taskReference, taskWorkspace, reviewWorkspace } from "./task-workspace";
@@ -53,6 +54,7 @@ export class TaskRunner {
 
   async run(task: VerificationTask) {
     let receipt: VerificationEvidence | undefined;
+    let unstartedCommand: string[] | undefined;
     this.wake();
     try {
       const project = task.spec.project;
@@ -82,19 +84,26 @@ export class TaskRunner {
         const completed = pending.checks.filter(item => "command" in item).length;
         for (const check of pending.commands.slice(completed)) {
           if (!approvals) throw new SetupError("이 위임 경로는 명령 승인을 지원하지 않습니다.");
+          unstartedCommand = check.command;
           const commandReview = await reviewWorkspace(cwd, revision, this.signal, true);
           try {
             await this.checkpoint();
-            const permission = approvals.authorize(task, check, pending);
+            const prerequisite = commandReview.requiresBunInstall &&
+              JSON.stringify(check.command) !== JSON.stringify(bunDependencyInstall.command) ? bunDependencyInstall : undefined;
+            const permission = approvals.authorize(task, check, pending, prerequisite);
             if (permission === "waiting") return;
             if (permission === "denied") {
               const reason = "소유자가 필수 검수 명령을 거절해 실행하지 않았습니다.";
               receipt.skipped = [{ command: check.command, reason }];
               return this.store.escalate(task.id, task.attempt, reason + " " + JSON.stringify(check.command), receipt);
             }
+            if (prerequisite) await prepareReviewDependencies(commandReview.cwd, this.signal, this.controls, this.config);
+            unstartedCommand = undefined;
             const result = await runCommandCheck(commandReview.cwd, check, this.signal, this.controls, this.config);
             pending.checks.push(result);
             await this.checkpoint();
+            if (commandReview.requiresBunInstall && !prerequisite && result.exitCode !== 0)
+              return this.store.escalate(task.id, task.attempt, "검수 의존성을 준비할 수 없어 검수를 보류합니다.", receipt);
             if (!result.matched) return this.rework(task, "자동 검사 실패: " + JSON.stringify(result), receipt);
           } finally { await commandReview.close?.(); }
         }
@@ -125,8 +134,11 @@ export class TaskRunner {
     } catch (error) {
       if (error instanceof WorkerCleanupError) throw error;
       if (!this.signal.aborted) await this.controls?.checkpoint();
-      if (!this.signal.aborted) this.store.escalate(task.id, task.attempt,
-        error instanceof SetupError ? error.message : "작업 환경 또는 검수 세션 실행에 실패했습니다. 작업 폴더와 실행기를 확인하세요.", receipt);
+      if (!this.signal.aborted) {
+        const reason = error instanceof SetupError ? error.message : "작업 환경 또는 검수 세션 실행에 실패했습니다. 작업 폴더와 실행기를 확인하세요.";
+        if (receipt && unstartedCommand) receipt.skipped = [{ command: unstartedCommand, reason }];
+        this.store.escalate(task.id, task.attempt, reason, receipt);
+      }
     } finally { this.wake(); }
   }
 

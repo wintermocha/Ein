@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Config } from "../config";
+import { SetupError, type Config } from "../config";
 import { commandSandbox } from "./command-sandbox";
 import { promisify } from "node:util";
 import { redactCredentials } from "../redaction";
@@ -129,4 +129,18 @@ export async function runCommandCheck(cwd: string, check: CommandCheck, signal: 
       matched: failure === undefined, exitCode: child.exitCode, stdout: summarize(output), stderr: summarize(Buffer.concat(stderr)),
       ...(failure && { failure }) };
   } finally { await rm(home, { recursive: true, force: true }); }
+}
+
+export const bunDependencyInstall: CommandCheck = {
+  command: ["bun", "install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--backend=copyfile"],
+  reason: "검수 스냅샷의 Bun 잠금 파일로 임시 폴더에 의존성을 준비합니다.",
+};
+
+export async function prepareReviewDependencies(cwd: string, signal: AbortSignal, observer?: WorkerObserver, config?: Config) {
+  const result = await runCommandCheck(cwd, bunDependencyInstall, signal, observer, config);
+  if (!result.matched) {
+    const detail = result.stderr.trim() || result.failure;
+    throw new SetupError("검수 스냅샷의 잠금 파일에 맞는 의존성을 오프라인으로 준비할 수 없어 검수를 보류합니다." +
+      (detail ? "\n" + detail : ""));
+  }
 }

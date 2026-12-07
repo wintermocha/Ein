@@ -68,6 +68,26 @@ test("only a later owner message in the approval conversation resumes the saved 
   } finally { state.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("one-time setup approval survives waiting for the check and is consumed with it", () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const approvals = inbox.tasks.commandApprovals;
+  const setup = { command: ["bun", "install", "--offline"] };
+  let task = start(inbox, "prerequisite");
+  for (const expected of [setup, check]) {
+    expect(approvals.authorize(task, check, saved, setup)).toBe("waiting");
+    const question = inbox.tasks.status(task.id).commandApproval!;
+    expect(question.command).toEqual(expected.command);
+    deliveries.settleDelivery(deliveries.claimDelivery(Date.now())!.id, { kind: "sent", ts: "11.0" });
+    expect(approvals.respond(question.id, "once", { ...destination, user: "UOWNER", ts: "12.0" })).toBe(true);
+    task = inbox.tasks.claim()!;
+  }
+  expect(approvals.authorize(task, check, saved, setup)).toBe("allowed");
+  expect(approvals.authorize(task, check, saved, setup)).toBe("waiting");
+  expect(inbox.tasks.status(task.id).commandApproval?.command).toEqual(setup.command);
+});
+
 test("always grants exact argv to the same owner and project across sessions until revoked", () => {
   using db = new Database(":memory:", { strict: true });
   const deliveries = new DeliveryStore(db);

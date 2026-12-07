@@ -99,41 +99,49 @@ export class CommandApprovals {
     return this.grant(task, JSON.stringify(command.command), this.destination(task).owner);
   }
 
-  authorize(task: VerificationTask, command: CommandCheck, saved: CommandCheckpoint): "allowed" | "waiting" | "denied" {
+  authorize(task: VerificationTask, command: CommandCheck, saved: CommandCheckpoint, prerequisite?: CommandCheck): "allowed" | "waiting" | "denied" {
     return this.db.transaction(() => {
       const dest = this.destination(task);
-      const argv = JSON.stringify(command.command);
-      const prior = this.db.query<{id: string; decision: string}, [string, number, string, string]>(
-        `SELECT id, decision FROM command_requests WHERE task = ? AND attempt = ? AND revision = ? AND argv = ?
-          AND decision IN ('once','deny') ORDER BY rowid DESC LIMIT 1`).get(task.id, task.attempt, saved.revision, argv);
-      if (prior?.decision === "deny") return "denied" as const;
-      if (prior?.decision === "once") {
-        this.db.query("UPDATE command_requests SET decision = 'consumed' WHERE id = ?").run(prior.id);
-        return "allowed" as const;
+      const once: string[] = [];
+      for (const check of prerequisite ? [prerequisite, command] : [command]) {
+        const argv = JSON.stringify(check.command);
+        const prior = this.db.query<{id: string; decision: string}, [string, number, string, string]>(
+          `SELECT id, decision FROM command_requests WHERE task = ? AND attempt = ? AND revision = ? AND argv = ?
+            AND decision IN ('once','deny') ORDER BY rowid DESC LIMIT 1`).get(task.id, task.attempt, saved.revision, argv);
+        if (prior?.decision === "deny") return "denied" as const;
+        if (prior?.decision === "once") once.push(prior.id);
+        else if (!this.grant(task, argv, dest.owner)) {
+          this.request(task, check, saved, dest, argv);
+          return "waiting" as const;
+        }
       }
-      if (this.grant(task, argv, dest.owner)) return "allowed" as const;
-      const id = randomUUID();
-      const project = task.spec.project ?? "";
-      const reason = redactCredentials(command.reason ?? task.spec.goal);
-      const text = [
-        `작업 ${task.id}의 검수 명령 승인이 필요합니다.`,
-        "프로젝트 `" + display(project || task.cwd) + "` · 실행 인자 `" + display(command.command) + "`",
-        "검수 이유 `" + display(reason) + "`", "이 대화에 아래 명령 중 하나를 보내 주세요.",
-        `작업 검수 이번만 허용 ${id}`, `작업 검수 항상 허용 ${id}`, `작업 검수 거절 ${id}`,
-      ].join("\n");
-      if (redactCredentials(argv) !== argv || text.length > 40_000) {
-        throw new SetupError("검수 명령의 전체 인자를 소유자에게 안전하게 표시할 수 없습니다.");
-      }
-      this.db.query(`INSERT OR REPLACE INTO command_checkpoints(task, attempt, payload) VALUES (?, ?, ?)`)
-        .run(task.id, task.attempt, JSON.stringify(saved, (_key, value: unknown) =>
-          typeof value === "string" ? redactCredentials(value) : value));
-      this.db.query(`INSERT INTO command_requests(id, task, attempt, revision, argv, reason, owner, project, cwd)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, task.id, task.attempt, saved.revision, argv, reason, dest.owner, project, task.cwd);
-      this.db.query("UPDATE verified_tasks SET phase = 'awaiting_command', holdReason = ? WHERE id = ?").run(reason, task.id);
-      this.deliveries.queueDelivery("check-approval:" + id, this.session, dest.channel, dest.threadTs, text);
-      this.held(task.receipt);
-      return "waiting" as const;
+      // The setup and check run together. Preserve one-time grants while either command is waiting.
+      for (const id of once) this.db.query("UPDATE command_requests SET decision = 'consumed' WHERE id = ?").run(id);
+      return "allowed" as const;
     })();
+  }
+
+  private request(task: VerificationTask, command: CommandCheck, saved: CommandCheckpoint, dest: Destination, argv: string) {
+    const id = randomUUID();
+    const project = task.spec.project ?? "";
+    const reason = redactCredentials(command.reason ?? task.spec.goal);
+    const text = [
+      `작업 ${task.id}의 검수 명령 승인이 필요합니다.`,
+      "프로젝트 `" + display(project || task.cwd) + "` · 실행 인자 `" + display(command.command) + "`",
+      "검수 이유 `" + display(reason) + "`", "이 대화에 아래 명령 중 하나를 보내 주세요.",
+      `작업 검수 이번만 허용 ${id}`, `작업 검수 항상 허용 ${id}`, `작업 검수 거절 ${id}`,
+    ].join("\n");
+    if (redactCredentials(argv) !== argv || text.length > 40_000) {
+      throw new SetupError("검수 명령의 전체 인자를 소유자에게 안전하게 표시할 수 없습니다.");
+    }
+    this.db.query(`INSERT OR REPLACE INTO command_checkpoints(task, attempt, payload) VALUES (?, ?, ?)`)
+      .run(task.id, task.attempt, JSON.stringify(saved, (_key, value: unknown) =>
+        typeof value === "string" ? redactCredentials(value) : value));
+    this.db.query(`INSERT INTO command_requests(id, task, attempt, revision, argv, reason, owner, project, cwd)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, task.id, task.attempt, saved.revision, argv, reason, dest.owner, project, task.cwd);
+    this.db.query("UPDATE verified_tasks SET phase = 'awaiting_command', holdReason = ? WHERE id = ?").run(reason, task.id);
+    this.deliveries.queueDelivery("check-approval:" + id, this.session, dest.channel, dest.threadTs, text);
+    this.held(task.receipt);
   }
 
   respond(id: string, action: ApprovalAction, message: Answer): boolean {

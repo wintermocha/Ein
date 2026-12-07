@@ -140,7 +140,7 @@ export class TaskRunner {
           const answer = pending.reply;
           if (answer.length + reference.length > 40_000) return this.rework(task, "요청자용 답변을 줄이세요.", receipt);
           const verifier = selectVerifier(this.config, task.main ?? this.main);
-          const warnings = approvals ? unsupportedClaims(answer, pending.workerEvidence, pending.checks) : [];
+          const warnings = unsupportedClaims(answer, pending.workerEvidence, pending.checks);
           const decision = await this.review(verifier, review.cwd, { ...inputs(task, memory), answer,
             workerEvidence: pending.workerEvidence, evidence: pending.checks, revision, ...(warnings.length && { warnings }) });
           receipt.verifier = { runner: verifier.runner, model: verifier.model ?? null, decision: decision.decision, findings: decision.findings };

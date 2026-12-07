@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readlink, readdir, realpath, rename, rm, symlink } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readlink, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { z } from "zod";
 import { SetupError, type Config } from "../config";
 import { git } from "./git-worktree";
 import { snifferEnvironment } from "../memory/sniffer";
@@ -41,13 +42,14 @@ function privateInput(path: string, root: string, excluded: Set<string>) {
       (path === prefix || path.startsWith(prefix + "/")));
 }
 
-async function copyEntry(root: string, source: string, dest: string, signal: AbortSignal, excluded?: Set<string>) {
+async function copyEntry(root: string, source: string, dest: string, signal: AbortSignal, excluded?: Set<string>,
+  recordLink?: (path: string, target: string) => void) {
   signal.throwIfAborted();
   if (excluded && privateInput(source, root, excluded)) return;
   const info = await lstat(source);
   if (info.isDirectory()) {
     await mkdir(dest, { recursive: true, mode: 0o700 });
-    for (const entry of await readdir(source)) await copyEntry(root, join(source, entry), join(dest, entry), signal, excluded);
+    for (const entry of await readdir(source)) await copyEntry(root, join(source, entry), join(dest, entry), signal, excluded, recordLink);
   } else if (info.isFile()) {
     await copyFile(source, dest, constants.COPYFILE_FICLONE);
     await chmod(dest, info.mode & 0o777);
@@ -58,11 +60,12 @@ async function copyEntry(root: string, source: string, dest: string, signal: Abo
     catch (error) { if (missingFile(error) && excluded) return; throw error; }
     const lexical = resolve(dirname(source), target);
     if (isAbsolute(target) || !lexical.startsWith(root + "/") || !resolved.startsWith(root + "/") ||
-        (excluded && privateInput(resolved, root, excluded))) {
+        (excluded && (privateInput(lexical, root, excluded) || privateInput(resolved, root, excluded)))) {
       if (excluded) return;
       throw new SetupError("작업 폴더 밖을 가리키는 링크는 검수할 수 없습니다.");
     }
-    await symlink(target, dest);
+    if (recordLink) recordLink(source, target);
+    else await symlink(target, dest);
   }
 }
 
@@ -104,25 +107,55 @@ export async function importDependencies(root: string, workspace: string, exclud
   if (!info?.isDirectory() || await git(root, ["ls-tree", "--name-only", "HEAD", "--", "node_modules"], signal)) return false;
   const installed = workspace + ".dependencies";
   await mkdir(installed, { mode: 0o700 });
-  await copyProject(source, installed, signal, excluded);
+  // The cache is outside the project. Keep relative link text inert until its checkout exists.
+  const links: [string, string][] = [];
+  const record = (path: string, target: string) => { links.push([relative(source, path), target]); };
+  for (const name of await readdir(source)) {
+    await copyEntry(root, join(source, name), join(installed, name), signal, excluded, record);
+  }
+  await writeFile(workspace + ".dependency-links", JSON.stringify(links), { mode: 0o600, flag: "wx" });
   return true;
 }
 
-export async function installDependencies(workspace: string, cwd: string, signal: AbortSignal) {
+export async function installDependencies(workspace: string, cwd: string, signal: AbortSignal, needsProjectLinks = false) {
   const installed = workspace + ".dependencies";
   const info = await lstat(installed).catch(error => { if (!missingFile(error)) throw error; });
   if (!info?.isDirectory()) return false;
+  const metadata = await readFile(workspace + ".dependency-links", { encoding: "utf8", signal }).catch(error => {
+    if (!missingFile(error)) throw error;
+  });
+  // Older caches omit links to workspace packages. Reinstall them from the reviewed lock.
+  if (metadata === undefined && needsProjectLinks) return false;
   const dest = join(cwd, "node_modules");
   await mkdir(dest, { mode: 0o700 });
   await copyProject(installed, dest, signal);
+  if (metadata === undefined) return true;
+  const links = z.array(z.tuple([z.string(), z.string()])).parse(JSON.parse(metadata));
+  const excluded = new Set<string>();
+  for (const [name, target] of links) {
+    signal.throwIfAborted();
+    const link = resolve(dest, name);
+    const lexical = resolve(dirname(link), target);
+    if (isAbsolute(name) || !link.startsWith(dest + "/") || await realpath(dirname(link)) !== dirname(link) ||
+        isAbsolute(target) || !lexical.startsWith(cwd + "/") || privateInput(lexical, cwd, excluded))
+      throw new SetupError("작업 폴더 밖이나 비공개 파일을 가리키는 의존성 링크는 복원할 수 없습니다.");
+    await symlink(target, link);
+  }
+  // A bin shim can point through another package link; validate once every link is in place.
+  for (const [name] of links) {
+    signal.throwIfAborted();
+    const resolved = await realpath(join(dest, name)).catch(error => { if (!missingFile(error)) throw error; });
+    if (!resolved || !resolved.startsWith(cwd + "/") || privateInput(resolved, cwd, excluded))
+      throw new SetupError("검수 대상에서 의존성 링크의 대상을 확인할 수 없습니다.");
+  }
   return true;
 }
 
-export async function checkWorkspaceLinks(root: string, signal: AbortSignal) {
+export async function checkWorkspaceLinks(root: string, signal: AbortSignal, excludeRootModules = false) {
   async function visit(dir: string): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       signal.throwIfAborted();
-      if (entry.name === ".git") continue;
+      if (entry.name === ".git" || (excludeRootModules && dir === root && entry.name === "node_modules")) continue;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) await visit(path);
       if (entry.isSymbolicLink()) {

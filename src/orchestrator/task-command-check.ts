@@ -64,8 +64,13 @@ export async function runCommandCheck(cwd: string, check: CommandCheck, signal: 
     });
     const guard = pid ? guardWorker(pid) : undefined;
     let termination: Promise<void> | undefined;
-    const terminate = () => termination ??= pid ? terminateWorkerGroup(pid) : Promise.resolve();
+    const terminate = () => termination ??= (async () => {
+      if (!pid) return;
+      try { observer?.cleanupPending?.(pid); }
+      finally { await terminateWorkerGroup(pid); }
+    })();
     const stopped = Promise.withResolvers<void>();
+    void stopped.promise.catch(() => {}); // Cleanup may reject before the guard is ready.
     let failure: string | undefined;
     const stop = (reason: string) => {
       if (failure) return;
@@ -94,9 +99,11 @@ export async function runCommandCheck(cwd: string, check: CommandCheck, signal: 
     const onTimeout = () => stop("검수 명령의 실행 시간이 60초를 초과했습니다.");
     let timer = setTimeout(onTimeout, remainingMs);
     try {
-      if (guard) await guard.ready;
       if (observer && pid) {
-        const control = workerControl(child, pid, () => stopped.reject(new WorkerCleanupError()));
+        const control = workerControl(child, pid, () => {
+          stopped.reject(new WorkerCleanupError());
+          void terminate().catch(stopped.reject);
+        });
         observer.process({ groupId: pid, async pause() {
           if (!await control.pause()) return false;
           clearTimeout(timer);
@@ -109,6 +116,7 @@ export async function runCommandCheck(cwd: string, check: CommandCheck, signal: 
           return true;
         } });
       }
+      if (guard) await guard.ready;
       await Promise.race(guard ? [closed, stopped.promise, guard.lost] : [closed, stopped.promise]);
     } finally {
       clearTimeout(timer);
@@ -120,8 +128,11 @@ export async function runCommandCheck(cwd: string, check: CommandCheck, signal: 
         child.stdout.destroy();
         child.stderr.destroy();
         await closed;
+      } catch (cause) {
+        throw cause instanceof WorkerCleanupError ? cause : new WorkerCleanupError(cause);
       } finally {
         try { if (guard) await guard.close(confirmed); }
+        catch (cause) { throw new WorkerCleanupError(cause); }
         finally { if (confirmed) observer?.process(undefined); }
       }
     }

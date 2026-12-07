@@ -9,6 +9,7 @@ const shaRE = /^[a-f0-9]{40}$/;
 const nameFor = { main: 'ein/main-source', dev: 'ein/two-reviewer-approvals' };
 const interval = 12;
 const maxPages = 20;
+const closedLimit = 30;
 
 export function hasApprovals(reviews, head) {
   const states = new Map();
@@ -114,32 +115,73 @@ async function read(api) {
   return result;
 }
 
+async function readClosed(api) {
+  const targets = new Map();
+  for (const base of ['main', 'dev']) {
+    const items = await api('/pulls?state=closed&base=' + base + '&sort=updated&direction=desc&per_page=' + closedLimit + '&page=1');
+    if (!Array.isArray(items)) throw Error('Invalid GitHub listing');
+    const name = nameFor[base];
+    for (const pr of items) {
+      if (pr?.state !== 'closed' || pr.merged_at || pr.base?.ref !== base || pr.base?.repo?.id !== repoID) continue;
+      const sha = validHeadSHA(pr);
+      if (!sha) continue;
+      const key = name + ':' + sha;
+      if (!targets.has(key)) targets.set(key, { name, sha, key });
+    }
+  }
+  return Array.from(targets.values());
+}
+
+async function loadOwnChecks(api, target) {
+  const checks = await pages(api, '/commits/' + target.sha + '/check-runs?filter=all&check_name=' +
+    encodeURIComponent(target.name), 'check_runs');
+  const ours = checks.filter(x => x?.app?.id === appID);
+  if (ours.some(x => x.head_sha !== target.sha || x.name !== target.name ||
+      x.external_id !== target.key || !Number.isSafeInteger(x.id))) throw Error('Conflicting check identity');
+  return ours;
+}
+
+async function writeCheck(api, target, route, data, method) {
+  const check = await api(route, data, method);
+  if (check?.app?.id !== appID || check.head_sha !== target.sha || check.name !== target.name ||
+      check.external_id !== target.key || check.status !== 'completed' || check.conclusion !== data.conclusion)
+    throw Error('GitHub did not confirm the expected check result');
+}
+
 export async function reconcile(api) {
   const before = await read(api);
   const after = await read(api);
   const writes = plan(before, after);
   for (const gate of writes) {
-    const checks = await pages(api, '/commits/' + gate.sha + '/check-runs?filter=all&check_name=' +
-      encodeURIComponent(gate.name), 'check_runs');
-    const ours = checks.filter(x => x?.app?.id === appID);
-    if (ours.some(x => x.head_sha !== gate.sha || x.name !== gate.name ||
-        x.external_id !== gate.key || !Number.isSafeInteger(x.id))) throw Error('Conflicting check identity');
+    const ours = await loadOwnChecks(api, gate);
     const pass = gate.pass && ours.length <= 1;
     const conclusion = pass ? 'success' : 'failure';
     const output = { title: pass ? 'Ein merge policy verified' : 'Ein merge policy not verified',
       summary: pass ? 'One stable pull request satisfied the policy when checked.' :
         'At least one required condition was missing, ambiguous, or changed between reads.' };
     const value = { name: gate.name, external_id: gate.key, status: 'completed', conclusion, output };
-    async function write(route, data, method) {
-      const check = await api(route, data, method);
-      if (check?.app?.id !== appID || check.head_sha !== gate.sha || check.name !== gate.name ||
-          check.external_id !== gate.key || check.status !== 'completed' || check.conclusion !== conclusion)
-        throw Error('GitHub did not confirm the expected check result');
-    }
-    if (ours.length === 0) await write('/check-runs', { ...value, head_sha: gate.sha }, 'POST');
+    if (ours.length === 0) await writeCheck(api, gate, '/check-runs', { ...value, head_sha: gate.sha }, 'POST');
     for (const check of ours) {
       if (check.status !== 'completed' || check.conclusion !== conclusion) {
-        await write('/check-runs/' + check.id, { ...value, completed_at: new Date().toISOString() }, 'PATCH');
+        await writeCheck(api, gate, '/check-runs/' + check.id, { ...value, completed_at: new Date().toISOString() }, 'PATCH');
+      }
+    }
+  }
+  const activeKeys = new Set(writes.map(gate => gate.key));
+  for (const target of await readClosed(api)) {
+    if (activeKeys.has(target.key)) continue;
+    const ours = await loadOwnChecks(api, target);
+    if (ours.length === 0) continue;
+    const value = {
+      name: target.name, external_id: target.key, status: 'completed', conclusion: 'failure',
+      output: {
+        title: 'Ein merge policy revoked',
+        summary: 'Prior approval check was revoked because the pull request was closed without merging.',
+      },
+    };
+    for (const check of ours) {
+      if (check.status !== 'completed' || check.conclusion !== 'failure') {
+        await writeCheck(api, target, '/check-runs/' + check.id, { ...value, completed_at: new Date().toISOString() }, 'PATCH');
       }
     }
   }

@@ -1,0 +1,16 @@
+name: Signal Ein merge gate
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize, ready_for_review, converted_to_draft, closed]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  push:
+    branches: [main, dev]
+permissions: {}
+jobs:
+  signal:
+    if: vars.EIN_MERGE_GATES_ENABLED == 'true' && github.repository_id == '1473262063'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: ':'

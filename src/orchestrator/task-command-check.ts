@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SetupError, type Config } from "../config";
 import { commandSandbox } from "./command-sandbox";
-import { promisify } from "node:util";
+import { stageBunReviewCache } from "./review-bun-cache";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { redactCredentials } from "../redaction";
 import type { CommandCheck, CommandEvidence } from "./task-checks";
 import { guardWorker, terminateWorkerGroup, workerControl, WorkerCleanupError, type WorkerObserver } from "./worker-process";
@@ -47,9 +48,13 @@ export async function runCommandCheck(cwd: string, check: CommandCheck, signal: 
     if (!sandbox) return { command: check.command, matched: false, exitCode: null, stdout: "", stderr: "",
       ...(check.stdoutMatches && { stdoutMatches: check.stdoutMatches }), failure: "검수 실행 파일을 찾을 수 없습니다." };
     signal.throwIfAborted();
+    const cacheDir = isDeepStrictEqual(check.command, bunDependencyInstall.command) ? join(home, ".bun", "install", "cache") : undefined;
+    if (cacheDir) await stageBunReviewCache(cwd, cacheDir, signal);
+    signal.throwIfAborted();
     const child = spawn(sandbox.executable, [...sandbox.args, ...args], {
       cwd, detached: true, shell: false, stdio: ["ignore", "pipe", "pipe"],
       env: { PATH: sandbox.path, HOME: home,
+        ...(cacheDir && { BUN_INSTALL_CACHE_DIR: cacheDir }),
         TMPDIR: home, LANG: process.env.LANG ?? "C", EIN_SNIFFER_DELEGATION: "none", CI: "1" },
     });
     const pid = child.pid;

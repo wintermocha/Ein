@@ -1,19 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { SetupError, type MainSession, type Runner } from "../config";
 import { taskSpec, type TaskSpec } from "./task-spec";
-import type { VerificationTask } from "./verification-ledger";
+import type { VerificationEvidence, VerificationTask } from "./verification-ledger";
+import { CommandApprovals } from "./command-approvals";
 import { TaskControlStore } from "./task-control-store";
 
 export type { VerificationTask, VerificationEvidence } from "./verification-ledger";
 
 export class VerificationStore extends TaskControlStore {
+  readonly commandApprovals = new CommandApprovals(this.db, this.deliveries, this.session,
+    receipt => this.report(receipt, { phase: "held", detail: "검수 명령 승인 대기" }));
+
   delegate(receipt: string, spec: TaskSpec, cwd: string, runner: Runner, main?: MainSession): string {
-    const body = JSON.stringify(spec);
+    const { mode: _legacyMode, ...current } = spec;
+    const body = JSON.stringify(current);
     return this.db.transaction(() => {
       const existing = this.db.query<{id: string; spec: string}, [string, string]>(
         "SELECT id, spec FROM verified_tasks WHERE session = ? AND receipt = ?").get(this.session, receipt);
       if (existing) {
-        const stored = taskSpec.parse(JSON.parse(existing.spec));
+        const { mode: _legacyMode, ...stored } = taskSpec.parse(JSON.parse(existing.spec));
         if (JSON.stringify(stored) !== body) throw new SetupError("이미 다른 기준으로 위임한 요청입니다.");
         return existing.id;
       }
@@ -30,6 +35,7 @@ export class VerificationStore extends TaskControlStore {
 
   claim(): VerificationTask | undefined {
     return this.db.transaction(() => {
+      this.recoverRejectedCommands();
       const row = this.db.query<{ receipt: string; request: string }, [string]>(`SELECT t.receipt, i.text AS request
         FROM verified_tasks t JOIN attached_inbox i ON i.receipt = t.receipt
         WHERE t.session = ? AND phase = 'pending' ORDER BY t.rowid LIMIT 1`).get(this.session);
@@ -64,10 +70,17 @@ export class VerificationStore extends TaskControlStore {
     })();
   }
 
+  override escalate(id: string, attempt: number, reason: string, evidence?: VerificationEvidence) {
+    const saved = evidence ? undefined : this.commandApprovals.resume({ id, attempt });
+    super.escalate(id, attempt, reason, evidence ?? (saved && { revision: saved.revision, checks: saved.checks }));
+  }
+
   recover(enabled: boolean) {
+    this.recoverProcessGroups();
     // A receiver interruption may lose the final usage event of an in-flight worker or verifier.
     this.db.query(`UPDATE verified_tasks SET usageUnavailable = 1 WHERE session = ?
       AND (phase IN ('running','cancelling') OR (phase IN ('paused','resume_pending') AND pausedFrom = 'running'))`).run(this.session);
+    this.recoverRejectedCommands();
     this.recoverControlCommands(enabled);
     const controls = this.db.query<{id: string; phase: "resume_pending" | "cancelling"}, [string]>(
       "SELECT id, phase FROM verified_tasks WHERE session = ? AND phase IN ('resume_pending','cancelling')").all(this.session);
@@ -75,7 +88,11 @@ export class VerificationStore extends TaskControlStore {
       if (control.phase === "cancelling") this.cancellationUnverified(control.id);
       else this.resumeUnverified(control.id);
     }
-    super.recover(enabled);
+    this.db.transaction(() => {
+      if (!enabled) this.db.query("UPDATE verified_tasks SET phase = 'pending', holdReason = NULL WHERE session = ? AND phase = 'awaiting_command'")
+        .run(this.session);
+      super.recover(enabled);
+    })();
   }
 
   deliveryReceipt(receipt: string) {
@@ -87,8 +104,18 @@ export class VerificationStore extends TaskControlStore {
     return this.deliveryReceipt(receipt) !== receipt;
   }
 
+  private recoverRejectedCommands() {
+    this.db.transaction(() => {
+      for (const row of this.commandApprovals.rejected()) {
+        this.db.query("UPDATE verified_tasks SET phase = 'pending', holdReason = NULL WHERE id = ?").run(row.id);
+        this.escalate(row.id, row.attempt, "Slack이 검수 명령 승인 질문을 거절했습니다. 명령은 미실행 상태입니다. " + row.reason);
+      }
+    })();
+  }
+
   /** Only the session offering the next turn may take over a failed review question. */
   recoverCancelledQuestions(): void {
+    this.recoverRejectedCommands();
     const failed = this.db.query<{ task: string; promptId: number; sourceReceipt: string; question: string }, [string]>(
       `SELECT t.id AS task, p.id AS promptId, p.sourceReceipt, p.question FROM verified_tasks t
         JOIN slack_choice_prompts p ON p.sourceReceipt = t.escalation AND p.targetId = t.session
@@ -122,7 +149,8 @@ export class VerificationStore extends TaskControlStore {
       "SELECT attempt, outcome, feedback, evidence FROM verification_attempts WHERE task = ? ORDER BY attempt").all(id);
     const usage = this.usage(id);
     const usageStatus = usage.usageUnavailable ? "usage_unavailable" : usage.usageReported ? "reported" : "not_reported";
-    return { ...task, activeMs: usage.activeMs, tokens: usageStatus === "reported" ? usage.tokens : null,
+    const approval = this.commandApprovals.pending(id);
+    return { ...task, ...(approval && { commandApproval: approval }), activeMs: usage.activeMs, tokens: usageStatus === "reported" ? usage.tokens : null,
       reportedTokens: usage.usageReported ? usage.tokens : null, usageStatus,
       attempts: attempts.map(row => ({ ...row, evidence: row.evidence ? JSON.parse(row.evidence) : null })) };
   }

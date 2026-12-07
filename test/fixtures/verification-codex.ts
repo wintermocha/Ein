@@ -10,8 +10,8 @@ const model = process.argv[process.argv.indexOf("--model") + 1];
 const sandbox = process.argv[process.argv.indexOf("--sandbox") + 1];
 const reviewer = prompt.startsWith("Independently verify");
 const runner = basename(process.argv[1]!);
-appendFileSync(join(home, "calls"), JSON.stringify({ runner, model, sandbox, reviewer, attempt: input.attempt }) + "\n");
-let text = "Unverified worker claim";
+appendFileSync(join(home, "calls"), JSON.stringify({ runner, model, sandbox, reviewer, attempt: input.attempt, warnings: input.warnings }) + "\n");
+let text = "All tests passed.";
 if (reviewer) {
   if (process.argv.includes("--append-system-prompt") || (runner === "codex" && process.argv.at(-1) !== "-")) process.exit(6);
   const tools = process.argv[process.argv.indexOf("--tools") + 1];
@@ -22,7 +22,7 @@ if (reviewer) {
   if (model === "malformed-verifier") text = '{"decision":"pass","findings":[],"feedback":""}';
 } else {
   while (!existsSync(join(home, "continue"))) await Bun.sleep(10);
-  if (sandbox === "workspace-write") {
+  if (!input.criteria.length) {
     await Bun.write("result.txt", input.attempt === 1 ? "incomplete" : "ready");
   } else {
     if (input.attempt === 2 && input.feedback.includes("Count the inventory")) text = "Verified project answer";

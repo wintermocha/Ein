@@ -73,22 +73,22 @@ test("a paused worker yields its slot and resumes the same process after the nex
     await receiver.ready();
     const a = await delegate("A");
     const b = await delegate("B");
-    await until(() => existsSync(join(folder, "A.started")));
+    await until(() => existsSync(join(folder, ".ein", "task-worktrees", a, "A.started")));
     expect((await status(b)).phase).toBe("pending");
     await success(["slack", "task", "pause", a]);
     const paused = await status(a);
     expect(paused.phase).toBe("paused");
-    await until(() => existsSync(join(folder, "B.started")));
+    await until(() => existsSync(join(folder, ".ein", "task-worktrees", b, "B.started")));
     await success(["slack", "task", "resume", a]);
     expect((await status(a)).phase).toBe("resume_pending");
     expect((await status(a)).activeMs).toBe(paused.activeMs);
-    writeFileSync(join(folder, "B.finish"), "");
+    writeFileSync(join(folder, ".ein", "task-worktrees", b, "B.finish"), "");
     await until(async () => (await status(a)).phase === "running");
-    writeFileSync(join(folder, "A.finish"), "");
+    writeFileSync(join(folder, ".ein", "task-worktrees", a, "A.finish"), "");
     await receiver.complete();
     expect((await status(a)).tokens).toBe(7);
     expect((await status(b)).phase).toBe("approved");
-    expect(readFileSync(join(folder, "A.started"), "utf8").trim().split("\n")).toHaveLength(1);
+    expect(readFileSync(join(folder, ".ein", "task-worktrees", a, "A.started"), "utf8").trim().split("\n")).toHaveLength(1);
   } finally {
     receiver.child.kill("SIGTERM");
     await receiver.child.exited;
@@ -105,7 +105,7 @@ test("configured token budget stops further verification and waits for owner con
     'if (process.argv.includes("mcp")) { console.log("[]"); process.exit(0); }',
     'const prompt = await Bun.stdin.text();',
     'const role = prompt.startsWith("Independently verify") ? "verifier" : "worker";',
-    'appendFileSync("invocations", role + "\\n");',
+    'appendFileSync(process.env.HOME + "/invocations", role + "\\n");',
     'const result = role === "worker" ? { reply:"ready", evidence:[] } : {decision:"rework",findings:[{criterion:0,met:false,evidence:"missing"}],feedback:"retry"};',
     'console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:JSON.stringify(result)}}));',
     'console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:4,output_tokens:2}}));',
@@ -177,6 +177,72 @@ test("cancelling pending and live work sends one notice each and preserves the p
       expect(receiver.posts.filter(post => JSON.stringify(post).includes(id))).toHaveLength(1);
     }
   } finally {
+    receiver.child.kill("SIGTERM");
+    await receiver.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 16000);
+
+test.each([
+  ["worker", "SIGKILL"],
+  ["verifier", "SIGKILL"],
+  ["worker", "SIGCONT"],
+] as const)("external exit of a paused %s (%s) hands off and releases the task", async (role, signal) => {
+  const { folder, bin, configFile, success, connect } = sessionFixture(undefined, { FIXTURE_MANUAL_EVENTS: "1" });
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  writeFileSync(configFile, JSON.stringify({ ...config, taskVerification: { enabled: true } }));
+  writeFileSync(join(bin, "codex"), "#!" + process.execPath + "\n" + [
+    'import {existsSync} from "node:fs";',
+    'if (process.argv.includes("mcp")) { console.log("[]"); process.exit(0); }',
+    'const prompt = await Bun.stdin.text();',
+    'const role = prompt.startsWith("Independently verify") ? "verifier" : "worker";',
+    'const {goal} = JSON.parse(prompt.trimEnd().split("\\n").at(-1));',
+    'if (role === "worker") await Bun.write(goal + ".worker.pid", String(process.pid));',
+    'await Bun.write(process.env.HOME + "/" + goal + "." + role + ".pid", String(process.pid));',
+    'if (goal === "A" && role === ' + JSON.stringify(role) + ') { while (!existsSync(process.env.HOME + "/A.finish")) await Bun.sleep(20); }',
+    'const result = role === "worker" ? {reply:goal,evidence:[]} : {decision:"pass",findings:[{criterion:0,met:true,evidence:"done"}]};',
+    'console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:JSON.stringify(result)}}));',
+    'console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:5,output_tokens:2}}));',
+  ].join("\n"), {mode: 0o700});
+  const receiver = connect(undefined, 2);
+  const next = async () => readTurn(await success(["slack", "next", "--session", "lead"]));
+  const status = async (id: string) => JSON.parse(await success(["slack", "task", "status", id]));
+  let pid: number | undefined;
+  try {
+    await receiver.ready();
+    const root = "1810000000.000001";
+    const send = (name: string, ts: string) => receiver.child.send({ id: name,
+      event: { type: "message", user: "UOWNER", thread_ts: root, ts, text: name } });
+    const delegate = async (goal: string) => (await success(["slack", "delegate", (await next()).receipt, "--stdin"],
+      JSON.stringify({goal, checks:[{path:goal + ".worker.pid"}], criteria:goal === "A" && role === "verifier" ? ["done"] : []}))).trim();
+    const a = await delegate("A");
+    const marker = join(folder, "A." + role + ".pid");
+    await until(() => existsSync(marker));
+    pid = Number(readFileSync(marker, "utf8"));
+    expect(Number.isSafeInteger(pid) && pid > 1).toBe(true);
+    await success(["slack", "task", "pause", a]);
+    expect((await status(a)).phase).toBe("paused");
+    if (signal === "SIGCONT") writeFileSync(join(folder, "A.finish"), "");
+    process.kill(pid, signal);
+    await until(async () => (await status(a)).phase === "escalated");
+    const exited = await status(a);
+    expect(exited).toMatchObject({ pausedFrom: null, holdReason: null, attempts: [
+      { attempt: 1, outcome: "escalated", feedback: expect.stringContaining("일시정지") },
+    ] });
+    expect(() => process.kill(pid!, 0)).toThrow();
+    pid = undefined;
+    const handoff = await next();
+    expect(handoff.message).toContain("일시정지");
+    expect(handoff.message).toContain(a);
+    expect(handoff.message).toContain(role === "worker" ? "워커" : "검수기");
+    await success(["slack", "reply", handoff.receipt, "종료를 확인했습니다."]);
+    send("second", "1810000000.000003");
+    const b = await delegate("B");
+    await until(async () => (await status(b)).phase === "approved");
+    await receiver.complete();
+    expect(receiver.posts).toHaveLength(2);
+  } finally {
+    if (pid && pid > 1) try { process.kill(pid, "SIGKILL"); } catch {}
     receiver.child.kill("SIGTERM");
     await receiver.child.exited;
     rmSync(folder, { recursive: true, force: true });

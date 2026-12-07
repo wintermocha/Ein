@@ -7,7 +7,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Config } from "../src/config";
+import { loadConfig, type Config } from "../src/config";
+import { SessionRouting } from "../src/orchestrator/session-routing";
+import { turnFiles } from "../src/orchestrator/turn-files";
 import type { projectTask } from "../src/orchestrator/task-spec";
 import type { z } from "zod";
 
@@ -117,6 +119,42 @@ test("orchestrate recovers an ACKed mention and an accepted POST, then sends onl
   }
 }, 24_000);
 
+test("orchestrate resumes an older running/main reservation without sending its prompt again", async () => {
+  const { dir, run, rows } = orchestrateFixture();
+  const verification = { enabled: true };
+  const mention = "<@UBOT> project:ein review ./release";
+  const question = "Which release should I review?";
+  try {
+    expect(await run("crash", "codex", verification, mention)).toEqual({ code: 42, out: "", err: "" });
+    const config = loadConfig(join(dir, "config.json"));
+    const state = new ReceiverState(config.stateFile, config.team, config.botUser, "orchestrate");
+    try {
+      const [job] = state.jobs.ready();
+      if (!job) throw new Error("Expected the acknowledged mention to be queued");
+      const root = join(config.stateFile + ".orchestration", state.jobs.installationId);
+      const routing = new SessionRouting(state.jobs, config, "codex", join(root, "workspaces"));
+      const oldTarget = { stage: "main", project: "ein" } as const;
+      const session = routing.reserve(job, oldTarget);
+      const running = state.jobs.advance(job.id, job.attempt, { stage: "running/main", project: "ein", sessionId: session.id });
+      if (!running) throw new Error("Could not start the legacy main turn");
+      const request = routing.request(running, oldTarget, session);
+      expect(request.verification).toBe("delegate");
+      const files = turnFiles(join(root, "turns"), request);
+      const { claim } = files.reserve(30_000, request.threadWindow?.before);
+      writeFileSync(join(files.resultDir, claim.nonce + ".json"), JSON.stringify({
+        jobId: job.id, attempt: running.attempt, result: { kind: "ask", question },
+      }));
+    } finally { state.close(); }
+
+    const result = await run("verification", "codex", verification, mention);
+    using db = new Database(config.stateFile, { readonly: true });
+    expect(db.query("SELECT status, attempt FROM jobs").all()).toEqual([{ status: "waiting", attempt: 1 }]);
+    expect(result).toEqual({ code: 0, out: "", err: "" });
+    expect(rows("herdr.jsonl").filter(call => call.command === "agent prompt")).toHaveLength(0);
+    expect(rows("posts.jsonl")).toMatchObject([{ channel: "CPROJECT", thread_ts: "1000000001.000001", text: question }]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 12_000);
+
 test("a live orchestrator resumes a held DM question once after an external jobs recheck confirms its post", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ein-choice-cli-"));
   const bin = join(dir, "bin");
@@ -208,6 +246,7 @@ test.each(["criteria", "files"])("orchestrate posts one verified reply in the or
     } else {
       expect(calls.filter(call => call.reviewer).map(call => [call.attempt, call.model, call.sandbox]))
         .toEqual([[1, "resumed-model", "read-only"], [2, "resumed-model", "read-only"]]);
+      expect(calls.find(call => call.reviewer && call.attempt === 1)?.warnings).toContainEqual(expect.stringContaining("테스트"));
       expect(posts[0].text).toBe("Verified project answer");
       const details = jobDetails();
       expect(details).toContain("Task Verification: approved (시도 2)");

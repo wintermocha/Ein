@@ -18,6 +18,7 @@ export class TaskScheduler {
   private readonly live = new Map<string, LiveTask>();
   private slot: LiveTask | undefined;
   private operations = Promise.resolve();
+  private cleanupRetry: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private store: VerificationStore, private config: Config, private main: MainSession,
     private signal: AbortSignal, private wake: () => void, private failed: (error: unknown) => void) {}
@@ -29,9 +30,27 @@ export class TaskScheduler {
     return result;
   }
 
+  private waitingForCleanup(): boolean {
+    const blockers = this.store.cleanupBlockers();
+    if (!blockers.length) return false;
+    if (!this.cleanupRetry) {
+      this.cleanupRetry = setTimeout(() => {
+        this.cleanupRetry = undefined;
+        void this.serialize(async () => {
+          if (this.signal.aborted) return;
+          for (const { id, processGroup } of blockers) {
+            if (await groupHasExited(processGroup)) this.store.confirmGroupExit(id, processGroup);
+          }
+          if (!this.signal.aborted && !this.waitingForCleanup()) this.wake();
+        }).catch(this.failed);
+      }, 1000);
+    }
+    return true;
+  }
+
   dispatch() {
     return this.serialize(async () => {
-      if (this.slot || this.signal.aborted) return;
+      if (this.slot || this.signal.aborted || this.waitingForCleanup()) return;
       for (const task of this.live.values()) {
         if (this.store.controlPhase(task.id) === "resume_pending") {
           await this.resume(task, true);
@@ -59,6 +78,7 @@ export class TaskScheduler {
         this.store.setProcessGroup(task.id, worker?.groupId ?? null);
         live.worker = worker;
       },
+      cleanupPending: pgid => this.store.blockProcessGroup(task.id, pgid),
       progress: () => meter.progress(),
       usage: tokens => meter.check(tokens),
     };
@@ -68,27 +88,30 @@ export class TaskScheduler {
       if (live.gate && !signal.aborted) await live.gate.promise;
       meter.check();
     };
-    const runner = new TaskRunner(this.store, this.config, this.wake, signal, this.main, { ...observer, checkpoint });
+    const runner = new TaskRunner(this.store, this.config, this.wake, signal, this.main, {
+      ...observer, checkpoint,
+      // In the runner this is checked only after an observed process settles, never while
+      // stopping. The observer drops the handle only after group exit is verified.
+      workerEndedWhilePaused: () => live.gate !== undefined && live.worker === undefined,
+    });
     meter.start();
     const interval = setInterval(() => {
       try { meter.check(); } catch (error) { this.failed(error); }
     }, 1000);
-    live.done = (signal.aborted ? Promise.resolve() : runner.run(task)).finally(() => {
+    live.done = (signal.aborted ? Promise.resolve() : runner.run(task)).catch(error => {
+      if (!(error instanceof WorkerCleanupError)) throw error;
+      this.store.cancellationUnverified(task.id);
+    }).finally(() => {
       clearInterval(interval);
       signal.removeEventListener("abort", release);
+      live.gate = undefined;
       meter.pause();
+    }).then(() => {
       if (this.slot === live) this.slot = undefined;
       this.live.delete(task.id);
       this.wake();
     });
-    void live.done.catch(error => {
-      if (error instanceof WorkerCleanupError) {
-        this.store.cancellationUnverified(task.id);
-        this.wake();
-      } else {
-        this.failed(error);
-      }
-    });
+    void live.done.catch(this.failed);
   }
 
   private async resume(task: LiveTask, deferred: boolean) {
@@ -118,7 +141,7 @@ export class TaskScheduler {
           if (!task) {
             const pgid = this.store.processGroup(id);
             const uncertain = phase === "cancel_unverified" || phase === "pause_unverified";
-            const verified = pgid === null ? !uncertain : await groupHasExited(pgid);
+            const verified = pgid === null ? !uncertain || this.store.groupExitConfirmed(id) : await groupHasExited(pgid);
             if (!verified) {
               this.store.cancellationUnverified(id);
               return "취소 미검증: 기존 프로세스 그룹의 종료를 확인할 수 없습니다.";
@@ -126,10 +149,9 @@ export class TaskScheduler {
           } else {
             if (!this.store.beginCancel(id)) return "이 상태에서는 취소할 수 없습니다.";
             task.abort.abort();
-            try { await task.done; }
-            catch (error) {
-              if (error instanceof WorkerCleanupError) return "취소 미검증: 하위 프로세스 그룹의 종료를 확인할 수 없습니다.";
-              throw error;
+            await task.done;
+            if (this.store.controlPhase(id) === "cancel_unverified" && !this.store.groupExitConfirmed(id)) {
+              return "취소 미검증: 하위 프로세스 그룹의 종료를 확인할 수 없습니다.";
             }
           }
           if (!this.store.cancelTask(id)) return "이 상태에서는 취소할 수 없습니다.";
@@ -168,7 +190,10 @@ export class TaskScheduler {
           }
           if (!task?.worker) return "재개 미검증: 원래 워커의 실행 상태를 확인할 수 없습니다.";
           if (!this.store.setResumePending(id)) return "작업 상태가 변경됐습니다.";
-          if (!this.slot) return this.resume(task, false);
+          if (!this.slot) {
+            if (!this.waitingForCleanup()) return this.resume(task, false);
+            return "기존 워커의 종료가 확인되면 재개합니다.";
+          }
           this.wake();
           return "현재 작업이 끝나면 재개합니다.";
       }
@@ -176,6 +201,7 @@ export class TaskScheduler {
   }
 
   async stopped() {
+    clearTimeout(this.cleanupRetry);
     await this.operations;
     await Promise.all([...this.live.values()].map(task => task.done));
   }

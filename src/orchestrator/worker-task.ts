@@ -127,7 +127,11 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   // Descendants can keep stdout open after the group leader exits, including during a
   // control transition. Reap them on exit so waiting for pipe EOF cannot strand them.
   let terminating: Promise<void> | undefined;
-  const terminate = () => terminating ??= pid ? terminateWorkerGroup(pid) : Promise.resolve();
+  const terminate = () => terminating ??= (async () => {
+    if (!pid) return;
+    try { observer?.cleanupPending?.(pid); }
+    finally { await terminateWorkerGroup(pid); }
+  })();
   if (observer && pid) child.once("exit", () => { void terminate().catch(interrupted.reject); });
   let output: Promise<string> | undefined;
   let files: FSWatcher | undefined;
@@ -173,6 +177,11 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   signal.addEventListener("abort", cancel, { once: true });
   if (signal.aborted) cancel();
   try {
+    // Keep the group identifiable even if the guard or file watcher fails during startup.
+    if (observer && pid) observer.process(workerControl(child, pid, () => {
+      interrupted.reject(new WorkerCleanupError());
+      void terminate().catch(interrupted.reject);
+    }));
     if (guard) await guard.ready;
     signal.throwIfAborted();
     if (observer && access === "write") {
@@ -182,7 +191,6 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
       // Output remains observable if the OS loses the watch while a task is running.
       files.on("error", () => files?.close());
     }
-    if (observer && pid) observer.process(workerControl(child, pid, () => interrupted.reject(new WorkerCleanupError())));
     child.stdin.end(observer ? "ready\n" + task : task);
     output = finalReply(runner, child.stdout, progress, observer);
     const result = Promise.all([closed, output]);

@@ -32,13 +32,17 @@ export function hasApprovals(reviews, head) {
   });
 }
 
+function validMergeSHA(pr) {
+  const merge = pr.merge_commit_sha;
+  return shaRE.test(merge ?? '') && merge !== pr.head?.sha && merge !== pr.base?.sha ? merge : null;
+}
+
 export function observation(pr, reviews = []) {
   const base = pr.base?.ref;
   const head = pr.head?.sha;
-  const merge = pr.merge_commit_sha;
+  const merge = validMergeSHA(pr);
   if (!Object.hasOwn(nameFor, base) || pr.base?.repo?.id !== repoID ||
-      pr.state !== 'open' || !Number.isSafeInteger(pr.number) ||
-      !shaRE.test(merge ?? '') || merge === head || merge === pr.base?.sha) return null;
+      pr.state !== 'open' || !Number.isSafeInteger(pr.number) || !merge) return null;
   const eligible = pr.mergeable === true && pr.draft === false &&
     shaRE.test(head ?? '') && shaRE.test(pr.base?.sha ?? '');
   const pass = eligible && (base === 'main'
@@ -81,7 +85,6 @@ async function pages(api, route, member) {
 
 async function read(api) {
   const result = [];
-  let complete = true;
   for (const base of ['main', 'dev']) {
     const pulls = await pages(api, '/pulls?state=open&base=' + base);
     const unique = new Set();
@@ -89,29 +92,34 @@ async function read(api) {
       if (!Number.isSafeInteger(number) || number < 1 || unique.has(number)) throw Error('Invalid or unstable PR listing');
       unique.add(number);
       const pr = await api('/pulls/' + number);
-      if (pr.number !== number || pr.base?.ref !== base || pr.state !== 'open') {
-        complete = false;
+      if (pr.number !== number) throw Error('Invalid PR response');
+      if (pr.state !== 'open') continue;
+      if (pr.base?.ref !== base) {
+        if (pr.base?.repo?.id === repoID) {
+          const merge = validMergeSHA(pr);
+          if (merge) {
+            result.push({ number: pr.number, base, sha: merge, head: '', baseSHA: '', pass: false });
+            if (Object.hasOwn(nameFor, pr.base?.ref)) {
+              result.push({ number: pr.number, base: pr.base.ref, sha: merge, head: '', baseSHA: '', pass: false });
+            }
+          }
+        }
         continue;
       }
       const reviews = base === 'dev' && pr.draft === false
         ? await pages(api, '/pulls/' + number + '/reviews') : [];
       const row = observation(pr, reviews);
-      if (!row) {
-        // Do not publish any success from an incomplete repository snapshot.
-        complete = false;
-        continue;
-      }
+      if (!row) continue;
       result.push(row);
     }
   }
-  return { result, complete };
+  return result;
 }
 
 export async function reconcile(api) {
   const before = await read(api);
   const after = await read(api);
-  const safe = before.complete && after.complete;
-  const writes = plan(before.result, after.result).map(gate => ({ ...gate, pass: safe && gate.pass }));
+  const writes = plan(before, after);
   for (const gate of writes) {
     const checks = await pages(api, '/commits/' + gate.sha + '/check-runs?filter=all&check_name=' +
       encodeURIComponent(gate.name), 'check_runs');

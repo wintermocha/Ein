@@ -37,7 +37,7 @@ function summarize(bytes: Buffer) {
 }
 
 export async function runCommandCheck(cwd: string, check: CommandCheck, signal: AbortSignal,
-  observer?: WorkerObserver, config?: Config): Promise<CommandEvidence> {
+  observer?: WorkerObserver, config?: Config, dependencyStep?: DependencyStep): Promise<CommandEvidence> {
   signal.throwIfAborted();
   const [executable, ...args] = check.command;
   if (!executable) throw new TypeError("command requires an executable");
@@ -45,6 +45,7 @@ export async function runCommandCheck(cwd: string, check: CommandCheck, signal: 
   try {
     signal.throwIfAborted();
     const sandbox = await commandSandbox(cwd, home, executable, config);
+    if (!sandbox && dependencyStep) throw new SetupError("검수 의존성을 확인할 Bun 실행 파일을 찾을 수 없습니다.");
     if (!sandbox) return { command: check.command, matched: false, exitCode: null, stdout: "", stderr: "",
       ...(check.stdoutMatches && { stdoutMatches: check.stdoutMatches }), failure: "검수 실행 파일을 찾을 수 없습니다." };
     signal.throwIfAborted();
@@ -140,9 +141,11 @@ export async function runCommandCheck(cwd: string, check: CommandCheck, signal: 
     const output = Buffer.concat(stdout);
     if (!failure && child.exitCode !== 0) failure = child.exitCode === null
       ? "검수 명령이 정상적으로 종료되지 않았습니다." : "검수 명령의 종료 코드가 0이 아닙니다.";
+    const errors = Buffer.concat(stderr);
+    if (dependencyStep) verifyDependencyOutput(dependencyStep, output, errors, failure);
     if (!failure && check.stdoutMatches) failure = await checkStdout(check.stdoutMatches, output, signal);
     return { command: check.command, ...(check.stdoutMatches && { stdoutMatches: check.stdoutMatches }),
-      matched: failure === undefined, exitCode: child.exitCode, stdout: summarize(output), stderr: summarize(Buffer.concat(stderr)),
+      matched: failure === undefined, exitCode: child.exitCode, stdout: summarize(output), stderr: summarize(errors),
       ...(failure && { failure }) };
   } finally { await rm(home, { recursive: true, force: true }); }
 }
@@ -152,11 +155,43 @@ export const bunDependencyInstall: CommandCheck = {
   reason: "검수 스냅샷의 Bun 잠금 파일로 임시 폴더에 의존성을 준비합니다.",
 };
 
-export async function prepareReviewDependencies(cwd: string, signal: AbortSignal, observer?: WorkerObserver, config?: Config) {
-  const result = await runCommandCheck(cwd, bunDependencyInstall, signal, observer, config);
-  if (!result.matched) {
-    const detail = result.stderr.trim() || result.failure;
-    throw new SetupError("검수 스냅샷의 잠금 파일에 맞는 의존성을 오프라인으로 준비할 수 없어 검수를 보류합니다." +
-      (detail ? "\n" + detail : ""));
+export const bunDependencyInventory: CommandCheck = {
+  command: ["bun", "pm", "licenses", "--json"],
+  reason: "Bun 잠금 파일에서 현재 플랫폼에 필요한 패키지가 임시 검수 폴더에 모두 설치됐는지 확인합니다.",
+};
+
+export function dependencySetupCommands(check: CommandCheck, requiresInstall: boolean): [CommandCheck, CommandCheck] | undefined {
+  const explicitInstall = isDeepStrictEqual(check.command, bunDependencyInstall.command);
+  if (!requiresInstall && !explicitInstall) return;
+  return [explicitInstall ? check : bunDependencyInstall,
+    isDeepStrictEqual(check.command, bunDependencyInventory.command) ? check : bunDependencyInventory];
+}
+
+export type DependencyStep = "install" | "inventory";
+
+function verifyDependencyOutput(step: DependencyStep, stdout: Buffer, stderr: Buffer, failure?: string) {
+  if (step === "inventory" && !failure) {
+    // Bun can skip an uncached optional package and still exit 0. The lock-aware
+    // inventory excludes foreign platforms and reports missing packages on stderr.
+    if (stderr.toString("utf8").trim()) failure = "Bun이 설치 목록을 확인하면서 진단을 출력했습니다.";
+    else {
+      let inventory: unknown;
+      try { inventory = JSON.parse(stdout.toString("utf8")); } catch { /* reported below */ }
+      if (!inventory || typeof inventory !== "object" || Array.isArray(inventory))
+        failure = "Bun이 유효한 JSON 설치 목록을 반환하지 않았습니다.";
+    }
   }
+  if (!failure) return;
+  const detail = summarize(stderr).trim() || failure;
+  const reason = step === "install" ? "검수 스냅샷의 잠금 파일에 맞는 의존성을 오프라인으로 준비할 수 없어" :
+    "현재 플랫폼의 잠긴 의존성이 모두 설치됐는지 확인할 수 없어";
+  throw new SetupError(reason + " 검수를 보류합니다.\n" + detail);
+}
+
+export async function prepareReviewDependencies(cwd: string, signal: AbortSignal,
+  run = (check: CommandCheck, step: DependencyStep) => runCommandCheck(cwd, check, signal, undefined, undefined, step),
+  install = bunDependencyInstall, inventory = bunDependencyInventory) {
+  const installed = await run(install, "install");
+  const listed = await run(inventory, "inventory");
+  return new Map([[install, installed], [inventory, listed]]);
 }

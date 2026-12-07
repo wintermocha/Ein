@@ -7,6 +7,7 @@ import { herdrEnvironment } from "../herdr/herdr-environment";
 import { snifferEnvironment } from "../memory/sniffer";
 import { git, taskWorktreeDirectory } from "./git-worktree";
 import { checkWorkspaceLinks, copyProject, filesDigest, hasCommittedPrivateInputs, importDependencies, importWorkingChanges, installDependencies, freezeFiles, missingFile, privateInputs, restoreFiles } from "./task-files";
+import { dependencySnapshot, reviewDependencies } from "./task-dependencies";
 import type { VerificationTask } from "./verification-store";
 
 export { inspectChecks } from "./task-checks";
@@ -112,10 +113,13 @@ export async function snapshot(task: VerificationTask, cwd: string, signal: Abor
   await checkBranch(task, cwd, signal);
   if (!task.receipt.startsWith("job:")) await checkWorkspaceLinks(cwd, signal);
   const dependencies = await exists(cwd + ".dependencies");
-  if (dependencies) await git(cwd, ["rm", "--cached", "--ignore-unmatch", "-rf", "--", "node_modules"], signal);
-  await stageWorkspace(cwd, dependencies, signal);
+  const installation = task.receipt.startsWith("job:") ? undefined : await dependencySnapshot(cwd, dependencies, signal);
+  const excludeModules = installation?.exclude ?? dependencies;
+  if (excludeModules) await git(cwd, ["rm", "--cached", "--ignore-unmatch", "-rf", "--", "node_modules"], signal);
+  await stageWorkspace(cwd, excludeModules, signal);
   await git(cwd, [...commitIdentity, "commit",
-    "--no-gpg-sign", "--allow-empty", "-m", "Task " + task.id + " attempt " + task.attempt], signal);
+    "--no-gpg-sign", "--allow-empty", "-m", "Task " + task.id + " attempt " + task.attempt,
+    ...(installation ? ["-m", installation.trailer] : [])], signal);
   return git(cwd, ["rev-parse", "HEAD"], signal);
 }
 
@@ -138,15 +142,16 @@ export async function matchesSnapshot(cwd: string, revision: string, signal: Abo
 }
 
 export async function reviewWorkspace(workspace: string, revision: string, signal: AbortSignal, dependencies = false) {
-  if (!revision) return { cwd: workspace, close: undefined };
+  if (!revision) return { cwd: workspace, close: undefined, requiresBunInstall: false };
   const cwd = await mkdtemp(join(dirname(workspace), "review-"));
   const files = revision.startsWith("files:");
+  let requiresBunInstall = false;
   try {
     if (files) await restoreFiles(workspace, revision, cwd, signal);
     else {
       await git(workspace, ["worktree", "add", "--detach", cwd, revision], signal);
       try {
-        if (dependencies) await installDependencies(workspace, cwd, signal);
+        if (dependencies) requiresBunInstall = await reviewDependencies(workspace, cwd, revision, signal);
       } catch (error) {
         await git(workspace, ["worktree", "remove", "--force", cwd]);
         throw error;
@@ -156,7 +161,7 @@ export async function reviewWorkspace(workspace: string, revision: string, signa
     await rm(cwd, { recursive: true, force: true });
     throw error;
   }
-  return { cwd, close: async () => {
+  return { cwd, requiresBunInstall, close: async () => {
     if (files) await rm(cwd, { recursive: true, force: true });
     else await git(workspace, ["worktree", "remove", "--force", cwd], AbortSignal.timeout(30_000));
   } };

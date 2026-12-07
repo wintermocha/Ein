@@ -63,7 +63,7 @@ test.each([
     const request = routing.request(job, target, routing.reserve(job, target));
     expect(request).toMatchObject({
       role: "main", memoryScope: null,
-      verification: channel === "DDM" ? "plan" : "delegate",
+      verification: channel === "CNEW" ? "delegate" : "plan",
     });
     expect(request.projects).toEqual(["tracker"]);
     routing.apply(job, target, request, { kind: "assign", project: "tracker",

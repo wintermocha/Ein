@@ -1,8 +1,11 @@
 import type { Database } from "bun:sqlite";
+import { join } from "node:path";
+import { snifferEnvironment } from "../memory/sniffer";
 import { createHash, randomUUID } from "node:crypto";
 import { mainSession, type MainSession, type Runner } from "../config";
 import { redactCredentials } from "../redaction";
 import type { ProgressTransition } from "../slack/progress-store";
+import type { CheckEvidence } from "./task-checks";
 import { taskSpec, type TaskSpec } from "./task-spec";
 
 type Row = {
@@ -12,7 +15,8 @@ export type VerificationTask = Omit<Row, "spec"> & { spec: TaskSpec; request: st
 export type VerificationEvidence = {
   revision: string | null;
   memoryHash?: string;
-  checks: { path: string; matched: boolean; hash: string }[];
+  checks: CheckEvidence[];
+  skipped?: { command: string[]; reason: string }[];
   verifier?: { runner: Runner; model: string | null; decision: string; findings: { criterion: number; met: boolean; evidence: string }[] };
 };
 
@@ -91,17 +95,35 @@ export abstract class VerificationLedger {
   protected abstract requestReview(original: string, escalation: string, id: string, context: string): void;
 
   escalate(id: string, attempt: number, reason: string, evidence?: VerificationEvidence) {
-    this.db.transaction(() => {
+    this.handoff(id, attempt, reason, false, evidence);
+  }
+
+  escalatePausedExit(id: string, attempt: number, reason: string, evidence?: VerificationEvidence) {
+    return this.handoff(id, attempt, reason, false, evidence, true);
+  }
+
+  protected handoff(id: string, attempt: number, reason: string, confirmed: boolean, evidence?: VerificationEvidence, pausedExit = false): boolean {
+    // Only this narrow path may hand off from a paused live worker; queued
+    // pauses and unverified process groups cannot end through this transition.
+    const condition = pausedExit
+      ? "phase IN ('paused','resume_pending') AND pausedFrom = 'running' AND processGroup IS NULL"
+      : confirmed ? "phase = 'awaiting_approval'" : "phase IN ('running','pending')";
+    const clearPause = pausedExit ? ", pausedFrom = NULL, holdReason = NULL" : "";
+    return this.db.transaction(() => {
       const receipt = randomUUID();
       const row = this.db.query<{receipt: string; spec: string}, [string, string, string, number]>(
-        `UPDATE verified_tasks SET phase = 'escalated', escalation = ? WHERE session = ? AND id = ? AND attempt = ?
-          AND phase IN ('running','pending') RETURNING receipt, spec`).get(receipt, this.session, id, attempt);
-      if (!row) return;
+        `UPDATE verified_tasks SET phase = 'escalated', escalation = ?${clearPause} WHERE session = ? AND id = ? AND attempt = ?
+          AND ${condition} RETURNING receipt, spec`)
+        .get(receipt, this.session, id, attempt);
+      if (!row) return false;
       this.record(id, attempt, "escalated", reason, evidence);
       const spec = taskSpec.parse(JSON.parse(row.spec));
-      const artifact = spec.mode === "write" ? "\n작업 브랜치: codex/ein-task-" + id : "";
+      const artifact = this.session === "orchestrate"
+        ? (spec.mode === "write" ? "\n작업 브랜치: codex/ein-task-" + id : "")
+        : "\n전용 작업 폴더: " + join(snifferEnvironment().EIN_HOME, "task-worktrees", id);
       const context = "Task Verification " + id + " · " + attempt + "차 · " + spec.goal + artifact + "\n" + reason;
       this.requestReview(row.receipt, receipt, id, redactCredentials(context));
+      return true;
     })();
   }
 

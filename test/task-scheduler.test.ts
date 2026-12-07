@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../src/config";
+import * as host from "../src/orchestrator/host-boot-id";
 import { TaskScheduler } from "../src/orchestrator/task-scheduler";
 import { taskSpec } from "../src/orchestrator/task-spec";
 import * as processes from "../src/orchestrator/worker-process";
@@ -97,10 +98,20 @@ test("an unverified worker exit blocks new and resumed work until its process gr
   }
 }, 10000);
 
-test("a restarted receiver waits for the recorded group to exit before starting queued work", async () => {
+const firstBoot = "0dd78021-da80-4249-b134-86146557d2be";
+const secondBoot = "6184da86-f669-4dd4-8dd0-3939e57c8594";
+
+test.each([
+  { scenario: "a reboot reused the PGID", saved: firstBoot, current: secondBoot, waitForExit: false },
+  { scenario: "the host is on the same boot", saved: firstBoot, current: firstBoot, waitForExit: true },
+  { scenario: "the saved boot is unknown", saved: null, current: secondBoot, waitForExit: true },
+  { scenario: "the current boot is unknown", saved: firstBoot, current: null, waitForExit: true },
+])("a restarted receiver schedules queued work when $scenario", async ({ saved, current, waitForExit }) => {
   const dir = mkdtempSync(join(tmpdir(), "ein-restart-group-"));
   const file = join(dir, "state.sqlite");
-  const orphan = group();
+  const occupant = group();
+  using boot = spyOn(host, "hostBootId").mockReturnValue(saved);
+  using probes = spyOn(processes, "groupHasExited");
   using runs = spyOn(workers, "runWorker").mockResolvedValue(answer);
   try {
     let queued: string;
@@ -110,9 +121,10 @@ test("a restarted receiver waits for the recorded group to exit before starting 
       const interrupted = delegate(inbox, "interrupted cancellation");
       queued = delegate(inbox, "next worker");
       expect(inbox.tasks.claim()?.id).toBe(interrupted);
-      inbox.tasks.setProcessGroup(interrupted, orphan.control.groupId);
+      inbox.tasks.setProcessGroup(interrupted, occupant.control.groupId);
       expect(inbox.tasks.beginCancel(interrupted)).toBe(true);
     }
+    boot.mockReturnValue(current);
     using db = new Database(file, { strict: true });
     const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
     inbox.tasks.recover(true);
@@ -120,10 +132,15 @@ test("a restarted receiver waits for the recorded group to exit before starting 
     const { scheduler, failures } = receiver(inbox, lifetime);
     try {
       await scheduler.dispatch();
-      expect(inbox.tasks.controlPhase(queued)).toBe("pending");
-      expect(runs).not.toHaveBeenCalled();
-      await orphan.stop();
+      if (waitForExit) {
+        await until(() => probes.mock.calls.some(([id]) => id === occupant.control.groupId));
+        await scheduler.dispatch();
+        expect(inbox.tasks.controlPhase(queued)).toBe("pending");
+        expect(runs).not.toHaveBeenCalled();
+        await occupant.stop();
+      }
       await until(() => inbox.tasks.controlPhase(queued) === "escalated");
+      if (!waitForExit) expect(await processes.groupHasExited(occupant.control.groupId)).toBe(false);
       expect(runs).toHaveBeenCalledTimes(1);
       expect(failures).toEqual([]);
     } finally {
@@ -131,7 +148,7 @@ test("a restarted receiver waits for the recorded group to exit before starting 
       await scheduler.stopped();
     }
   } finally {
-    await orphan.stop();
+    await occupant.stop();
     rmSync(dir, { recursive: true, force: true });
   }
 }, 10000);

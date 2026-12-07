@@ -1,7 +1,7 @@
 # src/orchestrator/ — 작업 분배·턴 실행·워커·검수
 
 ## OVERVIEW
-Slack 요청을 메인 에이전트 세션 턴으로 넘기고, 위임 작업(task)을 워커·worktree·검수로 실행하는 코어. 점수 24: 28파일 3.6k LOC, `createRunTurn`·`taskSpec`·`Dispatcher`가 테스트 다수의 중심.
+Slack 요청을 메인 에이전트 세션 턴으로 넘기고, 위임 작업(task)을 워커·worktree·검수로 실행하는 코어. 점수 24: 37파일 5.0k LOC, `createRunTurn`·`taskSpec`·`Dispatcher`가 테스트 다수의 중심.
 
 ## STRUCTURE (파일 접두사 = 하위 도메인)
 ```
@@ -11,9 +11,12 @@ session-routing.ts     # SessionRouting: 스레드/채널 → 프로젝트·세�
 agent-turn.ts turn-*.ts thread-prompt.ts   # 메인 세션 1턴: 프롬프트 프레임, 결과 파일, 교정
 job-*.ts jobs.ts       # SQLite job 큐, 질문·교정·재확인·검수 상태, `ein jobs`
 task-*.ts              # 위임 작업 스펙·옵션·예산·스케줄러·실행·제어 저장소
-worker-*.ts            # 워커 프로세스 실행과 출력 수집 (runWorker)
+worker-*.ts            # 워커 프로세스 실행과 출력 수집 (runWorker, finalReply)
 verification-*.ts      # 검수 결과 저장·원장
 git-worktree.ts        # --worktree 작업용 격리 Git worktree
+command-*.ts           # 위임 작업 명령 승인(CommandApprovals)과 실행 샌드박스(commandSandbox)
+host-boot-id.ts        # 호스트 부트 ID (hostBootId, task-control-store.ts가 사용)
+review-bun-cache.ts    # 명령 검사용 Bun 캐시 준비 (stageBunReviewCache, task-command-check.ts가 사용)
 ```
 
 ## WHERE TO LOOK
@@ -26,11 +29,14 @@ git-worktree.ts        # --worktree 작업용 격리 Git worktree
 | 작업 시간·비용 한도 | `task-budget.ts` (`TaskBudget`), `EIN_TASK_SILENCE_MS`, `EIN_TASK_TIMEOUT_MS` |
 | 작업 일시정지·취소 | `task-control-store.ts`, `task-scheduler.ts` |
 | 작업 폴더 결정 | `task-workspace.ts`, `git-worktree.ts` |
+| 워커·검수기 실행과 최종 답 해석 | `task-runner.ts` → `worker-task.ts`(`runWorker`) → `worker-output.ts`(`finalReply`) |
+| 위임 작업 명령 검사·승인 | `task-command-check.ts`(`runCommandCheck`), `command-approvals.ts`, `command-sandbox.ts` |
 | 검수 세션 실행 | `job-verification.ts`, `verification-store.ts`, `verification-ledger.ts` |
 
 ## CONVENTIONS
 - 턴 실행기는 `createRunTurn(runtime, privateRoot, options)`로 만든 `RunTurn` 함수. 테스트는 `runtime`(HerdrRunner의 `ensure`/`prompt` 부분 집합)을 가짜로 주입한다.
-- 턴과 워커의 결과는 stdout이 아니라 비공개 디렉터리의 결과 파일로 받는다. 경로·권한·심볼릭 링크 교체를 검증한다.
+- 메인 턴 결과는 stdout이 아니라 비공개 디렉터리의 결과 파일로 받는다(`agent-turn.ts`가 `turn-files.ts`의 `turnFiles`·`readTurnResult` 사용). 경로·권한·심볼릭 링크 교체를 검증한다.
+- 위임 워커와 검수기에는 결과 파일 계약이 없다. `task-runner.ts`가 `runWorker`로 자식 프로세스를 띄우면 `worker-task.ts`가 stdout을 모으고, `worker-output.ts`의 `finalReply`가 실행기별(`codex`/`omo`/`claude`) 출력 스트림에서 최종 답을 해석한다.
 - 오류는 타입(`SessionLostError`, `TurnError`, `RunnerError`, `AmbiguousWorkspaceError`)으로 구분해 `dispatch.ts`의 `holdReason`에서 운영자용 문구로 바꾼다.
 
 ## ANTI-PATTERNS

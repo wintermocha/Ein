@@ -1,7 +1,7 @@
 # src/ — Ein TypeScript 앱
 
 ## OVERVIEW
-Bun으로 실행하는 `ein` CLI 전체(113파일, 6개 하위 모듈). 점수 28: 파일 수·심볼 밀도·참조 중심성(`ReceiverState` 80+회) 모두 높음.
+Bun으로 실행하는 `ein` CLI 전체(121파일, 6개 하위 모듈). 점수 28: 파일 수·심볼 밀도·참조 중심성(`ReceiverState` 80+회) 모두 높음.
 
 ## STRUCTURE
 ```
@@ -30,7 +30,7 @@ src/
 | Sniffer 호출·환경 변수 | `memory/sniffer.ts` | `snifferEnvironment`, `$EIN_HOME/bin/sniffer` |
 | Claude/Codex/agy 대화 기록 검색 | `memory/source-*.ts`, `memory/history.ts` | `ein history search` |
 | 온보딩·Slack DM 연결 | `setup/setup.ts`, `setup/slack.ts` | 매니페스트 `setup/slack-manifest.json` |
-| 프로젝트 연결 | `setup/project-connect.ts`, `setup/folders.ts` | `snifferJSON`으로 Sniffer 등록 |
+| 프로젝트 연결·폴더 바인딩 | `setup/project-connect.ts`, `setup/folders.ts` | `project-connect.ts`는 `SetupStore`로 `config.json`을 갱신하고 `folders.ts`에서는 `directory`만 가져온다. Sniffer JSON 호출 헬퍼 `snifferJSON`은 `folders.ts`에 정의되어 `folders.ts`(폴더 inspect·bind), `setup/memory.ts`, `memory/history.ts`가 쓴다 |
 | 토큰 마스킹 | `redaction.ts` (`redactCredentials`) | 로그·오류 출력 전에 적용 |
 
 ## CONVENTIONS

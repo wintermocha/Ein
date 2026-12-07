@@ -26,7 +26,10 @@ Socket Mode 이벤트 수신부터 회신 발송, 진행 표시, 선택지, 북�
 - `*-store.ts` = `bun:sqlite` 테이블 소유자, `*-worker.ts` = 그 테이블을 소비하는 루프. 새 기능도 store/worker 쌍으로 나눈다.
 - HTTP는 `ky`, WebSocket은 패치된 `@slack/socket-mode@3.2.0`(루트 `patches/`). 응답은 Zod로 파싱한다.
 - `live.ts`의 `Outage`: 지속 장애당 운영자 진단 1회(2분 지연, stderr).
-- `src/orchestrator/`는 이 디렉터리의 `runSender`·`startProgress`·`fetchThreadHistory`·`startChoiceWorker`를 조립해 쓴다. 역방향 의존은 `Orchestration` 타입 정도로 제한된다.
+- `src/orchestrator/orchestrator.ts`는 이 디렉터리의 `runSender`·`startProgress`·`fetchThreadHistory`·`startChoiceWorker`를 조립해 쓴다. 반대 방향 의존도 타입에 그치지 않는다. 열린 세션 연결·작업 제어·북마크·재확인 경로의 7개 파일이 `src/orchestrator/`를 직접 import한다.
+  - 런타임 값: `session.ts`(`TaskScheduler`, `taskSpec`, `orchestrationRunner`, `verificationWorkerRunner`, `taskGuide`), `session-ipc.ts`(`taskSpec`), `attached-inbox.ts`(`VerificationStore`), `attached-recheck.ts`(`recheckHeldDelivery`), `live.ts`(동적 import한 `prepareOrchestration`)
+  - 타입만: `live.ts`(`Orchestration`), `bookmark-store.ts`(`JobQueue`), `task-commands.ts`(`VerificationStore`, `ApprovalAction`)
+  - orchestrator의 작업 스펙·스케줄러·검수 저장소·재확인 함수를 바꾸면 위 파일도 함께 확인한다.
 
 ## ANTI-PATTERNS
 - `chat.postMessage` 등 발신 API를 새 파일에서 직접 호출하지 말 것. 현재 호출은 `sender-http.ts`, `progress.ts`, `progress-store.ts`뿐이고, 회신은 `DeliveryStore`에 기록한 뒤 sender가 보낸다.

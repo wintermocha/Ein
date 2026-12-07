@@ -1,9 +1,10 @@
 # sniffer/internal/ — Sniffer Go 패키지
 
 ## OVERVIEW
-`sniffer` 바이너리의 구현 전부(10개 패키지, 53파일). 점수 28: 하위 패키지 10개, `model`·`config`가 각각 20개 넘는 파일에서 import되는 중심 패키지.
+`sniffer` 바이너리의 구현 전부(10개 패키지, 52파일 중 비테스트 33). 점수 28: 하위 패키지 10개, `model`·`config`가 각각 20개 넘는 파일에서 import되는 중심 패키지.
 
-## STRUCTURE (비테스트 import 기준 의존: app → worker → recall → native·store·search·ledger·host·config, store·search·ledger → model. native·config·host·model은 내부 의존 없음. 역방향 import 금지)
+## STRUCTURE
+비테스트 import 기준 주 의존: `app → worker·store`, `worker → recall → native·search·ledger·host·config`, `store·search·ledger → model`. `app`은 `ledger`를 뺀 모든 패키지를 직접 import하고, `worker`·`recall`도 `native`·`config`·`host`·`model`을 직접 쓴다. 읽기 전용 회상(`recall`)은 Git 저장/복구(`store`)를 import하지 않으며 `store`를 쓰는 곳은 `app`뿐이다. `native`·`config`·`host`·`model`은 내부 의존 없음. 역방향 import 금지.
 ```
 app/     # CLI 명령 구현 (Run, memory/project/group/folder/delegate/handoff/hook/mcp/bridge/worker)
 worker/  # Codex·agy 지속 대화를 회상 엔진으로 감싼 Engine, HTTP Client

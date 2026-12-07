@@ -42,8 +42,9 @@ test.each([
   } finally { await h.close(); }
 });
 
-test("a refusal resumes an explicit project question saved as main by an older version", async () => {
-  const h = createHarness(async () => ({ kind: "cancel" }), { verification: true });
+test("declining a legacy main plan releases the thread without creating a verification task", async () => {
+  const h = createHarness(async request => request.jobId === 1
+    ? { kind: "cancel" } : { kind: "reply", text: "다음 요청을 받았습니다." }, { verification: true });
   try {
     const channel = "CWEB";
     const root = h.send("project:api 릴리스를 검토해 줘", { channel });
@@ -56,6 +57,11 @@ test("a refusal resumes an explicit project question saved as main by an older v
     await h.dispatcher.idle();
     expect(h.state.jobs.get(prior.id)?.status).toBe("done");
     expect(h.settle()).toMatchObject([{ channel, threadTs: root, text: expect.stringContaining("취소") }]);
+    expect(h.state.choices?.db.query("SELECT id FROM verified_tasks").all()).toEqual([]);
+
+    h.send("안녕하세요", { channel, root });
+    await h.dispatcher.idle();
+    expect(h.settle()).toMatchObject([{ channel, threadTs: root, text: "다음 요청을 받았습니다." }]);
   } finally { await h.close(); }
 });
 

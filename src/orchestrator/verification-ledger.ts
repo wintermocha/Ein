@@ -94,13 +94,23 @@ export abstract class VerificationLedger {
     this.handoff(id, attempt, reason, false, evidence);
   }
 
-  protected handoff(id: string, attempt: number, reason: string, confirmed: boolean, evidence?: VerificationEvidence): boolean {
+  escalatePausedExit(id: string, attempt: number, reason: string, evidence?: VerificationEvidence) {
+    return this.handoff(id, attempt, reason, false, evidence, true);
+  }
+
+  protected handoff(id: string, attempt: number, reason: string, confirmed: boolean, evidence?: VerificationEvidence, pausedExit = false): boolean {
+    // Only this narrow path may hand off from a paused live worker; queued
+    // pauses and unverified process groups cannot end through this transition.
+    const condition = pausedExit
+      ? "phase IN ('paused','resume_pending') AND pausedFrom = 'running' AND processGroup IS NULL"
+      : confirmed ? "phase = 'awaiting_approval'" : "phase IN ('running','pending')";
+    const clearPause = pausedExit ? ", pausedFrom = NULL, holdReason = NULL" : "";
     return this.db.transaction(() => {
       const receipt = randomUUID();
-      const row = this.db.query<{receipt: string; spec: string}, [string, string, string, number, number]>(
-        `UPDATE verified_tasks SET phase = 'escalated', escalation = ? WHERE session = ? AND id = ? AND attempt = ?
-          AND CASE WHEN ? THEN phase = 'awaiting_approval' ELSE phase IN ('running','pending') END RETURNING receipt, spec`)
-        .get(receipt, this.session, id, attempt, Number(confirmed));
+      const row = this.db.query<{receipt: string; spec: string}, [string, string, string, number]>(
+        `UPDATE verified_tasks SET phase = 'escalated', escalation = ?${clearPause} WHERE session = ? AND id = ? AND attempt = ?
+          AND ${condition} RETURNING receipt, spec`)
+        .get(receipt, this.session, id, attempt);
       if (!row) return false;
       this.record(id, attempt, "escalated", reason, evidence);
       const spec = taskSpec.parse(JSON.parse(row.spec));

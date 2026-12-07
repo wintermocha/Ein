@@ -101,3 +101,94 @@ test('duplicate own checks cannot yield success; identity conflict and API failu
     assert.equal(no.writes.length, 0);
   }
 });
+
+function multiMock({ listings, detail, reviews = {}, checks = {} }) {
+  const writes = [];
+  const listCalls = { main: 0, dev: 0 };
+  return {
+    writes,
+    api: async (route, data, method) => {
+      if (route.startsWith('/pulls?')) {
+        const baseRef = route.includes('base=main') ? 'main' : 'dev';
+        const pass = listCalls[baseRef]++;
+        return listings(baseRef, pass).map(number => ({ number }));
+      }
+      const revMatch = route.match(/^\/pulls\/(\d+)\/reviews\?/);
+      if (revMatch) return reviews[Number(revMatch[1])] ?? good;
+      const prMatch = route.match(/^\/pulls\/(\d+)$/);
+      if (prMatch) return detail(Number(prMatch[1]));
+      const checkMatch = route.match(/^\/commits\/([a-f0-9]{40})\/check-runs\?/);
+      if (checkMatch) return { check_runs: checks[checkMatch[1]] ?? [] };
+      if (route.startsWith('/check-runs')) {
+        writes.push({ route, data, method });
+        return { app: { id: 6091254 }, head_sha: data.external_id.split(':')[1], ...data };
+      }
+      throw Error('unexpected fake URL: ' + route);
+    },
+  };
+}
+
+test('uncertain PR without merge_commit_sha leaves unrelated valid PR checks intact', async () => {
+  const m1 = '1'.repeat(40), m2 = '2'.repeat(40);
+  const devValid = pr('dev', { number: 10, merge_commit_sha: m1 });
+  const mainValid = pr('main', { number: 11, merge_commit_sha: m2 });
+  const devUncertain = pr('dev', { number: 12, merge_commit_sha: null });
+  const m = multiMock({
+    listings: ref => (ref === 'main' ? [11] : [10, 12]),
+    detail: num => ({ 10: devValid, 11: mainValid, 12: devUncertain }[num]),
+    checks: {
+      [m1]: [{
+        id: 50, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
+        external_id: 'ein/two-reviewer-approvals:' + m1, app: { id: 6091254 }, head_sha: m1,
+      }],
+    },
+  });
+  assert.equal(await reconcile(m.api), 2);
+  assert.equal(m.writes.length, 1);
+  assert.equal(m.writes[0].method, 'POST');
+  assert.equal(m.writes[0].data.head_sha, m2);
+  assert.equal(m.writes[0].data.name, 'ein/main-source');
+  assert.equal(m.writes[0].data.conclusion, 'success');
+});
+
+test('shared merge SHA collision fails only the colliding SHA while distinct PR passes', async () => {
+  const shared = '3'.repeat(40), clean = '4'.repeat(40);
+  const m = multiMock({
+    listings: ref => (ref === 'dev' ? [20, 21, 22] : []),
+    detail: num => ({
+      20: pr('dev', { number: 20, merge_commit_sha: shared }),
+      21: pr('dev', { number: 21, merge_commit_sha: shared }),
+      22: pr('dev', { number: 22, merge_commit_sha: clean }),
+    }[num]),
+  });
+  assert.equal(await reconcile(m.api), 2);
+  const bySHA = Object.fromEntries(m.writes.map(w => [w.data.head_sha, w.data.conclusion]));
+  assert.deepEqual(bySHA, { [shared]: 'failure', [clean]: 'success' });
+});
+
+test('transient merge SHA loss or base change fails only that SHA while other PRs succeed', async () => {
+  const clean = '5'.repeat(40), vanishing = '6'.repeat(40), retargeted = '7'.repeat(40);
+  const calls = { 31: 0, 32: 0 };
+  const m = multiMock({
+    listings: ref => (ref === 'dev' ? [30, 31, 32] : []),
+    detail: num => {
+      if (num === 30) return pr('dev', { number: 30, merge_commit_sha: clean });
+      if (num === 31) {
+        const count = calls[31]++;
+        return pr('dev', { number: 31, merge_commit_sha: count === 0 ? vanishing : null });
+      }
+      if (num === 32) {
+        const count = calls[32]++;
+        return pr(count === 0 ? 'dev' : 'main', { number: 32, merge_commit_sha: retargeted });
+      }
+    },
+  });
+  assert.equal(await reconcile(m.api), 4);
+  const byKey = Object.fromEntries(m.writes.map(w => [w.data.external_id, w.data.conclusion]));
+  assert.deepEqual(byKey, {
+    ['ein/two-reviewer-approvals:' + clean]: 'success',
+    ['ein/two-reviewer-approvals:' + vanishing]: 'failure',
+    ['ein/two-reviewer-approvals:' + retargeted]: 'failure',
+    ['ein/main-source:' + retargeted]: 'failure',
+  });
+});

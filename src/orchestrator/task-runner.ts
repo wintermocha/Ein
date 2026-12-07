@@ -3,8 +3,8 @@ import { realpath } from "node:fs/promises";
 import { selectVerifier, sessionModel, SetupError, type Config, type MainSession } from "../config";
 import { redactCredentials } from "../redaction";
 import type { CommandCheckpoint } from "./command-approvals";
-import { inspectChecks, runCommandCheck, type CheckEvidence } from "./task-checks";
-import { bunDependencyInstall, prepareReviewDependencies } from "./task-command-check";
+import { inspectChecks, runCommandCheck, type CheckEvidence, type CommandCheck } from "./task-checks";
+import { dependencySetupCommands, prepareReviewDependencies, type DependencyStep } from "./task-command-check";
 import { submission, verdict } from "./task-spec";
 import { ownerQuestion } from "./turn-contract";
 import { existingTaskWorkspace, matchesSnapshot, projectMemory, snapshot, taskReference, taskWorkspace, reviewWorkspace } from "./task-workspace";
@@ -55,7 +55,7 @@ export class TaskRunner {
   private async observeExit<T>(role: string, process: Promise<T>) {
     const verifyPause = () => {
       if (!this.signal.aborted && this.controls?.workerEndedWhilePaused()) {
-        throw new PausedWorkerExit(`일시정지 중 ${role}가 종료됐습니다. 같은 실행을 재개할 수 없어 메인 세션에 이관합니다.`);
+        throw new PausedWorkerExit(`일시정지 중 ${role} 프로세스가 종료됐습니다. 같은 실행을 재개할 수 없어 메인 세션에 이관합니다.`);
       }
     };
     let output: T;
@@ -112,24 +112,24 @@ export class TaskRunner {
           const commandReview = await reviewWorkspace(cwd, revision, this.signal, true);
           try {
             await this.checkpoint();
-            const prerequisite = commandReview.requiresBunInstall &&
-              JSON.stringify(check.command) !== JSON.stringify(bunDependencyInstall.command) ? bunDependencyInstall : undefined;
-            const permission = approvals.authorize(task, check, pending, prerequisite);
+            const setup = dependencySetupCommands(check, commandReview.requiresBunInstall);
+            const permission = approvals.authorize(task, setup ? [...setup, check] : [check], pending);
             if (permission === "waiting") return;
             if (permission === "denied") {
               const reason = "소유자가 필수 검수 명령을 거절해 실행하지 않았습니다.";
               receipt.skipped = [{ command: check.command, reason }];
               return this.store.escalate(task.id, task.attempt, reason + " " + JSON.stringify(check.command), receipt);
             }
-            if (prerequisite) await this.observeExit("의존성 설치 명령",
-              prepareReviewDependencies(commandReview.cwd, this.signal, this.controls, this.config));
-            unstartedCommand = undefined;
-            const result = await this.observeExit("검수 명령",
-              runCommandCheck(commandReview.cwd, check, this.signal, this.controls, this.config));
+            const run = async (step: CommandCheck, dependencyStep?: DependencyStep) => {
+              await this.checkpoint();
+              if (step === check) unstartedCommand = undefined;
+              return this.observeExit("검수 명령",
+                runCommandCheck(commandReview.cwd, step, this.signal, this.controls, this.config, dependencyStep));
+            };
+            const prepared = setup && await prepareReviewDependencies(commandReview.cwd, this.signal, run, ...setup);
+            const result = prepared?.get(check) ?? await run(check);
             pending.checks.push(result);
             await this.checkpoint();
-            if (commandReview.requiresBunInstall && !prerequisite && result.exitCode !== 0)
-              return this.store.escalate(task.id, task.attempt, "검수 의존성을 준비할 수 없어 검수를 보류합니다.", receipt);
             if (!result.matched) return this.rework(task, "자동 검사 실패: " + JSON.stringify(result), receipt);
           } finally { await commandReview.close?.(); }
         }

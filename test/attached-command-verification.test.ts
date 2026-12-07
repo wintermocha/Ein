@@ -15,20 +15,23 @@ if ((await Bun.file("state.txt").text()) === "incomplete") process.exit(1);
 `;
 const proposed = ["check-state", "--verify"];
 
+function commitProject(project: string, bin: string) {
+  const git = Bun.which("git");
+  if (!git) throw new Error("Git is required for the project fixture");
+  symlinkSync(git, join(bin, "git"));
+  execFileSync(git, ["init", "--quiet", project]);
+  execFileSync(git, ["-C", project, "add", "."]);
+  execFileSync(git, ["-C", project, "-c", "user.name=Test", "-c", "user.email=t@example.test", "-c",
+    "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-qm", "base"]);
+}
+
 const commandTest = process.platform === "darwin" ? test : test.skip;
 commandTest.each(["investigation", "edit", "denial", "paused check exit"])("%s checks its snapshot according to the owner’s decision", async kind => {
   const { folder, bin, configFile, success, connect } = sessionFixture("Verify the project", { FIXTURE_MANUAL_EVENTS: "1" });
   const project = join(folder, "project");
   mkdirSync(project);
   writeFileSync(join(project, "state.txt"), "original");
-  if (kind === "edit") {
-    const git = Bun.which("git");
-    if (!git) throw new Error("Git is required for the edit fixture");
-    symlinkSync(git, join(bin, "git"));
-    execFileSync(git, ["init", "--quiet", project]);
-    execFileSync(git, ["-C", project, "add", "."]);
-    execFileSync(git, ["-C", project, "-c", "user.name=Test", "-c", "user.email=t@example.test", "-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-qm", "base"]);
-  }
+  if (kind === "edit") commitProject(project, bin);
   const config = JSON.parse(readFileSync(configFile, "utf8"));
   writeFileSync(configFile, JSON.stringify({ ...config, projects: { sample: { path: project } }, taskVerification: { enabled: true } }));
   const pausedCheck = `#!${process.execPath}
@@ -127,6 +130,61 @@ console.log(JSON.stringify({type:"turn.completed"}));
       ? [[false,1,"workspace-write"],[false,2,"workspace-write"]] : [[false,1,"workspace-write"],[true,1,"read-only"]]);
     expect(calls.every(c => c.cwd !== project)).toBe(true);
     if (kind === "investigation") expect(calls[1]?.warnings?.[0]).toContain("테스트");
+  } finally {
+    receiver.child.kill("SIGTERM");
+    await receiver.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 20000);
+
+commandTest("an explicit frozen install needs inventory approval and hands off missing optional packages", async () => {
+  const { folder, bin, configFile, success, connect } = sessionFixture("Check the install", { FIXTURE_MANUAL_EVENTS: "2" });
+  const project = join(folder, "project");
+  mkdirSync(project);
+  const optional = { "ein-uncached-native": "1.0.0" };
+  writeFileSync(join(project, "package.json"), JSON.stringify({ optionalDependencies: optional }));
+  // A locked, platform-applicable package with no artifact in this fixture's Bun cache.
+  writeFileSync(join(project, "bun.lock"), JSON.stringify({
+    lockfileVersion: 2, configVersion: 1, workspaces: { "": { optionalDependencies: optional } },
+    packages: { "ein-uncached-native": ["ein-uncached-native@1.0.0", "", { os: process.platform, cpu: process.arch },
+      "sha512-" + Buffer.alloc(64).toString("base64")] },
+  }));
+  commitProject(project, bin);
+  symlinkSync(process.execPath, join(bin, "bun"));
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  writeFileSync(configFile, JSON.stringify({ ...config, projects: { sample: { path: project } }, taskVerification: { enabled: true } }));
+  writeFileSync(join(bin, "codex"), `#!${process.execPath}
+if (process.argv.includes("mcp")) { console.log("[]"); process.exit(0); }
+await Bun.stdin.text();
+console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:JSON.stringify({reply:"Ready for verification",evidence:[]})}}));
+console.log(JSON.stringify({type:"turn.completed"}));
+`, { mode: 0o700 });
+  const install = ["bun", "install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--backend=copyfile"];
+  const inventory = ["bun", "pm", "licenses", "--json"];
+  const receiver = connect();
+  try {
+    await receiver.ready();
+    const first = readTurn(await success(["slack", "next", "--session", "lead"]));
+    const id = (await success(["slack", "delegate", first.receipt, "--stdin"], JSON.stringify({
+      project: "sample", goal: "Verify the frozen install", checks: [{ command: install }],
+    }))).trim();
+    for (const [index, command] of [install, inventory].entries()) {
+      const askedOrCompleted = () => receiver.posts.map(post => z.object({ text: z.string() }).parse(post).text)
+        .find(text => text.includes(JSON.stringify(command)) || text.includes("자동 검사 통과"));
+      await receiver.waitFor(() => Boolean(askedOrCompleted()));
+      const status = JSON.parse(await success(["slack", "task", "status", id]));
+      expect(status).toMatchObject({ phase: "awaiting_command", commandApproval: { command, checks: [] } });
+      const approval = status.commandApproval.id;
+      expect(askedOrCompleted()).toContain("작업 검수 이번만 허용 " + approval);
+      receiver.child.send({ id: "grant-" + index, event: { type: "message", user: "UOWNER", ts: `181000009${index}.000000`,
+        thread_ts: first.thread, text: "작업 검수 이번만 허용 " + approval } });
+    }
+    const handoff = readTurn(await success(["slack", "next", "--session", "lead"]));
+    expect(handoff.message).toContain("보류");
+    expect(handoff.message).toContain("not installed");
+    const status = JSON.parse(await success(["slack", "task", "status", id]));
+    expect(status).toMatchObject({ phase: "escalated", attempt: 1,
+      attempts: [{ outcome: "escalated", evidence: { checks: [] } }] });
   } finally {
     receiver.child.kill("SIGTERM");
     await receiver.child.exited;

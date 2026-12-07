@@ -99,23 +99,23 @@ export class CommandApprovals {
     return this.grant(task, JSON.stringify(command.command), this.destination(task).owner);
   }
 
-  authorize(task: VerificationTask, command: CommandCheck, saved: CommandCheckpoint, prerequisite?: CommandCheck): "allowed" | "waiting" | "denied" {
+  authorize(task: VerificationTask, orderedChecks: readonly CommandCheck[], saved: CommandCheckpoint): "allowed" | "waiting" | "denied" {
     return this.db.transaction(() => {
       const dest = this.destination(task);
-      const once: string[] = [];
-      for (const check of prerequisite ? [prerequisite, command] : [command]) {
+      const once = new Set<string>();
+      for (const check of orderedChecks) {
         const argv = JSON.stringify(check.command);
         const prior = this.db.query<{id: string; decision: string}, [string, number, string, string]>(
           `SELECT id, decision FROM command_requests WHERE task = ? AND attempt = ? AND revision = ? AND argv = ?
             AND decision IN ('once','deny') ORDER BY rowid DESC LIMIT 1`).get(task.id, task.attempt, saved.revision, argv);
         if (prior?.decision === "deny") return "denied" as const;
-        if (prior?.decision === "once") once.push(prior.id);
+        if (prior?.decision === "once") once.add(prior.id);
         else if (!this.grant(task, argv, dest.owner)) {
           this.request(task, check, saved, dest, argv);
           return "waiting" as const;
         }
       }
-      // The setup and check run together. Preserve one-time grants while either command is waiting.
+      // Preserve each one-time grant until the entire group is authorized.
       for (const id of once) this.db.query("UPDATE command_requests SET decision = 'consumed' WHERE id = ?").run(id);
       return "allowed" as const;
     })();

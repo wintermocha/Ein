@@ -34,7 +34,7 @@ test("only a later owner message in the approval conversation resumes the saved 
   try {
     let inbox = state.inbox!;
     const task = start(inbox, "inspect");
-    expect(inbox.tasks.commandApprovals.authorize(task, check, saved)).toBe("waiting");
+    expect(inbox.tasks.commandApprovals.authorize(task, [check], saved)).toBe("waiting");
     const question = state.jobs.claimDelivery(Date.now())!;
     const approval = inbox.tasks.status(task.id).commandApproval!;
     expect(question.text).toContain(JSON.stringify(check.command));
@@ -57,8 +57,8 @@ test("only a later owner message in the approval conversation resumes the saved 
     const resumed = inbox.tasks.claim()!;
     expect([resumed.id, resumed.attempt]).toEqual([task.id, 1]);
     expect(inbox.tasks.commandApprovals.resume(resumed)).toEqual(saved);
-    expect(inbox.tasks.commandApprovals.authorize(resumed, check, saved)).toBe("allowed");
-    expect(inbox.tasks.commandApprovals.authorize(resumed, check, saved)).toBe("waiting");
+    expect(inbox.tasks.commandApprovals.authorize(resumed, [check], saved)).toBe("allowed");
+    expect(inbox.tasks.commandApprovals.authorize(resumed, [check], saved)).toBe("waiting");
     expect(inbox.tasks.status(task.id).commandApproval?.id).not.toBe(approval.id);
     expect(inbox.tasks.cancelTask(task.id)).toBe(true);
     expect(inbox.tasks.controlPhase(task.id)).toBe("cancelled");
@@ -68,23 +68,29 @@ test("only a later owner message in the approval conversation resumes the saved 
   } finally { state.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("one-time setup approval survives waiting for the check and is consumed with it", () => {
+test.each(["once", "deny"] as const)("setup and audit approvals survive the wait for the final %s decision", decision => {
   using db = new Database(":memory:", { strict: true });
   const deliveries = new DeliveryStore(db);
   const inbox = new AttachedInbox(db, deliveries, "lead");
   const approvals = inbox.tasks.commandApprovals;
   const setup = { command: ["bun", "install", "--offline"] };
+  const audit = { command: ["bun", "pm", "licenses", "--json"] };
+  const commands = [setup, audit, check];
   let task = start(inbox, "prerequisite");
-  for (const expected of [setup, check]) {
-    expect(approvals.authorize(task, check, saved, setup)).toBe("waiting");
+  for (const command of commands) {
+    expect(approvals.authorize(task, commands, saved)).toBe("waiting");
     const question = inbox.tasks.status(task.id).commandApproval!;
-    expect(question.command).toEqual(expected.command);
+    expect(question.command).toEqual(command.command);
     deliveries.settleDelivery(deliveries.claimDelivery(Date.now())!.id, { kind: "sent", ts: "11.0" });
-    expect(approvals.respond(question.id, "once", { ...destination, user: "UOWNER", ts: "12.0" })).toBe(true);
+    expect(approvals.respond(question.id, command === check ? decision : "once", { ...destination, user: "UOWNER", ts: "12.0" })).toBe(true);
     task = inbox.tasks.claim()!;
   }
-  expect(approvals.authorize(task, check, saved, setup)).toBe("allowed");
-  expect(approvals.authorize(task, check, saved, setup)).toBe("waiting");
+  expect(approvals.authorize(task, commands, saved)).toBe(decision === "once" ? "allowed" : "denied");
+  if (decision === "deny") {
+    // A denied batch leaves its one-time grants available, even if the audit itself is the requested check.
+    expect(approvals.authorize(task, [setup, audit, audit], saved)).toBe("allowed");
+  }
+  expect(approvals.authorize(task, commands, saved)).toBe("waiting");
   expect(inbox.tasks.status(task.id).commandApproval?.command).toEqual(setup.command);
 });
 
@@ -93,7 +99,7 @@ test("always grants exact argv to the same owner and project across sessions unt
   const deliveries = new DeliveryStore(db);
   const inbox = new AttachedInbox(db, deliveries, "lead");
   const first = start(inbox, "one");
-  expect(inbox.tasks.commandApprovals.authorize(first, check, saved)).toBe("waiting");
+  expect(inbox.tasks.commandApprovals.authorize(first, [check], saved)).toBe("waiting");
   const id = inbox.tasks.status(first.id).commandApproval!.id;
   const message = { ...destination, ts: "12.0", user: "UOWNER" };
   const question = deliveries.claimDelivery(Date.now())!;
@@ -110,9 +116,9 @@ test("always grants exact argv to the same owner and project across sessions unt
     expect(other.tasks.commandApprovals.isAllowed(task, { command: ["bun", "run", "verify", "--update"] })).toBe(false);
   }
   const active = inbox.tasks.claim()!;
-  expect(inbox.tasks.commandApprovals.authorize(active, check, saved)).toBe("allowed");
+  expect(inbox.tasks.commandApprovals.authorize(active, [check], saved)).toBe("allowed");
   expect(other.tasks.commandApprovals.respond(id, "revoke", message)).toBe(true);
-  expect(inbox.tasks.commandApprovals.authorize(active, check, saved)).toBe("waiting");
+  expect(inbox.tasks.commandApprovals.authorize(active, [check], saved)).toBe("waiting");
 });
 
 test("a refusal is bound to the pending check and revision and cannot be overwritten by a stale approval", () => {
@@ -120,14 +126,14 @@ test("a refusal is bound to the pending check and revision and cannot be overwri
   const deliveries = new DeliveryStore(db);
   const inbox = new AttachedInbox(db, deliveries, "lead");
   const task = start(inbox, "reject");
-  inbox.tasks.commandApprovals.authorize(task, check, saved);
+  inbox.tasks.commandApprovals.authorize(task, [check], saved);
   const id = inbox.tasks.status(task.id).commandApproval!.id;
   const question = deliveries.claimDelivery(Date.now())!;
   deliveries.settleDelivery(question.id, { kind: "sent", ts: "11.0" });
   expect(inbox.tasks.commandApprovals.respond(id, "deny", { ...destination, user: "UOWNER", ts: "12.0" })).toBe(true);
   const resumed = inbox.tasks.claim()!;
   expect(inbox.tasks.commandApprovals.resume(resumed)?.checks).toEqual(saved.checks);
-  expect(inbox.tasks.commandApprovals.authorize(resumed, check, saved)).toBe("denied");
+  expect(inbox.tasks.commandApprovals.authorize(resumed, [check], saved)).toBe("denied");
   expect(inbox.tasks.commandApprovals.isAllowed(resumed, check)).toBe(false);
   expect(inbox.tasks.commandApprovals.respond(id, "once", { ...destination, user: "UOWNER", ts: "13.0" })).toBe(false);
 });
@@ -137,7 +143,7 @@ test("disabling verification during approval returns completed evidence to the t
   const deliveries = new DeliveryStore(db);
   const inbox = new AttachedInbox(db, deliveries, "lead");
   const task = start(inbox, "disabled while waiting");
-  inbox.tasks.commandApprovals.authorize(task, check, saved);
+  inbox.tasks.commandApprovals.authorize(task, [check], saved);
   inbox.tasks.recover(false);
   expect(inbox.tasks.status(task.id)).toMatchObject({ phase: "escalated", attempts: [
     { outcome: "escalated", evidence: { revision: saved.revision, checks: saved.checks } },
@@ -178,7 +184,7 @@ test.each(["reject", "cancel"] as const)("a %s releases an undeliverable approva
   const deliveries = new DeliveryStore(db);
   const inbox = new AttachedInbox(db, deliveries, "lead");
   const task = start(inbox, "unconfirmed");
-  inbox.tasks.commandApprovals.authorize(task, check, saved);
+  inbox.tasks.commandApprovals.authorize(task, [check], saved);
   const id = inbox.tasks.status(task.id).commandApproval!.id;
   const delivery = deliveries.claimDelivery(Date.now())!;
   deliveries.settleDelivery(delivery.id, { kind: "held", reason: "missing_scope", ...(outcome === "reject" && { rejected: true }) });
@@ -207,7 +213,7 @@ test("offline slack recheck confirms a held command approval before the receiver
     expect(inbox.claim(true)?.receipt).toBe(receipt);
     inbox.tasks.delegate(receipt, spec, folder, "codex");
     const task = inbox.tasks.claim()!;
-    inbox.tasks.commandApprovals.authorize(task, check, saved);
+    inbox.tasks.commandApprovals.authorize(task, [check], saved);
     const id = inbox.tasks.status(task.id).commandApproval!.id;
     const outgoing = state.jobs.claimDelivery(Date.now())!;
     state.jobs.settleDelivery(outgoing.id, { kind: "held", reason: "delivery_unconfirmed" });

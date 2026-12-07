@@ -9,6 +9,7 @@ on:
 permissions: {}
 jobs:
   signal:
+    if: vars.EIN_MERGE_GATES_ENABLED == 'true' && github.repository_id == '1473262063'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

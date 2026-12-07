@@ -16,7 +16,8 @@ jobs:
       vars.EIN_MERGE_GATES_ENABLED == 'true' &&
       github.repository_id == '1473262063' &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name != 'workflow_dispatch' || github.actor == 'wintermocha')
+      (github.event_name != 'workflow_dispatch' || github.actor == 'wintermocha') &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     environment: ein-review-publisher
     timeout-minutes: 4

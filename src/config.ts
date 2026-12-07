@@ -1,4 +1,4 @@
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, openSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -12,6 +12,7 @@ export class SetupError extends Error {
 
 // Messages from these boundaries contain only fixed text or schema-validated identifiers.
 export class PublicSetupError extends SetupError {}
+export class TokenFileError extends PublicSetupError {}
 
 const channelId = z.string().regex(/^[CDG][A-Z0-9]+$/);
 export const watchChannelId = z.string().regex(/^[CG][A-Z0-9]+$/);
@@ -169,17 +170,30 @@ export function requireOrchestration(config: Config): Runner {
 export function token(kind: "app" | "bot", file?: string): string {
   const env = kind === "app" ? "EIN_APP_TOKEN" : "EIN_BOT_TOKEN";
   let value = process.env[env]?.trim();
-  if (!value && file) {
-    try {
-      value = readFileSync(file, "utf8").trim();
-    } catch (cause) {
-      throw new PublicSetupError(`${kind}TokenFile을 읽을 수 없습니다. 파일 경로와 권한을 확인하세요.`, { cause });
-    }
-  }
+  if (!value && file) value = readTokenFile(kind, file).trim();
   if (!value || !value.startsWith(kind === "app" ? "xapp-" : "xoxb-") || /\s/.test(value)) {
     throw new PublicSetupError(`${env} 또는 ${kind}TokenFile에 유효한 Slack 토큰을 지정하세요.`);
   }
   return value;
+}
+
+// Check the descriptor that is read: a swapped symlink, shared copy or FIFO never
+// reaches the receiver, and opening never blocks on a pipe without a writer.
+function readTokenFile(kind: "app" | "bot", file: string): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1 || (info.mode & 0o077) !== 0) {
+      throw new TokenFileError(`${kind}TokenFile은 본인이 소유한 일반 파일이어야 하며 chmod 600으로 권한을 제한해야 합니다.`);
+    }
+    return readFileSync(fd, "utf8");
+  } catch (cause) {
+    if (cause instanceof TokenFileError) throw cause;
+    throw new TokenFileError(`${kind}TokenFile을 읽을 수 없습니다. 파일 경로와 권한을 확인하세요.`, { cause });
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 export function credentials(config: Config) {

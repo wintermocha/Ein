@@ -1,0 +1,194 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { hasApprovals, observation, plan, reconcile } from '../.github/scripts/ein-merge-gates.mjs';
+
+const repo = { id: 1473262063 };
+const head = 'a'.repeat(40), merge = 'b'.repeat(40), base = 'c'.repeat(40), old = 'd'.repeat(40);
+const alice = 365796746, bob = 365797059;
+const review = (id, user, state = 'APPROVED', commit = head) => ({
+  id, user: { id: user }, state, commit_id: commit, submitted_at: '2026-12-07T12:00:00Z',
+});
+const good = [review(1, alice), review(2, bob)];
+const pr = (ref = 'main', opts = {}) => ({
+  number: 7, head: { sha: head, repo, ref: 'dev' }, base: { sha: base, repo, ref },
+  state: 'open', draft: false, mergeable: true, merge_commit_sha: merge, ...opts,
+});
+
+test('main only accepts same-repository dev; alias from fork blocked', () => {
+  assert.equal(observation(pr()).pass, true);
+  assert.equal(observation(pr('main', { head: { sha: head, ref: 'dev', repo: {id: 1} } })).pass, false);
+  assert.equal(observation(pr('main', { head: { sha: head, ref: 'other', repo } })).pass, false);
+  assert.equal(observation(pr('main', { draft: true })).pass, false);
+  assert.equal(observation(pr('main', { mergeable: null })).pass, false);
+  assert.equal(observation(pr('main', { merge_commit_sha: head })), null);
+  assert.equal(observation(pr('main', { merge_commit_sha: base })), null);
+});
+
+test('approvals require exact identities and same head; fresh decisive state wins', () => {
+  assert.equal(hasApprovals(good, head), true);
+  assert.equal(hasApprovals([review(1, alice), review(2, 3)], head), false);
+  assert.equal(hasApprovals([review(1, alice), review(2, bob, 'APPROVED', old)], head), false);
+  assert.equal(hasApprovals([review(4, alice, 'DISMISSED'), ...good], head), false);
+  assert.equal(hasApprovals([review(4, alice, 'CHANGES_REQUESTED'), ...good], head), false);
+  assert.equal(hasApprovals([review(4, alice, 'COMMENTED'), ...good], head), true);
+  assert.equal(hasApprovals([review(4, alice, 'UNKNOWN'), ...good], head), false);
+  assert.equal(observation(pr('dev'), good).pass, true);
+  assert.equal(observation(pr('dev'), [good[0]]).pass, false);
+});
+
+test('grouping rejects shared SHA on same base and instability, never asks for the head', () => {
+  const main = observation(pr());
+  const dev = observation(pr('dev'), good);
+  assert.deepEqual(plan([dev, main], [main, dev]).map(x => [x.name, x.sha, x.pass]),
+    [['ein/main-source', merge, true], ['ein/two-reviewer-approvals', merge, true]]);
+  assert.equal(plan([main, { ...main, number: 9 }], [main])[0].pass, false);
+  assert.equal(plan([main], [{ ...main, number: 9 }])[0].pass, false);
+  assert.equal(plan([main], [{ ...main, baseSHA: old }])[0].pass, false);
+  assert.equal(plan([main], [{ ...main, pass: false }])[0].pass, false);
+  assert.equal(plan([main], [])[0].pass, false);
+});
+
+function mock({ observed = pr(), reviewResults = good, existing = [], fail = false } = {}) {
+  const writes = [];
+  return { writes, api: async (route, data, method) => {
+    if (route.startsWith('/pulls?')) return route.includes('base=' + observed.base.ref) ? [{number: observed.number}] : [];
+    if (route.includes('/reviews?')) return reviewResults;
+    if (route === '/pulls/' + observed.number) return observed;
+    if (route.startsWith('/commits/')) {
+      if (fail) throw Error('fake API denial');
+      return { check_runs: existing };
+    }
+    if (route.startsWith('/check-runs')) {
+      writes.push({ route, data, method });
+      return { app: { id: 6091254 }, head_sha: merge, ...data };
+    }
+    throw Error('unexpected fake URL');
+  } };
+}
+const existing = (id = 13, conclusion = 'success') => ({
+  id, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion,
+  external_id: 'ein/two-reviewer-approvals:' + merge, app: { id: 6091254 }, head_sha: merge,
+});
+
+test('live reconcile creates only on merge SHA; missing/ambiguous SHA never writes head fallback', async () => {
+  const m = mock({ observed: pr('dev') });
+  assert.equal(await reconcile(m.api), 1);
+  assert.equal(m.writes[0].data.conclusion, 'success');
+  assert.equal(m.writes[0].data.head_sha, merge);
+  const no = mock({ observed: pr('dev', {merge_commit_sha: null}) });
+  assert.equal(await reconcile(no.api), 0);
+  assert.equal(no.writes.length, 0);
+});
+
+test('reconcile downgrades own prior success after dismissal, leaves other Apps alone', async () => {
+  const foreign = { ...existing(), app: { id: 999 }, id: 900 };
+  const m = mock({ observed: pr('dev'), reviewResults: [good[0], review(5, bob, 'DISMISSED')], existing: [foreign, existing()] });
+  assert.equal(await reconcile(m.api), 1);
+  assert.equal(m.writes.length, 1);
+  assert.equal(m.writes[0].method, 'PATCH');
+  assert.equal(m.writes[0].route, '/check-runs/13');
+  assert.equal(m.writes[0].data.conclusion, 'failure');
+});
+
+test('duplicate own checks cannot yield success; identity conflict and API failures never write', async () => {
+  const inputs = { observed: pr('dev') };
+  const m = mock({ ...inputs, existing: [existing(1), existing(2)] });
+  assert.equal(await reconcile(m.api), 1);
+  assert.deepEqual(m.writes.map(x => x.data.conclusion), ['failure', 'failure']);
+  for (const extra of [{fail:true}, {existing:[{ ...existing(), external_id: '' }]}]) {
+    const no = mock({ ...inputs, ...extra });
+    await assert.rejects(reconcile(no.api));
+    assert.equal(no.writes.length, 0);
+  }
+});
+
+function multiMock({ listings, detail, reviews = {}, checks = {} }) {
+  const writes = [];
+  const listCalls = { main: 0, dev: 0 };
+  return {
+    writes,
+    api: async (route, data, method) => {
+      if (route.startsWith('/pulls?')) {
+        const baseRef = route.includes('base=main') ? 'main' : 'dev';
+        const pass = listCalls[baseRef]++;
+        return listings(baseRef, pass).map(number => ({ number }));
+      }
+      const revMatch = route.match(/^\/pulls\/(\d+)\/reviews\?/);
+      if (revMatch) return reviews[Number(revMatch[1])] ?? good;
+      const prMatch = route.match(/^\/pulls\/(\d+)$/);
+      if (prMatch) return detail(Number(prMatch[1]));
+      const checkMatch = route.match(/^\/commits\/([a-f0-9]{40})\/check-runs\?/);
+      if (checkMatch) return { check_runs: checks[checkMatch[1]] ?? [] };
+      if (route.startsWith('/check-runs')) {
+        writes.push({ route, data, method });
+        return { app: { id: 6091254 }, head_sha: data.external_id.split(':')[1], ...data };
+      }
+      throw Error('unexpected fake URL: ' + route);
+    },
+  };
+}
+
+test('uncertain PR without merge_commit_sha leaves unrelated valid PR checks intact', async () => {
+  const m1 = '1'.repeat(40), m2 = '2'.repeat(40);
+  const devValid = pr('dev', { number: 10, merge_commit_sha: m1 });
+  const mainValid = pr('main', { number: 11, merge_commit_sha: m2 });
+  const devUncertain = pr('dev', { number: 12, merge_commit_sha: null });
+  const m = multiMock({
+    listings: ref => (ref === 'main' ? [11] : [10, 12]),
+    detail: num => ({ 10: devValid, 11: mainValid, 12: devUncertain }[num]),
+    checks: {
+      [m1]: [{
+        id: 50, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
+        external_id: 'ein/two-reviewer-approvals:' + m1, app: { id: 6091254 }, head_sha: m1,
+      }],
+    },
+  });
+  assert.equal(await reconcile(m.api), 2);
+  assert.equal(m.writes.length, 1);
+  assert.equal(m.writes[0].method, 'POST');
+  assert.equal(m.writes[0].data.head_sha, m2);
+  assert.equal(m.writes[0].data.name, 'ein/main-source');
+  assert.equal(m.writes[0].data.conclusion, 'success');
+});
+
+test('shared merge SHA collision fails only the colliding SHA while distinct PR passes', async () => {
+  const shared = '3'.repeat(40), clean = '4'.repeat(40);
+  const m = multiMock({
+    listings: ref => (ref === 'dev' ? [20, 21, 22] : []),
+    detail: num => ({
+      20: pr('dev', { number: 20, merge_commit_sha: shared }),
+      21: pr('dev', { number: 21, merge_commit_sha: shared }),
+      22: pr('dev', { number: 22, merge_commit_sha: clean }),
+    }[num]),
+  });
+  assert.equal(await reconcile(m.api), 2);
+  const bySHA = Object.fromEntries(m.writes.map(w => [w.data.head_sha, w.data.conclusion]));
+  assert.deepEqual(bySHA, { [shared]: 'failure', [clean]: 'success' });
+});
+
+test('transient merge SHA loss or base change fails only that SHA while other PRs succeed', async () => {
+  const clean = '5'.repeat(40), vanishing = '6'.repeat(40), retargeted = '7'.repeat(40);
+  const calls = { 31: 0, 32: 0 };
+  const m = multiMock({
+    listings: ref => (ref === 'dev' ? [30, 31, 32] : []),
+    detail: num => {
+      if (num === 30) return pr('dev', { number: 30, merge_commit_sha: clean });
+      if (num === 31) {
+        const count = calls[31]++;
+        return pr('dev', { number: 31, merge_commit_sha: count === 0 ? vanishing : null });
+      }
+      if (num === 32) {
+        const count = calls[32]++;
+        return pr(count === 0 ? 'dev' : 'main', { number: 32, merge_commit_sha: retargeted });
+      }
+    },
+  });
+  assert.equal(await reconcile(m.api), 4);
+  const byKey = Object.fromEntries(m.writes.map(w => [w.data.external_id, w.data.conclusion]));
+  assert.deepEqual(byKey, {
+    ['ein/two-reviewer-approvals:' + clean]: 'success',
+    ['ein/two-reviewer-approvals:' + vanishing]: 'failure',
+    ['ein/two-reviewer-approvals:' + retargeted]: 'failure',
+    ['ein/main-source:' + retargeted]: 'failure',
+  });
+});

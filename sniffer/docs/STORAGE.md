@@ -157,6 +157,8 @@ Sniffer writer끼리는 `flock`과 대상 `revision`으로 충돌을 막습니�
 sniffer memory recover --request-id edit-local-port-01
 ```
 
+저널은 프로젝트 범위 없이 저장소 전체에 하나로 쌓이므로 `recover`는 독립 운영자 작업입니다. `ein run`·`sniffer run`으로 시작했거나 위임으로 프로젝트가 배정된 세션에서는 저널을 열기 전에 거부되니, 그런 세션 밖의 일반 터미널에서 실행하세요.
+
 | 확인된 상태 | 복구 동작 |
 | --- | --- |
 | 저널이 이미 `complete` | 변경 없이 원래 결과 반환 |

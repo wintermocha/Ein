@@ -1,0 +1,195 @@
+import { sign } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+
+const repo = 'wintermocha/Ein';
+const repoID = 1473262063;
+const appID = 6091254;
+const reviewers = [365796746, 365797059];
+const shaRE = /^[a-f0-9]{40}$/;
+const nameFor = { main: 'ein/main-source', dev: 'ein/two-reviewer-approvals' };
+const interval = 12;
+const maxPages = 20;
+
+export function hasApprovals(reviews, head) {
+  const states = new Map();
+  for (const review of reviews) {
+    if (!reviewers.includes(review.user?.id)) continue;
+    if (review.state === 'COMMENTED' || review.state === 'PENDING') continue;
+    if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state) ||
+        !Number.isSafeInteger(review.id) || !Number.isFinite(Date.parse(review.submitted_at)) ||
+        !shaRE.test(review.commit_id ?? '')) return false;
+    // A review of some other commit is not a current approval. A newer
+    // decisive review (or dismissal) can only block, not bless, this head.
+    const old = states.get(review.user.id);
+    const date = Date.parse(review.submitted_at);
+    if (!old || date > old.date || (date === old.date && review.id > old.id)) {
+      states.set(review.user.id, { date, id: review.id, state: review.state, commit: review.commit_id });
+    }
+  }
+  return reviewers.every(id => {
+    const latest = states.get(id);
+    return latest?.state === 'APPROVED' && latest.commit === head;
+  });
+}
+
+export function observation(pr, reviews = []) {
+  const base = pr.base?.ref;
+  const head = pr.head?.sha;
+  const merge = pr.merge_commit_sha;
+  if (!Object.hasOwn(nameFor, base) || pr.base?.repo?.id !== repoID ||
+      pr.state !== 'open' || !Number.isSafeInteger(pr.number) ||
+      !shaRE.test(merge ?? '') || merge === head || merge === pr.base?.sha) return null;
+  const eligible = pr.mergeable === true && pr.draft === false &&
+    shaRE.test(head ?? '') && shaRE.test(pr.base?.sha ?? '');
+  const pass = eligible && (base === 'main'
+    ? pr.head?.repo?.id === repoID && pr.head?.ref === 'dev'
+    : hasApprovals(reviews, head));
+  return { number: pr.number, base, sha: merge, head, baseSHA: pr.base?.sha, pass };
+}
+
+export function plan(before, after) {
+  const groups = new Map();
+  for (const [index, observations] of [before, after].entries()) {
+    for (const row of observations) {
+      if (!row) continue;
+      const name = nameFor[row.base];
+      const key = name + ':' + row.sha;
+      if (!groups.has(key)) groups.set(key, { name, sha: row.sha, key, cohorts: [[], []] });
+      groups.get(key).cohorts[index].push(row);
+    }
+  }
+  return Array.from(groups.values(), ({ cohorts: [a, b], ...group }) => ({
+    ...group,
+    // Share a single failed check across collisions, ever mint green only for
+    // a stable, unique PR observed twice with the same head and base.
+    pass: a.length === 1 && b.length === 1 && a[0].pass === true && b[0].pass === true &&
+      a[0].number === b[0].number && a[0].head === b[0].head && a[0].baseSHA === b[0].baseSHA,
+  })).sort((a, b) => Number(a.pass) - Number(b.pass) || a.key.localeCompare(b.key));
+}
+
+async function pages(api, route, member) {
+  const all = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const raw = await api(route + (route.includes('?') ? '&' : '?') + 'per_page=100&page=' + page);
+    const items = member ? raw?.[member] : raw;
+    if (!Array.isArray(items)) throw Error('Invalid GitHub listing');
+    all.push(...items);
+    if (items.length < 100) return all;
+  }
+  throw Error('GitHub listing exceeds the safe pagination budget');
+}
+
+async function read(api) {
+  const result = [];
+  let complete = true;
+  for (const base of ['main', 'dev']) {
+    const pulls = await pages(api, '/pulls?state=open&base=' + base);
+    const unique = new Set();
+    for (const { number } of pulls) {
+      if (!Number.isSafeInteger(number) || number < 1 || unique.has(number)) throw Error('Invalid or unstable PR listing');
+      unique.add(number);
+      const pr = await api('/pulls/' + number);
+      if (pr.number !== number || pr.base?.ref !== base || pr.state !== 'open') {
+        complete = false;
+        continue;
+      }
+      const reviews = base === 'dev' && pr.draft === false
+        ? await pages(api, '/pulls/' + number + '/reviews') : [];
+      const row = observation(pr, reviews);
+      if (!row) {
+        // Do not publish any success from an incomplete repository snapshot.
+        complete = false;
+        continue;
+      }
+      result.push(row);
+    }
+  }
+  return { result, complete };
+}
+
+export async function reconcile(api) {
+  const before = await read(api);
+  const after = await read(api);
+  const safe = before.complete && after.complete;
+  const writes = plan(before.result, after.result).map(gate => ({ ...gate, pass: safe && gate.pass }));
+  for (const gate of writes) {
+    const checks = await pages(api, '/commits/' + gate.sha + '/check-runs?filter=all&check_name=' +
+      encodeURIComponent(gate.name), 'check_runs');
+    const ours = checks.filter(x => x?.app?.id === appID);
+    if (ours.some(x => x.head_sha !== gate.sha || x.name !== gate.name ||
+        x.external_id !== gate.key || !Number.isSafeInteger(x.id))) throw Error('Conflicting check identity');
+    const pass = gate.pass && ours.length <= 1;
+    const conclusion = pass ? 'success' : 'failure';
+    const output = { title: pass ? 'Ein merge policy verified' : 'Ein merge policy not verified',
+      summary: pass ? 'One stable pull request satisfied the policy when checked.' :
+        'At least one required condition was missing, ambiguous, or changed between reads.' };
+    const value = { name: gate.name, external_id: gate.key, status: 'completed', conclusion, output };
+    async function write(route, data, method) {
+      const check = await api(route, data, method);
+      if (check?.app?.id !== appID || check.head_sha !== gate.sha || check.name !== gate.name ||
+          check.external_id !== gate.key || check.status !== 'completed' || check.conclusion !== conclusion)
+        throw Error('GitHub did not confirm the expected check result');
+    }
+    if (ours.length === 0) await write('/check-runs', { ...value, head_sha: gate.sha }, 'POST');
+    for (const check of ours) {
+      if (check.status !== 'completed' || check.conclusion !== conclusion) {
+        await write('/check-runs/' + check.id, { ...value, completed_at: new Date().toISOString() }, 'PATCH');
+      }
+    }
+  }
+  return writes.length;
+}
+
+async function github(path, token, body, method = body === undefined ? 'GET' : 'POST') {
+  const res = await fetch('https://api.github.com' + path, {
+    method, redirect: 'error', signal: AbortSignal.timeout(interval * 1000),
+    headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28', 'user-agent': 'ein-merge-gates',
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!res.ok) throw Error('GitHub request rejected (' + res.status + ')');
+  return res.status === 204 ? null : res.json();
+}
+
+async function run() {
+  const env = process.env;
+  if (env.GITHUB_REPOSITORY !== repo || env.GITHUB_REPOSITORY_ID !== String(repoID) ||
+      env.GITHUB_REF !== 'refs/heads/main' ||
+      !['workflow_dispatch', 'workflow_run', 'schedule'].includes(env.GITHUB_EVENT_NAME) ||
+      (env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_ACTOR !== 'wintermocha')) {
+    throw Error('Invalid trusted workflow context');
+  }
+  const key = env.REVIEWER_APP_KEY;
+  delete env.REVIEWER_APP_KEY;
+  if (!key) throw Error('No protected App key');
+  const now = Math.floor(Date.now() / 1000);
+  const b64 = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const claim = b64({ alg: 'RS256', typ: 'JWT' }) + '.' + b64({ iat: now - 60, exp: now + 480, iss: String(appID) });
+  const jwt = claim + '.' + sign('RSA-SHA256', Buffer.from(claim), key).toString('base64url');
+  const install = await github('/repos/' + repo + '/installation', jwt);
+  if (install.app_slug !== 'ein-reviewer-1' || install.app_id !== appID || install.account?.login !== 'wintermocha' ||
+      install.repository_selection !== 'selected' || !Number.isSafeInteger(install.id)) throw Error('Unexpected installation');
+  const grant = await github('/app/installations/' + install.id + '/access_tokens', jwt,
+    { repository_ids: [repoID], permissions: { checks: 'write', pull_requests: 'read' } });
+  if (typeof grant.token !== 'string' || !grant.token) throw Error('Missing installation grant');
+  try {
+    const want = { checks: 'write', pull_requests: 'read' };
+    if (grant.permissions?.checks !== want.checks || grant.permissions.pull_requests !== want.pull_requests ||
+        Object.entries(grant.permissions).some(([k, v]) => !Object.hasOwn(want, k) && !(k === 'metadata' && v === 'read')) ||
+        !Array.isArray(grant.repositories) || grant.repositories.length !== 1 || grant.repositories[0].id !== repoID)
+      throw Error('Unexpected grant scope');
+    console.log('Reconciled %d check target(s).', await reconcile((path, data, method) =>
+      github('/repos/' + repo + path, grant.token, data, method)));
+  } finally {
+    try { await github('/installation/token', grant.token, undefined, 'DELETE'); }
+    catch { /* The installation token is short-lived and never logged. */ }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  run().catch(() => {
+    console.error('Ein merge checks could not be fully reconciled; do not treat prior green as current.');
+    process.exitCode = 1;
+  });
+}

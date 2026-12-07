@@ -103,15 +103,14 @@ test('duplicate own checks cannot yield success; identity conflict and API failu
   }
 });
 
-function multiMock({ listings, closedListings = () => [], detail, reviews = {}, checks = {} }) {
+function multiMock({ listings, recentListings = () => [], detail, reviews = {}, checks = {} }) {
   const writes = [];
   const listCalls = { main: 0, dev: 0 };
   return {
     writes,
     api: async (route, data, method) => {
-      if (route.startsWith('/pulls?state=closed')) {
-        const baseRef = route.includes('base=main') ? 'main' : 'dev';
-        return closedListings(baseRef);
+      if (route.startsWith('/pulls?state=all')) {
+        return recentListings();
       }
       if (route.startsWith('/pulls?')) {
         const baseRef = route.includes('base=main') ? 'main' : 'dev';
@@ -213,49 +212,66 @@ test('transient head SHA loss or base change fails only that SHA while other PRs
   });
 });
 
-test('closed unmerged PR revokes prior success while merged and unchecked closed PRs stay untouched', async () => {
-  const revokedDev = '8'.repeat(40), revokedMain = '9'.repeat(40), mergedSHA = 'a'.repeat(39) + '1', unchecked = 'a'.repeat(39) + '2';
+test('closed PRs (both merged and unmerged) revoke prior success while unchecked or already-failed checks stay untouched', async () => {
+  const revokedDev = '8'.repeat(40), revokedMain = '9'.repeat(40), mergedDev = 'a'.repeat(39) + '1',
+    mergedMain = 'a'.repeat(39) + '3', unchecked = 'a'.repeat(39) + '2', alreadyFailed = 'a'.repeat(39) + '4';
   const m = multiMock({
     listings: () => [],
-    closedListings: ref => (ref === 'dev'
-      ? [
-        pr('dev', { number: 40, state: 'closed', merged_at: null, head: { sha: revokedDev, repo, ref: 'feat-40' } }),
-        pr('dev', { number: 41, state: 'closed', merged_at: '2026-12-07T12:00:00Z', head: { sha: mergedSHA, repo, ref: 'feat-41' } }),
-        pr('dev', { number: 42, state: 'closed', merged_at: null, head: { sha: unchecked, repo, ref: 'feat-42' } }),
-      ]
-      : [
-        pr('main', { number: 43, state: 'closed', merged_at: null, head: { sha: revokedMain, repo, ref: 'dev' } }),
-      ]),
+    recentListings: () => [
+      pr('dev', { number: 40, state: 'closed', merged_at: null, head: { sha: revokedDev, repo, ref: 'feat-40' } }),
+      pr('dev', { number: 41, state: 'closed', merged_at: '2026-12-07T12:00:00Z', head: { sha: mergedDev, repo, ref: 'feat-41' } }),
+      pr('dev', { number: 42, state: 'closed', merged_at: null, head: { sha: unchecked, repo, ref: 'feat-42' } }),
+      pr('main', { number: 43, state: 'closed', merged_at: null, head: { sha: revokedMain, repo, ref: 'dev' } }),
+      pr('main', { number: 44, state: 'closed', merged_at: '2026-12-07T12:05:00Z', head: { sha: mergedMain, repo, ref: 'dev' } }),
+      pr('dev', { number: 45, state: 'closed', merged_at: null, head: { sha: alreadyFailed, repo, ref: 'feat-45' } }),
+    ],
     detail: () => { throw Error('should not fetch closed PR details'); },
     checks: {
-      [revokedDev]: [{
-        id: 70, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
-        external_id: 'ein/two-reviewer-approvals:' + revokedDev, app: { id: 6091254 }, head_sha: revokedDev,
-      }],
+      [revokedDev]: [
+        {
+          id: 70, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
+          external_id: 'ein/two-reviewer-approvals:' + revokedDev, app: { id: 6091254 }, head_sha: revokedDev,
+        },
+        {
+          id: 79, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
+          external_id: 'ein/two-reviewer-approvals:' + revokedDev, app: { id: 999 }, head_sha: revokedDev,
+        },
+      ],
       [revokedMain]: [{
         id: 71, name: 'ein/main-source', status: 'completed', conclusion: 'success',
         external_id: 'ein/main-source:' + revokedMain, app: { id: 6091254 }, head_sha: revokedMain,
       }],
-      [mergedSHA]: [{
+      [mergedDev]: [{
         id: 72, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
-        external_id: 'ein/two-reviewer-approvals:' + mergedSHA, app: { id: 6091254 }, head_sha: mergedSHA,
+        external_id: 'ein/two-reviewer-approvals:' + mergedDev, app: { id: 6091254 }, head_sha: mergedDev,
+      }],
+      [mergedMain]: [{
+        id: 73, name: 'ein/main-source', status: 'completed', conclusion: 'success',
+        external_id: 'ein/main-source:' + mergedMain, app: { id: 6091254 }, head_sha: mergedMain,
+      }],
+      [alreadyFailed]: [{
+        id: 74, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'failure',
+        external_id: 'ein/two-reviewer-approvals:' + alreadyFailed, app: { id: 6091254 }, head_sha: alreadyFailed,
       }],
     },
   });
   assert.equal(await reconcile(m.api), 0);
   assert.deepEqual(m.writes.map(w => [w.method, w.route, w.data.conclusion]), [
-    ['PATCH', '/check-runs/71', 'failure'],
     ['PATCH', '/check-runs/70', 'failure'],
+    ['PATCH', '/check-runs/71', 'failure'],
+    ['PATCH', '/check-runs/72', 'failure'],
+    ['PATCH', '/check-runs/73', 'failure'],
   ]);
 });
 
-test('closed unmerged PR does not revoke open PR check on same head SHA and base, only other base', async () => {
+test('closed or merged PR does not revoke active open PR check on same head SHA and base, only other base', async () => {
   const shared = 'b'.repeat(39) + '0';
   const m = multiMock({
     listings: ref => (ref === 'dev' ? [50] : []),
-    closedListings: ref => (ref === 'dev'
-      ? [pr('dev', { number: 51, state: 'closed', merged_at: null, head: { sha: shared, repo, ref: 'feat-51' } })]
-      : [pr('main', { number: 52, state: 'closed', merged_at: null, head: { sha: shared, repo, ref: 'dev' } })]),
+    recentListings: () => [
+      pr('dev', { number: 51, state: 'closed', merged_at: '2026-12-07T12:00:00Z', head: { sha: shared, repo, ref: 'feat-51' } }),
+      pr('main', { number: 52, state: 'closed', merged_at: null, head: { sha: shared, repo, ref: 'dev' } }),
+    ],
     detail: num => pr('dev', { number: num, head: { sha: shared, repo, ref: 'feat-50' } }),
     reviews: { 50: [review(1, alice, 'APPROVED', shared), review(2, bob, 'APPROVED', shared)] },
     checks: {
@@ -274,5 +290,73 @@ test('closed unmerged PR does not revoke open PR check on same head SHA and base
   assert.equal(await reconcile(m.api), 1);
   assert.deepEqual(m.writes.map(w => [w.method, w.route, w.data.name, w.data.conclusion]), [
     ['PATCH', '/check-runs/80', 'ein/main-source', 'failure'],
+  ]);
+});
+
+test('retargeted PR (closed or open, including non-protected base) revokes prior gate check from previous base', async () => {
+  const closedRetarget = 'c'.repeat(39) + '0';
+  const openOtherBase = 'c'.repeat(39) + '1';
+  const openMainFromDev = 'c'.repeat(39) + '2';
+  const m = multiMock({
+    listings: ref => (ref === 'main' ? [62] : []),
+    recentListings: () => [
+      pr('main', { number: 60, state: 'closed', merged_at: null, head: { sha: closedRetarget, repo, ref: 'feat-60' } }),
+      pr('feature-base', { number: 61, state: 'open', head: { sha: openOtherBase, repo, ref: 'feat-61' } }),
+      pr('main', { number: 62, state: 'open', head: { sha: openMainFromDev, repo, ref: 'dev' } }),
+    ],
+    detail: num => pr('main', { number: num, head: { sha: openMainFromDev, repo, ref: 'dev' } }),
+    checks: {
+      [closedRetarget]: [{
+        id: 90, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
+        external_id: 'ein/two-reviewer-approvals:' + closedRetarget, app: { id: 6091254 }, head_sha: closedRetarget,
+      }],
+      [openOtherBase]: [{
+        id: 91, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
+        external_id: 'ein/two-reviewer-approvals:' + openOtherBase, app: { id: 6091254 }, head_sha: openOtherBase,
+      }],
+      [openMainFromDev]: [{
+        id: 92, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
+        external_id: 'ein/two-reviewer-approvals:' + openMainFromDev, app: { id: 6091254 }, head_sha: openMainFromDev,
+      }],
+    },
+  });
+  assert.equal(await reconcile(m.api), 1);
+  assert.deepEqual(m.writes.map(w => [w.method, w.route, w.data.name, w.data.head_sha ?? null, w.data.conclusion]), [
+    ['POST', '/check-runs', 'ein/main-source', openMainFromDev, 'success'],
+    ['PATCH', '/check-runs/90', 'ein/two-reviewer-approvals', null, 'failure'],
+    ['PATCH', '/check-runs/91', 'ein/two-reviewer-approvals', null, 'failure'],
+    ['PATCH', '/check-runs/92', 'ein/two-reviewer-approvals', null, 'failure'],
+  ]);
+});
+
+test('superseded approved commit on open dev PR revokes prior success after synchronize', async () => {
+  const oldSHA = 'd'.repeat(39) + '0', newSHA = 'd'.repeat(39) + '1';
+  const draftOldSHA = 'd'.repeat(39) + '2', draftNewSHA = 'd'.repeat(39) + '3';
+  const m = multiMock({
+    listings: ref => (ref === 'dev' ? [70, 71] : []),
+    detail: num => (num === 70
+      ? pr('dev', { number: 70, head: { sha: newSHA, repo, ref: 'feat-70' } })
+      : pr('dev', { number: 71, draft: true, head: { sha: draftNewSHA, repo, ref: 'feat-71' } })),
+    reviews: {
+      70: [review(1, alice, 'APPROVED', oldSHA), review(2, bob, 'APPROVED', oldSHA)],
+      71: [review(3, alice, 'APPROVED', draftOldSHA)],
+    },
+    checks: {
+      [oldSHA]: [{
+        id: 100, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
+        external_id: 'ein/two-reviewer-approvals:' + oldSHA, app: { id: 6091254 }, head_sha: oldSHA,
+      }],
+      [draftOldSHA]: [{
+        id: 101, name: 'ein/two-reviewer-approvals', status: 'completed', conclusion: 'success',
+        external_id: 'ein/two-reviewer-approvals:' + draftOldSHA, app: { id: 6091254 }, head_sha: draftOldSHA,
+      }],
+    },
+  });
+  assert.equal(await reconcile(m.api), 2);
+  assert.deepEqual(m.writes.map(w => [w.method, w.route, w.data.head_sha ?? null, w.data.conclusion]), [
+    ['POST', '/check-runs', newSHA, 'failure'],
+    ['POST', '/check-runs', draftNewSHA, 'failure'],
+    ['PATCH', '/check-runs/100', null, 'failure'],
+    ['PATCH', '/check-runs/101', null, 'failure'],
   ]);
 });

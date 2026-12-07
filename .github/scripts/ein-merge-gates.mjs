@@ -7,9 +7,11 @@ const appID = 6091254;
 const reviewers = [365796746, 365797059];
 const shaRE = /^[a-f0-9]{40}$/;
 const nameFor = { main: 'ein/main-source', dev: 'ein/two-reviewer-approvals' };
+const gateNames = Object.values(nameFor);
+const gateNameSet = new Set(gateNames);
 const interval = 12;
 const maxPages = 20;
-const closedLimit = 30;
+const recentLimit = 30;
 
 export function hasApprovals(reviews, head) {
   const states = new Map();
@@ -82,7 +84,7 @@ async function pages(api, route, member) {
   throw Error('GitHub listing exceeds the safe pagination budget');
 }
 
-async function read(api) {
+async function read(api, staleSHAs = new Set()) {
   const result = [];
   for (const base of ['main', 'dev']) {
     const pulls = await pages(api, '/pulls?state=open&base=' + base);
@@ -92,11 +94,18 @@ async function read(api) {
       unique.add(number);
       const pr = await api('/pulls/' + number);
       if (pr.number !== number) throw Error('Invalid PR response');
-      if (pr.state !== 'open') continue;
+      if (pr.state !== 'open') {
+        if (pr.base?.repo?.id === repoID) {
+          const head = validHeadSHA(pr);
+          if (head) staleSHAs.add(head);
+        }
+        continue;
+      }
       if (pr.base?.ref !== base) {
         if (pr.base?.repo?.id === repoID) {
           const head = validHeadSHA(pr);
           if (head) {
+            staleSHAs.add(head);
             result.push({ number: pr.number, base, sha: head, head: '', baseSHA: '', pass: false });
             if (Object.hasOwn(nameFor, pr.base?.ref)) {
               result.push({ number: pr.number, base: pr.base.ref, sha: head, head: '', baseSHA: '', pass: false });
@@ -105,31 +114,30 @@ async function read(api) {
         }
         continue;
       }
-      const reviews = base === 'dev' && pr.draft === false
-        ? await pages(api, '/pulls/' + number + '/reviews') : [];
+      const reviews = base === 'dev' ? await pages(api, '/pulls/' + number + '/reviews') : [];
       const row = observation(pr, reviews);
       if (!row) continue;
+      for (const review of reviews) {
+        if (reviewers.includes(review?.user?.id) && review.state === 'APPROVED' &&
+            shaRE.test(review.commit_id ?? '') && review.commit_id !== row.head) {
+          staleSHAs.add(review.commit_id);
+        }
+      }
       result.push(row);
     }
   }
   return result;
 }
 
-async function readClosed(api) {
-  const targets = new Map();
-  for (const base of ['main', 'dev']) {
-    const items = await api('/pulls?state=closed&base=' + base + '&sort=updated&direction=desc&per_page=' + closedLimit + '&page=1');
-    if (!Array.isArray(items)) throw Error('Invalid GitHub listing');
-    const name = nameFor[base];
-    for (const pr of items) {
-      if (pr?.state !== 'closed' || pr.merged_at || pr.base?.ref !== base || pr.base?.repo?.id !== repoID) continue;
-      const sha = validHeadSHA(pr);
-      if (!sha) continue;
-      const key = name + ':' + sha;
-      if (!targets.has(key)) targets.set(key, { name, sha, key });
-    }
+async function readRecentSHAs(api, staleSHAs) {
+  const items = await api('/pulls?state=all&sort=updated&direction=desc&per_page=' + recentLimit + '&page=1');
+  if (!Array.isArray(items)) throw Error('Invalid GitHub listing');
+  for (const pr of items) {
+    if (pr?.base?.repo?.id !== repoID) continue;
+    const sha = validHeadSHA(pr);
+    if (sha) staleSHAs.add(sha);
   }
-  return Array.from(targets.values());
+  return staleSHAs;
 }
 
 async function loadOwnChecks(api, target) {
@@ -141,6 +149,15 @@ async function loadOwnChecks(api, target) {
   return ours;
 }
 
+async function loadOwnChecksForSHA(api, sha) {
+  const checks = await pages(api, '/commits/' + sha + '/check-runs?filter=all', 'check_runs');
+  const ours = checks.filter(x => x?.app?.id === appID && gateNameSet.has(x.name));
+  if (ours.some(x => x.head_sha !== sha || x.external_id !== x.name + ':' + sha || !Number.isSafeInteger(x.id))) {
+    throw Error('Conflicting check identity');
+  }
+  return ours;
+}
+
 async function writeCheck(api, target, route, data, method) {
   const check = await api(route, data, method);
   if (check?.app?.id !== appID || check.head_sha !== target.sha || check.name !== target.name ||
@@ -149,8 +166,9 @@ async function writeCheck(api, target, route, data, method) {
 }
 
 export async function reconcile(api) {
-  const before = await read(api);
-  const after = await read(api);
+  const staleSHAs = new Set();
+  const before = await read(api, staleSHAs);
+  const after = await read(api, staleSHAs);
   const writes = plan(before, after);
   for (const gate of writes) {
     const ours = await loadOwnChecks(api, gate);
@@ -168,19 +186,22 @@ export async function reconcile(api) {
     }
   }
   const activeKeys = new Set(writes.map(gate => gate.key));
-  for (const target of await readClosed(api)) {
-    if (activeKeys.has(target.key)) continue;
-    const ours = await loadOwnChecks(api, target);
-    if (ours.length === 0) continue;
-    const value = {
-      name: target.name, external_id: target.key, status: 'completed', conclusion: 'failure',
-      output: {
-        title: 'Ein merge policy revoked',
-        summary: 'Prior approval check was revoked because the pull request was closed without merging.',
-      },
-    };
+  await readRecentSHAs(api, staleSHAs);
+  for (const sha of Array.from(staleSHAs).sort()) {
+    if (gateNames.every(name => activeKeys.has(name + ':' + sha))) continue;
+    const ours = await loadOwnChecksForSHA(api, sha);
     for (const check of ours) {
+      const key = check.name + ':' + sha;
+      if (activeKeys.has(key)) continue;
       if (check.status !== 'completed' || check.conclusion !== 'failure') {
+        const target = { name: check.name, sha, key };
+        const value = {
+          name: target.name, external_id: target.key, status: 'completed', conclusion: 'failure',
+          output: {
+            title: 'Ein merge policy revoked',
+            summary: 'Prior gate check was revoked because no active open pull request currently holds this gate target.',
+          },
+        };
         await writeCheck(api, target, '/check-runs/' + check.id, { ...value, completed_at: new Date().toISOString() }, 'PATCH');
       }
     }

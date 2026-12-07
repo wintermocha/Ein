@@ -74,8 +74,8 @@ export class SessionRouting {
   target(job: Job): Target {
     if (job.stage === "new") return this.initial(job);
     const saved = savedTarget(job);
-    // Older versions saved explicit plans with a conflicting channel or path hint as main.
-    if (saved.stage === "main" && saved.project !== null && this.config.taskVerification?.enabled) {
+    // Upgrade legacy main turns between attempts. A running/main reservation still uses the delegate contract.
+    if (job.stage === "main" && saved.project !== null && this.config.taskVerification?.enabled) {
       const initial = this.initial(job);
       if (initial.stage === "verification-plan" && initial.project === saved.project) return initial;
     }

@@ -1,6 +1,9 @@
 import { sign } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
+// Advisory PR status indicators only: checks are keyed on pr.head.sha and must NOT
+// be enabled as mandatory GitHub Ruleset required status checks, because commit-keyed
+// checks can be shared across PRs and cannot enforce per-PR conditions at merge time.
 const repo = 'wintermocha/Ein';
 const repoID = 1473262063;
 const appID = 6091254;
@@ -174,9 +177,12 @@ export async function reconcile(api) {
     const ours = await loadOwnChecks(api, gate);
     const pass = gate.pass && ours.length <= 1;
     const conclusion = pass ? 'success' : 'failure';
-    const output = { title: pass ? 'Ein merge policy verified' : 'Ein merge policy not verified',
-      summary: pass ? 'One stable pull request satisfied the policy when checked.' :
-        'At least one required condition was missing, ambiguous, or changed between reads.' };
+    const output = {
+      title: pass ? 'Ein merge policy observed (advisory)' : 'Ein merge policy not verified (advisory)',
+      summary: pass
+        ? 'Advisory check only (do not enable as a required ruleset check): one stable pull request satisfied the policy when checked.'
+        : 'Advisory check only: at least one required condition was missing, ambiguous, or changed between reads.',
+    };
     const value = { name: gate.name, external_id: gate.key, status: 'completed', conclusion, output };
     if (ours.length === 0) await writeCheck(api, gate, '/check-runs', { ...value, head_sha: gate.sha }, 'POST');
     for (const check of ours) {
@@ -198,8 +204,8 @@ export async function reconcile(api) {
         const value = {
           name: target.name, external_id: target.key, status: 'completed', conclusion: 'failure',
           output: {
-            title: 'Ein merge policy revoked',
-            summary: 'Prior gate check was revoked because no active open pull request currently holds this gate target.',
+            title: 'Ein merge policy revoked (advisory)',
+            summary: 'Advisory check revoked because no active open pull request currently holds this gate target.',
           },
         };
         await writeCheck(api, target, '/check-runs/' + check.id, { ...value, completed_at: new Date().toISOString() }, 'PATCH');

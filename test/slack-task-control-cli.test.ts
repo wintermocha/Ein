@@ -73,22 +73,22 @@ test("a paused worker yields its slot and resumes the same process after the nex
     await receiver.ready();
     const a = await delegate("A");
     const b = await delegate("B");
-    await until(() => existsSync(join(folder, "A.started")));
+    await until(() => existsSync(join(folder, ".ein", "task-worktrees", a, "A.started")));
     expect((await status(b)).phase).toBe("pending");
     await success(["slack", "task", "pause", a]);
     const paused = await status(a);
     expect(paused.phase).toBe("paused");
-    await until(() => existsSync(join(folder, "B.started")));
+    await until(() => existsSync(join(folder, ".ein", "task-worktrees", b, "B.started")));
     await success(["slack", "task", "resume", a]);
     expect((await status(a)).phase).toBe("resume_pending");
     expect((await status(a)).activeMs).toBe(paused.activeMs);
-    writeFileSync(join(folder, "B.finish"), "");
+    writeFileSync(join(folder, ".ein", "task-worktrees", b, "B.finish"), "");
     await until(async () => (await status(a)).phase === "running");
-    writeFileSync(join(folder, "A.finish"), "");
+    writeFileSync(join(folder, ".ein", "task-worktrees", a, "A.finish"), "");
     await receiver.complete();
     expect((await status(a)).tokens).toBe(7);
     expect((await status(b)).phase).toBe("approved");
-    expect(readFileSync(join(folder, "A.started"), "utf8").trim().split("\n")).toHaveLength(1);
+    expect(readFileSync(join(folder, ".ein", "task-worktrees", a, "A.started"), "utf8").trim().split("\n")).toHaveLength(1);
   } finally {
     receiver.child.kill("SIGTERM");
     await receiver.child.exited;
@@ -105,7 +105,7 @@ test("configured token budget stops further verification and waits for owner con
     'if (process.argv.includes("mcp")) { console.log("[]"); process.exit(0); }',
     'const prompt = await Bun.stdin.text();',
     'const role = prompt.startsWith("Independently verify") ? "verifier" : "worker";',
-    'appendFileSync("invocations", role + "\\n");',
+    'appendFileSync(process.env.HOME + "/invocations", role + "\\n");',
     'const result = role === "worker" ? { reply:"ready", evidence:[] } : {decision:"rework",findings:[{criterion:0,met:false,evidence:"missing"}],feedback:"retry"};',
     'console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:JSON.stringify(result)}}));',
     'console.log(JSON.stringify({type:"turn.completed",usage:{input_tokens:4,output_tokens:2}}));',

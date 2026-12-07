@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { SetupError } from "../config";
+import type { ApprovalAction } from "../orchestrator/command-approvals";
 import type { VerificationStore } from "../orchestrator/verification-store";
 import type { DeliveryStore } from "./delivery-store";
 
@@ -8,8 +9,11 @@ type TaskAction = "cancel" | "pause" | "resume" | "confirm";
 const commands = new Map<string, TaskAction | "hold">([
   ["취소", "cancel"], ["일시정지", "pause"], ["재개", "resume"], ["이관 승인", "confirm"], ["이관 보류", "hold"],
 ]);
+const approvalActions = new Map<string, ApprovalAction>([
+  ["이번만 허용", "once"], ["항상 허용", "always"], ["거절", "deny"], ["허용 해제", "revoke"],
+]);
 type CommandMessage = { readonly key: string; readonly channel: string; readonly threadTs: string | null;
-  readonly ts: string; readonly text: string };
+  readonly ts: string; readonly text: string; readonly user?: string };
 type QueuedCommand = Omit<CommandMessage, "text" | "ts"> & {
   readonly task: string; readonly action: TaskAction | "hold"; readonly phaseAtStart: string | null;
 };
@@ -28,6 +32,18 @@ export class TaskCommands {
     let text = message.text.trim();
     const mention = /^<@([UW][A-Z0-9]+)(?:\|[^<>]+)?>\s*/u.exec(text);
     if (mention?.[1] === botUser) text = text.slice(mention[0].length);
+    const approval = /^작업\s+검수\s+(이번만 허용|항상 허용|거절|허용 해제)\s+(\S+)$/u.exec(text);
+    if (approval?.[1] && approval[2]) {
+      const action = approvalActions.get(approval[1]);
+      const id = approval[2];
+      if (!action || !z.uuid().safeParse(id).success || !this.tasks.commandApprovals.respond(id, action, message)) {
+        this.reply(message, "이 대화에서 적용할 수 있는 검수 승인 요청을 찾을 수 없습니다.");
+      } else {
+        const detail = action === "always" ? ` · 해제하려면 ‘작업 검수 허용 해제 ${id}’를 보내 주세요.` : "";
+        this.reply(message, `검수 명령 · ${approval[1]}${detail}`);
+      }
+      return true;
+    }
     const match = /^작업\s+(이관 \S+|\S+)(?:\s+([\s\S]+))?$/u.exec(text);
     if (!match?.[1]) return false;
     const label = match[1];

@@ -43,7 +43,7 @@ test("offline slack recheck confirms only the selected session and defers review
       cwd: folder, env: { HOME: folder, EIN_CONFIG: configFile, EIN_AGENT_SESSION: name, EIN_BOT_TOKEN: "xoxb-test",
         EIN_SNIFFER_DELEGATION: "none", FIXTURE: folder }, timeout: 4000,
     });
-    expect(recheck("other").stdout.toString()).toContain("재확인할 선택지 질문이 없습니다");
+    expect(recheck("other").stdout.toString()).toContain("재확인할 질문이 없습니다");
     const result = recheck("lead");
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(result.stdout.toString()).toContain("게시 확인 1건");
@@ -212,7 +212,7 @@ test.each(["checks", "default verifier", "configured verifier", "Claude main", "
     await receiver.ready();
     const first = readTurn(await next());
     const spec = JSON.stringify({ project: "inventory", goal: "Check inventory", ...(checks ?
-      { mode: "write", checks: [{ path: "result.txt", contains: "ready" }] } : { criteria: ["Count ready inventory"] }) });
+      { checks: [{ path: "result.txt", contains: "ready" }] } : { criteria: ["Count ready inventory"] }) });
     const delegate = ["slack", "delegate", first.receipt, "--stdin", ...(main.length ? ["--main-session", ...main] : [])];
     const id = (await success(delegate, spec)).trim();
     expect(id).toMatch(/^[\da-f-]{36}$/u);

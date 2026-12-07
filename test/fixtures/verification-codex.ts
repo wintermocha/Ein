@@ -22,7 +22,7 @@ if (reviewer) {
   if (model === "malformed-verifier") text = '{"decision":"pass","findings":[],"feedback":""}';
 } else {
   while (!existsSync(join(home, "continue"))) await Bun.sleep(10);
-  if (sandbox === "workspace-write") {
+  if (!input.criteria.length) {
     await Bun.write("result.txt", input.attempt === 1 ? "incomplete" : "ready");
   } else {
     if (input.attempt === 2 && input.feedback.includes("Count the inventory")) text = "Verified project answer";

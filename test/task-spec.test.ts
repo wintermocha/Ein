@@ -3,7 +3,7 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { taskSpec } from "../src/orchestrator/task-spec";
-import { inspectChecks } from "../src/orchestrator/task-workspace";
+import { inspectChecks } from "../src/orchestrator/task-checks";
 
 test("require verifiable criteria and confine file checks and memory queries to the assigned project", () => {
   const goal = "Summarize the files";

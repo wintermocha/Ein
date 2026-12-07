@@ -52,7 +52,7 @@ sequenceDiagram
         IO->>M: B와 새 접수 번호 전달
     and Task Runner가 A 실행·검수
         IO->>T: 대기 작업 A 전달
-        T->>W: 워커 실행 (read / write worktree)
+        T->>W: 전용 작업 폴더에서 워커 실행
         W-->>T: 산출물과 요청자용 답변 제출
         Note over T: 자동 검사(checks) 및 Verifier 정성 검수(criteria)<br/>미충족 시 최대 2회 보완 재작업
         T->>IO: 승인된 답변을 A 발송 대기열에 등록
@@ -63,10 +63,10 @@ sequenceDiagram
 | 구분 | 기존 동기 위임 (`ein task`) | 비동기 Task Verification (`ein slack delegate`) |
 | --- | --- | --- |
 | **메인 에이전트 대기** | 자식 워커가 끝날 때까지 대기 | 작업 접수 즉시 해제되어 다음 Slack 요청 수신 |
-| **완료 조건 검증** | 메인 에이전트가 직접 확인하거나 생략 | 파일 조건(`checks`) + 읽기 전용 Verifier(`criteria`) 검수 |
+| **완료 조건 검증** | 메인 에이전트가 직접 확인하거나 생략 | 파일·명령 검사(`checks`) + 읽기 전용 Verifier(`criteria`) 검수 |
 | **보완 재작업** | 메인 에이전트가 결과를 보고 다시 지시 | Task Runner가 실패 근거를 담아 최대 2회 자동 재작업 |
 | **Slack 회신 주체** | 메인 에이전트가 `ein slack reply` 실행 | 검수 통과 시 Task Runner가 원래 대화 발송 대기열에 자동 적재 |
-| **쓰기 작업 격리** | 현재 작업 폴더에서 직접 실행 | 별도 Git worktree·브랜치(`codex/ein-task-<id>`)에서 커밋 단위로 검수 |
+| **쓰기 작업 격리** | 현재 작업 폴더에서 직접 실행 | 전용 작업 폴더에서 수행하고 고정된 스냅샷으로 검수 |
 
 이전 결정에 관한 질문처럼 `memoryQuery`가 지정된 작업에서는 Task Runner가 등록 프로젝트의 **Sniffer**에서 기억을 조회합니다. 워커와 검수 세션은 그 검색 결과를 근거로 사용합니다. 접수 번호·답장 목적지·시도별 판정은 수신기의 **SQLite**에 저장합니다.
 
@@ -74,10 +74,13 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    W["워커 응답 수신 · 쓰기 작업 스냅샷 고정"] -->|"사용자 결정·승인 요청 (ask)"| E
+    W["워커 응답 수신 · 작업 스냅샷 고정"] -->|"사용자 결정·승인 요청 (ask)"| E
     W -->|"응답 형식 오류 · checks 단독"| E
     W -->|"응답 형식 오류 · criteria 있음"| F
-    W -->|"완료 보고 JSON 확인"| S["자동 파일 검사"]
+    W -->|"완료 보고 JSON 확인"| S["파일·승인된 명령 검사"]
+    S -->|"새 명령"| Q["소유자에게 해당 명령 승인 요청"]
+    Q -->|"허용"| S
+    Q -->|"거절 · 필수 검사 미실행"| E
     S -->|"checks 실패"| F["재작업 판단<br/>(실패 기준·근거 기록)"]
     S -->|"checks 통과 또는 없음"| K{"정성 기준(criteria)<br/>존재 여부"}
     K -->|"없음"| A["자동 검사 확인 사실로 답변 작성"]
@@ -96,9 +99,9 @@ flowchart TD
 ```
 
 1. **위임 접수:** 에이전트가 `ein slack delegate`로 작업 명세 JSON을 제출하면, Ein이 단일 SQLite 트랜잭션에서 작업을 저장하고 기존 수신 슬롯을 닫습니다.
-2. **작업 실행:** Task Runner가 대기 중인 작업을 하나씩 꺼내 실행합니다. `mode`가 `"write"`이면 `$EIN_HOME/task-worktrees/<taskId>`에 전용 Git worktree를 만들고, 시도마다 변경 사항을 커밋해 스냅샷을 고정합니다. 작업 중 사용자의 결정이나 승인이 필요해 워커가 `{"kind":"ask","question":"..."}`를 반환하면 자동 검사나 재작업을 거치지 않고 즉시 아인 수신함으로 질문을 이관합니다.
-3. **자동 파일 검사 (`checks`):** 지정한 파일의 존재 여부와 포함 문자열을 Ein이 직접 확인합니다. 하나라도 어긋나면 검수 모델을 부르지 않고 즉시 재작업을 예약합니다.
-4. **정성 검수 (`criteria`):** 워커는 모든 작업의 완료 보고를 `{"reply":"...","evidence":["..."]}` 형식으로 제출합니다. `criteria`가 있으면 Task Runner가 별도의 읽기 전용 **Verifier Session**을 열어 각 기준과 실제 답변 본문을 대조합니다. 쓰기 작업은 고정된 커밋의 임시 worktree(`review-*`)에서 검수합니다.
+2. **작업 실행:** Task Runner가 대기 중인 작업을 하나씩 꺼내 실행합니다. 조사와 수정 모두 전용 작업 폴더를 사용합니다. Task Runner가 매 시도의 작업 결과를 스냅샷으로 고정합니다. 작업 중 사용자의 결정이나 승인이 필요해 워커가 `{"kind":"ask","question":"..."}`를 반환하면 자동 검사나 재작업을 거치지 않고 즉시 아인 수신함으로 질문을 이관합니다.
+3. **자동 검사 (`checks`):** Task Runner가 파일 조건을 확인하고, 필요한 검수 명령을 임시 검수 폴더에서 실행합니다. 하나라도 어긋나면 검수 모델을 부르지 않고 즉시 재작업을 예약합니다.
+4. **정성 검수 (`criteria`):** 워커는 모든 작업의 완료 보고를 `{"reply":"...","evidence":["..."]}` 형식으로 제출합니다. `criteria`가 있으면 Task Runner가 별도의 읽기 전용 **Verifier Session**을 열어 각 기준과 실제 답변 본문을 대조합니다. Verifier는 같은 스냅샷을 읽기 전용으로 검수합니다.
 5. **재작업 또는 이관:** 보완할 수 있으면 실패한 기준과 근거를 담아 최대 두 번(총 3회 시도) 재작업합니다. 한도를 넘기거나 상위 판단이 필요하면 메인 세션에 사유를 전달합니다. `ein slack connect`는 새 접수 번호를 만들고, `ein orchestrate`는 기존 작업 번호를 유지합니다.
 6. **원래 대화 발송:** 검수를 통과하고 발송 직전 스냅샷·파일 검사까지 일치하면, 원래 Slack 대화의 발송 대기열에 넣어 한 번만 게시합니다.
 
@@ -107,7 +110,7 @@ flowchart TD
 ### 사전 요구사항
 
 - **실행기:** `codex`, `claude`, `omo` 중 사용할 실행기가 `PATH`에 있어야 합니다.
-- **쓰기 작업(`mode: "write"`) 시 Git 저장소 루트:** 대상 작업 폴더 또는 등록된 프로젝트 경로가 실제 Git 저장소 루트(`git rev-parse --show-toplevel`)여야 합니다.
+- **작업 폴더**는 위임할 프로젝트 경로입니다. 커밋된 Git 저장소 루트에서는 작업 브랜치를 만들고, 일반 폴더에서는 전용 복사본을 사용합니다. Ein 수신기의 설정·상태·토큰 파일이 Git에 추적된 경우에도 해당 파일을 제외한 복사본을 사용합니다.
 
 ### 켜는 방법
 
@@ -181,8 +184,7 @@ EOF
 | `goal` | 필수 | 문자열 (1~4,000자) | 완료해야 할 작업 목표 |
 | `project` | 선택 | `^[a-z][a-z0-9_-]{0,63}$` | `config.json`의 `projects`에 등록된 ID. 생략하면 `ein slack connect`를 실행한 폴더를 사용 |
 | `memoryQuery` | 선택 | 문자열 (1~4,000자) | 지정한 `project`의 Sniffer 기억을 최대 8건 조회해 작업·검수 세션에 제공. **`project`와 `criteria`가 모두 있을 때만 사용 가능** |
-| `mode` | 선택 | `"read"` \| `"write"` (기본 `"read"`) | `"read"`는 대상 폴더에서 직접 읽기 전용으로 실행, `"write"`는 전용 Git worktree에서 수정 |
-| `checks` | 선택* | 배열 (최대 20개) | `{ "path": "상대/경로", "contains": "선택 문자열" }` 목록. 파일 존재 및 문자열 포함 여부 자동 검사 |
+| `checks` | 선택* | 배열 (최대 20개) | `{"path":"상대/경로"}` 또는 `{"command":["실행 파일","인자"]}` 형태의 자동 검사. 파일의 `contains`, `sha256`, `jsonPath`와 `equals`, 명령의 `reason`, `stdoutMatches`를 지정할 수 있습니다. |
 | `maxMinutes` / `maxTokens` | 선택 | 양수(토큰은 정수) 또는 `null` | 이 작업의 추가 상한. config와 명세가 모두 지정하면 더 작은 값을 적용합니다. |
 | `criteria` | 선택* | 문자열 배열 (최대 20개) | Verifier Session이 근거와 답변을 대조해 판정할 정성 완료 기준 |
 
@@ -195,7 +197,21 @@ EOF
 - 작업 폴더 내부의 정규화된 **상대 경로**만 허용합니다. 절대 경로, `.`, `..`, `.git` 경로, 역슬래시(`\`), 콜론(`:`), 제어문자는 거부됩니다.
 - **심볼릭 링크는 검사할 수 없습니다.** 대상 파일의 실제 경로가 일치하지 않거나 심볼릭 링크이면 오류가 발생합니다.
 - **2 MiB 이하의 일반 파일**만 읽을 수 있습니다. 파일이 없으면 검사 실패(`matched: false`)로 기록해 재작업을 요청합니다.
-- 참고: `checks`는 파일 내용 일치만 확인하며, 테스트나 빌드 명령 실행을 직접 수행하지는 않습니다. 명령 실행 결과까지 검증하려면 `criteria`를 함께 지정해 워커의 실행 근거를 검수하게 하세요.
+- 파일에 `sha256`을 지정하면 내용의 SHA-256과 비교합니다. JSON 예시 `{"path":"result.json","jsonPath":"$.tests[0].errors","equals":0}`은 첫 테스트의 오류 수가 숫자 0인지 확인합니다. 경로 누락과 타입 불일치는 실패입니다.
+
+### 검수 명령 실행과 승인
+
+위임 명세에 `{"command":["bun","test"],"reason":"수정한 동작의 회귀 테스트","stdoutMatches":"passed"}`를 넣을 수 있습니다. `stdoutMatches`는 표준 출력의 한 줄에 적용하는 POSIX 확장 정규식입니다. 작업 도중 필요해진 명령은 워커가 완료 보고의 `commands`에 추가합니다. Task Runner가 같은 스냅샷의 임시 폴더에서 명령을 실행하고 종료 코드, 출력 요약, 판정을 기록합니다. 명령마다 실행 시간은 60초, 표준 출력과 표준 오류의 합계는 256 KiB까지입니다. 명령은 macOS에서 임시 홈과 함께 격리 실행됩니다. 검수 폴더와 임시 폴더에 파일을 쓸 수 있고, 네트워크 테스트에는 루프백 주소를 사용할 수 있습니다. Git 프로젝트의 기존 루트 `node_modules`는 작업별로 복사합니다. 테스트 도구가 표준 오류로 결과를 출력하면 종료 코드만 검사하도록 `stdoutMatches`를 생략하세요.
+
+처음 보는 명령은 Slack의 원래 대화에 프로젝트, 정확한 인자, 검사 이유와 승인 ID가 표시됩니다. 소유자가 해당 대화에 다음 중 하나를 보내면 됩니다.
+
+| Slack 답변 | 처리 |
+| --- | --- |
+| `작업 검수 이번만 허용 <승인 ID>` | 이번 작업의 해당 검사만 실행합니다. |
+| `작업 검수 항상 허용 <승인 ID>` | 같은 프로젝트에서 동일한 실행 파일과 인자 조합을 다음부터 바로 실행합니다. 원래 대화에서 `작업 검수 허용 해제 <승인 ID>`로 해제할 수 있습니다. |
+| `작업 검수 거절 <승인 ID>` | 필수 검사를 미실행으로 기록하고, 완료 처리 없이 메인 세션으로 이관합니다. |
+
+승인 대기 중에는 작업 스냅샷과 기존 검사 결과를 보관합니다. 재작업을 하더라도 이미 필수로 지정된 검사는 다시 실행합니다. 승인 뒤에 워커를 다시 호출하지 않고 남은 검사를 이어갑니다. 승인 질문의 게시 여부가 불분명하면 연결한 폴더에서 `ein slack recheck`로 확인하거나 `ein slack task cancel <작업 ID>`로 취소할 수 있습니다. 읽기 전용 Verifier는 정성 기준이 있을 때만 호출합니다. 워커가 테스트·타입검사·빌드의 통과를 단정했는데 해당 명령과 결과 근거가 없거나 모순되면 Verifier에 경고를 전달합니다. 워커가 붙인 로그는 참고 자료이며 명령 검사의 통과 기록은 Task Runner가 직접 생성합니다.
 
 ### 상황별 위임 예시
 
@@ -213,12 +229,11 @@ EOF
 - `criteria`가 없으므로 **Verifier 모델을 호출하지 않습니다.**
 - 워커의 완료 보고 JSON을 받은 뒤 파일·문구를 검사해 확인한 사실만 회신합니다. 예를 들어 `자동 검사 통과\n• CHANGELOG.md · Task Verification 확인`입니다. 워커 응답에서 완료 여부를 확인할 수 없으면 메인 세션으로 이관합니다.
 
-#### 2. 프로젝트 기억 조회 + 정성 검수 (`read` + `memoryQuery` + `criteria`)
+#### 2. 프로젝트 기억 조회 + 정성 검수 (`memoryQuery` + `criteria`)
 
 ```json
 {
   "project": "ein",
-  "mode": "read",
   "goal": "최근 배포 방식 결정과 그 이유를 요약해 줘",
   "memoryQuery": "배포 방식",
   "criteria": [
@@ -230,12 +245,11 @@ EOF
 
 - Sniffer가 해당 프로젝트 범위로 기억을 검색해 워커와 Verifier에 함께 전달합니다(기억 원문 해시 `memoryHash`가 증거에 남습니다).
 
-#### 3. 코드 수정 + 자동 검사 + 정성 검수 (`write` + `checks` + `criteria`)
+#### 3. 코드 수정 + 자동 검사 + 정성 검수 (`checks` + `criteria`)
 
 ```json
 {
   "project": "ein",
-  "mode": "write",
   "goal": "릴리스 노트에 Task Verification 안내를 추가하고 요약을 작성해 줘",
   "checks": [
     { "path": "CHANGELOG.md", "contains": "Task Verification" }
@@ -247,8 +261,8 @@ EOF
 }
 ```
 
-- `mode: "write"`에서는 시도마다 변경 사항을 커밋으로 고정한 직후 임시 분리 worktree(`review-*`)를 열어, 자동 검사(`checks`)와 정성 검수(`criteria`) 모두 고정된 커밋에서 수행합니다.
-- 승인된 답변 끝에는 `Git: <커밋 해시> (codex/ein-task-<작업 ID>)`가 자동으로 붙어 원본 브랜치로 반영할 때 바로 참고할 수 있습니다.
+- Task Runner는 파일 검사와 정성 검수에 같은 스냅샷을 사용합니다. 각 검수 명령에는 별도의 임시 폴더를 제공해 실행 중 생성된 파일을 분리합니다.
+- Git 저장소에서 파일이 변경된 작업의 승인 답변 끝에는 `Git: <커밋 해시> (codex/ein-task-<작업 ID>)`가 자동으로 붙어 원본 브랜치로 반영할 때 바로 참고할 수 있습니다.
 
 ## 검수 · 재작업 · 이관 규칙
 
@@ -260,9 +274,9 @@ EOF
 | **Verifier 판정 `rework`** | 검수기의 `feedback`과 미충족(`met: false`) 기준의 관찰 내용을 묶어 다음 시도에 전달합니다. |
 | **재작업 한도 또는 반복 실패** | 총 **3회 시도**(초기 1회 + 재작업 2회)를 채우거나 직전 시도와 **동일한 피드백**이 나오면 메인 세션에 판단을 요청합니다. |
 | **Verifier 실행·형식 오류** | 워커를 재실행하지 않고 검수만 한 번 더 시도합니다. 두 번 연속 유효한 판정을 받지 못하면 이관합니다. |
-| **Verifier 판정 `escalate` 또는 검수 중 변조** | 상위 판단이 필요하거나(`escalate`), 검수 중 `write` 스냅샷·`checks` 결과가 달라지면 자동 발송을 막고 이관합니다. |
+| **Verifier 판정 `escalate` 또는 검수 중 변조** | 상위 판단이 필요하거나(`escalate`), 검수 중 스냅샷·`checks` 결과가 달라지면 자동 발송을 막고 이관합니다. |
 
-`ein slack connect`에서 이관된 작업은 `Task Verification <ID> · <시도>차 · <목표>` 요약과 작업 브랜치(쓰기 작업일 때), 실패 사유를 원 요청 본문에 붙여 새 접수 번호로 아인의 수신함에 들어갑니다. 에이전트가 `ein slack reply <새 접수 번호>`로 답장해도 내부 발송 키는 원래 요청의 `attached:<원본 receipt>`를 사용하므로 같은 요청에 두 번 답장되지 않습니다.
+`ein slack connect`에서 이관된 작업은 `Task Verification <ID> · <시도>차 · <목표>` 요약과 작업 폴더 정보, 실패 사유를 원 요청 본문에 붙여 새 접수 번호로 아인의 수신함에 들어갑니다. 에이전트가 `ein slack reply <새 접수 번호>`로 답장해도 내부 발송 키는 원래 요청의 `attached:<원본 receipt>`를 사용하므로 같은 요청에 두 번 답장되지 않습니다.
 
 ## 작업 제어와 이관 승인
 
@@ -270,7 +284,7 @@ EOF
 
 A를 일시정지하면 워커나 검수기 프로세스 그룹의 정지를 확인한 뒤 B를 실행합니다. B가 실행 중일 때 A를 재개하면 B가 끝난 뒤 같은 프로세스를 이어갑니다. 사용자가 재개하거나 취소할 때까지 정지 상태와 작업 폴더를 보존합니다. 수신기를 재시작하면 살아 있던 워커는 정리됩니다. 이때 시작 전 대기 작업은 다시 대기열에 넣을 수 있고, 실행 도중 정지한 작업은 원래 프로세스를 확인할 수 없어 재개 미검증을 반환합니다.
 
-작업 출력과 쓰기용 worktree의 파일이 **15분** 동안 변하지 않으면 원래 대화에 경고합니다. **1시간** 동안 진전이 없거나 설정한 예산에 도달하면 실행을 멈추고 같은 대화에 이관 여부를 묻습니다. 소유자가 `작업 이관 승인 <ID>`를 보내야 메인 세션이 원래 요청·사유·작업 브랜치를 받습니다. `작업 이관 보류 <ID>`를 보내거나 응답을 미루면 작업은 승인 대기 상태를 유지합니다. 종료하려면 `작업 취소 <ID>`를 보냅니다.
+작업 출력과 쓰기용 worktree의 파일이 **15분** 동안 변하지 않으면 원래 대화에 경고합니다. **1시간** 동안 진전이 없거나 설정한 예산에 도달하면 실행을 멈추고 같은 대화에 이관 여부를 묻습니다. 소유자가 `작업 이관 승인 <ID>`를 보내야 메인 세션이 원래 요청·사유·작업 폴더 정보를 받습니다. `작업 이관 보류 <ID>`를 보내거나 응답을 미루면 작업은 승인 대기 상태를 유지합니다. 종료하려면 `작업 취소 <ID>`를 보냅니다.
 
 토큰 상한은 실행기가 사용량을 보고할 때마다 판정합니다. 사용량이 호출 끝에 보고되면 마지막 호출에서 상한을 넘을 수 있습니다. 보고가 빠지면 `usageStatus`가 `usage_unavailable`이 되고 `reportedTokens`에는 확인된 부분만 표시합니다. 활성 시간 상한과 무진전 감지는 계속 적용됩니다.
 
@@ -321,10 +335,10 @@ ein slack task status <TASK_ID>
 
 | 필드 | 가능한 값 | 의미 |
 | --- | --- | --- |
-| `phase` | `pending`, `running`, `paused`, `resume_pending`, `awaiting_approval`, `cancelling`, `cancelled`, `pause_unverified`, `cancel_unverified`, `approved`, `escalated` | 작업의 현재 생애주기 상태 |
+| `phase` | `pending`, `running`, `paused`, `resume_pending`, `awaiting_approval`, `awaiting_command`, `cancelling`, `cancelled`, `pause_unverified`, `cancel_unverified`, `approved`, `escalated` | 작업의 현재 생애주기 상태 |
 | `activeMs`, `tokens`, `usageStatus` | 누적 밀리초, 토큰 합계, 측정 상태 | 대기 시간을 제외한 실행량입니다. 전체 토큰을 확인할 수 없으면 `tokens`는 `null`입니다. |
 | `attempt` | `1` ~ `3` | 마지막으로 기록된 시도 번호 |
-| `revision` | 커밋 SHA 또는 `null` | `write` 작업에서 최종 승인된 커밋 해시 (`read` 작업은 `null`) |
+| `revision` | 스냅샷 ID 또는 `null` | 최종 승인한 Git 커밋 SHA 또는 일반 폴더의 `files:<SHA-256>` |
 | `delivery` | `null`, `queued`, `sending`, `uncertain`, `checking`, `sent`, `held` | `DeliveryStore`의 Slack 발송 상태. `sent`면 게시 확인 완료, `held`면 수동 확인 필요(불확실한 발송은 발송기가 대화 기록과 대조) |
 | `attempts[].outcome` | `rework`, `approved`, `escalated` | 해당 시도의 종료 판정 |
 
@@ -332,7 +346,7 @@ ein slack task status <TASK_ID>
 
 ### 쓰기 작업 결과 확인 및 반영
 
-- `mode: "write"` 작업은 원본 작업 폴더의 워킹트리를 건드리지 않고 `${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>`의 `codex/ein-task-<taskId>` 브랜치에만 커밋합니다.
+- Git 저장소 루트의 작업은 `${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>`의 `codex/ein-task-<taskId>` 브랜치에만 커밋합니다.
 - 회신에 포함된 커밋 해시와 브랜치를 확인한 뒤 원본 저장소에서 직접 병합·반영하세요.
 
 ```sh
@@ -353,11 +367,11 @@ git worktree remove "${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>"
 ### 격리 및 보안 경계
 
 - 워커와 Verifier 프로세스는 `EIN_CONFIG`, Slack 토큰·세션 변수(`SLACK_*`), 부모 에이전트 세션 변수를 상속받지 않으며 `EIN_SNIFFER_DELEGATION="none"`으로 실행됩니다.
-- `mode: "read"` 워커와 모든 Verifier Session은 읽기 전용 권한으로 제한됩니다(Codex `--sandbox read-only` 및 MCP 서버 비활성화, Claude `--tools Read,Grep,Glob`, OMO `--tools read,grep,find,ls`).
+- Verifier Session은 읽기 전용 권한으로 제한됩니다(Codex `--sandbox read-only` 및 MCP 서버 비활성화, Claude `--tools Read,Grep,Glob`, OMO `--tools read,grep,find,ls`).
 - 프로젝트 기억, 피드백, 증거, 최종 답변에는 자격 증명 마스킹(`redactCredentials`)이 적용됩니다.
 
 ### 현재 알려진 제약
 
 - **동시 실행:** `ein slack connect`는 연결당 한 작업을 처리합니다. `ein orchestrate`에서는 같은 대화의 작업을 순서대로 처리하고 독립적인 대화는 기존 워커 동시 실행 한도 안에서 처리합니다.
 - **Antigravity 메인 세션:** Antigravity(`agy`)는 읽기 전용 Verifier 실행기로 직접 호출할 수 없으므로 `taskVerification.verifierRunner`를 `codex`, `claude`, `omo` 중 하나로 지정해야 합니다.
-- **worktree 수동 정리:** 완료되거나 이관된 쓰기 작업의 `${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>` 폴더는 결과 확인·반영을 위해 자동 삭제하지 않으므로 필요에 따라 `git worktree remove`로 정리하세요.
+- **worktree 수동 정리:** 완료되거나 이관된 Git 작업의 `${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>` 폴더는 결과 확인·반영을 위해 자동 삭제하지 않으므로 필요에 따라 `git worktree remove`로 정리하세요.

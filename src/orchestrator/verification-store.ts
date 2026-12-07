@@ -65,6 +65,9 @@ export class VerificationStore extends TaskControlStore {
   }
 
   recover(enabled: boolean) {
+    // No saved worker (including a paused one) has a live controller in the new receiver.
+    this.db.query("UPDATE verified_tasks SET groupCleanup = 'unverified' WHERE session = ? AND processGroup IS NOT NULL")
+      .run(this.session);
     // A receiver interruption may lose the final usage event of an in-flight worker or verifier.
     this.db.query(`UPDATE verified_tasks SET usageUnavailable = 1 WHERE session = ?
       AND (phase IN ('running','cancelling') OR (phase IN ('paused','resume_pending') AND pausedFrom = 'running'))`).run(this.session);

@@ -13,6 +13,43 @@ function delegate(inbox: AttachedInbox, text: string, threadTs: string | null = 
   return { id: inbox.tasks.delegate(receipt, spec, "/project", "codex"), receipt };
 }
 
+test("paused-exit handoff requires confirmed cleanup and settles a pending resume once", () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const { id } = delegate(inbox, "paused exit");
+  const task = inbox.tasks.claim()!;
+  inbox.tasks.setProcessGroup(id, 123);
+  expect(inbox.tasks.setPaused(id, "running")).toBe(true);
+  expect(inbox.tasks.setResumePending(id)).toBe(true);
+  expect(inbox.tasks.escalatePausedExit(id, task.attempt, "confirmed exit")).toBe(false);
+  expect(inbox.tasks.status(id)).toMatchObject({ phase: "resume_pending", attempts: [] });
+  inbox.tasks.setProcessGroup(id, null);
+  expect(inbox.tasks.escalatePausedExit(id, task.attempt, "confirmed exit")).toBe(true);
+  expect(inbox.tasks.escalatePausedExit(id, task.attempt, "duplicate")).toBe(false);
+  expect(inbox.tasks.claimResumed(id)).toBe(false);
+  expect(inbox.tasks.status(id)).toMatchObject({ phase: "escalated", pausedFrom: null, holdReason: null,
+    attempts: [{ outcome: "escalated", feedback: "confirmed exit" }] });
+  expect(inbox.claim(false)?.text).toContain("confirmed exit");
+
+  const queued = delegate(inbox, "queued pause");
+  expect(inbox.tasks.setPaused(queued.id, "pending")).toBe(true);
+  expect(inbox.tasks.escalatePausedExit(queued.id, 1, "not a live exit")).toBe(false);
+  expect(inbox.tasks.status(queued.id).phase).toBe("paused");
+});
+
+test("paused-exit handoff cannot replace cancellation already in progress", () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const { id } = delegate(inbox, "cancel paused exit");
+  inbox.tasks.claim();
+  expect(inbox.tasks.setPaused(id, "running")).toBe(true);
+  expect(inbox.tasks.beginCancel(id)).toBe(true);
+  expect(inbox.tasks.escalatePausedExit(id, 1, "cancel took priority")).toBe(false);
+  expect(inbox.tasks.cancelTask(id)).toBe(true);
+  expect(inbox.tasks.status(id)).toMatchObject({ phase: "cancelled", attempts: [] });
+});
+
+
 for (const phase of ["pending", "running"] as const) {
   test(`cancelling a ${phase} task delivers one cancellation and ignores a late completion`, () => {
     using db = new Database(":memory:", { strict: true });

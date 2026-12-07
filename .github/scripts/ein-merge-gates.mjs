@@ -1,14 +1,20 @@
 import { sign } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
+// Advisory PR status indicators only: checks are keyed on pr.head.sha and must NOT
+// be enabled as mandatory GitHub Ruleset required status checks, because commit-keyed
+// checks can be shared across PRs and cannot enforce per-PR conditions at merge time.
 const repo = 'wintermocha/Ein';
 const repoID = 1473262063;
 const appID = 6091254;
 const reviewers = [365796746, 365797059];
 const shaRE = /^[a-f0-9]{40}$/;
 const nameFor = { main: 'ein/main-source', dev: 'ein/two-reviewer-approvals' };
+const gateNames = Object.values(nameFor);
+const gateNameSet = new Set(gateNames);
 const interval = 12;
 const maxPages = 20;
+const recentLimit = 30;
 
 export function hasApprovals(reviews, head) {
   const states = new Map();
@@ -32,23 +38,21 @@ export function hasApprovals(reviews, head) {
   });
 }
 
-function validMergeSHA(pr) {
-  const merge = pr.merge_commit_sha;
-  return shaRE.test(merge ?? '') && merge !== pr.head?.sha && merge !== pr.base?.sha ? merge : null;
+function validHeadSHA(pr) {
+  const head = pr.head?.sha;
+  return shaRE.test(head ?? '') ? head : null;
 }
 
 export function observation(pr, reviews = []) {
   const base = pr.base?.ref;
-  const head = pr.head?.sha;
-  const merge = validMergeSHA(pr);
+  const head = validHeadSHA(pr);
   if (!Object.hasOwn(nameFor, base) || pr.base?.repo?.id !== repoID ||
-      pr.state !== 'open' || !Number.isSafeInteger(pr.number) || !merge) return null;
-  const eligible = pr.mergeable === true && pr.draft === false &&
-    shaRE.test(head ?? '') && shaRE.test(pr.base?.sha ?? '');
+      pr.state !== 'open' || !Number.isSafeInteger(pr.number) || !head) return null;
+  const eligible = pr.draft === false && shaRE.test(pr.base?.sha ?? '') && head !== pr.base?.sha;
   const pass = eligible && (base === 'main'
     ? pr.head?.repo?.id === repoID && pr.head?.ref === 'dev'
     : hasApprovals(reviews, head));
-  return { number: pr.number, base, sha: merge, head, baseSHA: pr.base?.sha, pass };
+  return { number: pr.number, base, sha: head, head, baseSHA: pr.base?.sha, pass };
 }
 
 export function plan(before, after) {
@@ -83,7 +87,7 @@ async function pages(api, route, member) {
   throw Error('GitHub listing exceeds the safe pagination budget');
 }
 
-async function read(api) {
+async function read(api, staleSHAs = new Set()) {
   const result = [];
   for (const base of ['main', 'dev']) {
     const pulls = await pages(api, '/pulls?state=open&base=' + base);
@@ -93,55 +97,118 @@ async function read(api) {
       unique.add(number);
       const pr = await api('/pulls/' + number);
       if (pr.number !== number) throw Error('Invalid PR response');
-      if (pr.state !== 'open') continue;
+      if (pr.state !== 'open') {
+        if (pr.base?.repo?.id === repoID) {
+          const head = validHeadSHA(pr);
+          if (head) staleSHAs.add(head);
+        }
+        continue;
+      }
       if (pr.base?.ref !== base) {
         if (pr.base?.repo?.id === repoID) {
-          const merge = validMergeSHA(pr);
-          if (merge) {
-            result.push({ number: pr.number, base, sha: merge, head: '', baseSHA: '', pass: false });
+          const head = validHeadSHA(pr);
+          if (head) {
+            staleSHAs.add(head);
+            result.push({ number: pr.number, base, sha: head, head: '', baseSHA: '', pass: false });
             if (Object.hasOwn(nameFor, pr.base?.ref)) {
-              result.push({ number: pr.number, base: pr.base.ref, sha: merge, head: '', baseSHA: '', pass: false });
+              result.push({ number: pr.number, base: pr.base.ref, sha: head, head: '', baseSHA: '', pass: false });
             }
           }
         }
         continue;
       }
-      const reviews = base === 'dev' && pr.draft === false
-        ? await pages(api, '/pulls/' + number + '/reviews') : [];
+      const reviews = base === 'dev' ? await pages(api, '/pulls/' + number + '/reviews') : [];
       const row = observation(pr, reviews);
       if (!row) continue;
+      for (const review of reviews) {
+        if (reviewers.includes(review?.user?.id) && review.state === 'APPROVED' &&
+            shaRE.test(review.commit_id ?? '') && review.commit_id !== row.head) {
+          staleSHAs.add(review.commit_id);
+        }
+      }
       result.push(row);
     }
   }
   return result;
 }
 
+async function readRecentSHAs(api, staleSHAs) {
+  const items = await api('/pulls?state=all&sort=updated&direction=desc&per_page=' + recentLimit + '&page=1');
+  if (!Array.isArray(items)) throw Error('Invalid GitHub listing');
+  for (const pr of items) {
+    if (pr?.base?.repo?.id !== repoID) continue;
+    const sha = validHeadSHA(pr);
+    if (sha) staleSHAs.add(sha);
+  }
+  return staleSHAs;
+}
+
+async function loadOwnChecks(api, target) {
+  const checks = await pages(api, '/commits/' + target.sha + '/check-runs?filter=all&check_name=' +
+    encodeURIComponent(target.name), 'check_runs');
+  const ours = checks.filter(x => x?.app?.id === appID);
+  if (ours.some(x => x.head_sha !== target.sha || x.name !== target.name ||
+      x.external_id !== target.key || !Number.isSafeInteger(x.id))) throw Error('Conflicting check identity');
+  return ours;
+}
+
+async function loadOwnChecksForSHA(api, sha) {
+  const checks = await pages(api, '/commits/' + sha + '/check-runs?filter=all', 'check_runs');
+  const ours = checks.filter(x => x?.app?.id === appID && gateNameSet.has(x.name));
+  if (ours.some(x => x.head_sha !== sha || x.external_id !== x.name + ':' + sha || !Number.isSafeInteger(x.id))) {
+    throw Error('Conflicting check identity');
+  }
+  return ours;
+}
+
+async function writeCheck(api, target, route, data, method) {
+  const check = await api(route, data, method);
+  if (check?.app?.id !== appID || check.head_sha !== target.sha || check.name !== target.name ||
+      check.external_id !== target.key || check.status !== 'completed' || check.conclusion !== data.conclusion)
+    throw Error('GitHub did not confirm the expected check result');
+}
+
 export async function reconcile(api) {
-  const before = await read(api);
-  const after = await read(api);
+  const staleSHAs = new Set();
+  const before = await read(api, staleSHAs);
+  const after = await read(api, staleSHAs);
   const writes = plan(before, after);
   for (const gate of writes) {
-    const checks = await pages(api, '/commits/' + gate.sha + '/check-runs?filter=all&check_name=' +
-      encodeURIComponent(gate.name), 'check_runs');
-    const ours = checks.filter(x => x?.app?.id === appID);
-    if (ours.some(x => x.head_sha !== gate.sha || x.name !== gate.name ||
-        x.external_id !== gate.key || !Number.isSafeInteger(x.id))) throw Error('Conflicting check identity');
+    const ours = await loadOwnChecks(api, gate);
     const pass = gate.pass && ours.length <= 1;
     const conclusion = pass ? 'success' : 'failure';
-    const output = { title: pass ? 'Ein merge policy verified' : 'Ein merge policy not verified',
-      summary: pass ? 'One stable pull request satisfied the policy when checked.' :
-        'At least one required condition was missing, ambiguous, or changed between reads.' };
+    const output = {
+      title: pass ? 'Ein merge policy observed (advisory)' : 'Ein merge policy not verified (advisory)',
+      summary: pass
+        ? 'Advisory check only (do not enable as a required ruleset check): one stable pull request satisfied the policy when checked.'
+        : 'Advisory check only: at least one required condition was missing, ambiguous, or changed between reads.',
+    };
     const value = { name: gate.name, external_id: gate.key, status: 'completed', conclusion, output };
-    async function write(route, data, method) {
-      const check = await api(route, data, method);
-      if (check?.app?.id !== appID || check.head_sha !== gate.sha || check.name !== gate.name ||
-          check.external_id !== gate.key || check.status !== 'completed' || check.conclusion !== conclusion)
-        throw Error('GitHub did not confirm the expected check result');
-    }
-    if (ours.length === 0) await write('/check-runs', { ...value, head_sha: gate.sha }, 'POST');
+    if (ours.length === 0) await writeCheck(api, gate, '/check-runs', { ...value, head_sha: gate.sha }, 'POST');
     for (const check of ours) {
       if (check.status !== 'completed' || check.conclusion !== conclusion) {
-        await write('/check-runs/' + check.id, { ...value, completed_at: new Date().toISOString() }, 'PATCH');
+        await writeCheck(api, gate, '/check-runs/' + check.id, { ...value, completed_at: new Date().toISOString() }, 'PATCH');
+      }
+    }
+  }
+  const activeKeys = new Set(writes.map(gate => gate.key));
+  await readRecentSHAs(api, staleSHAs);
+  for (const sha of Array.from(staleSHAs).sort()) {
+    if (gateNames.every(name => activeKeys.has(name + ':' + sha))) continue;
+    const ours = await loadOwnChecksForSHA(api, sha);
+    for (const check of ours) {
+      const key = check.name + ':' + sha;
+      if (activeKeys.has(key)) continue;
+      if (check.status !== 'completed' || check.conclusion !== 'failure') {
+        const target = { name: check.name, sha, key };
+        const value = {
+          name: target.name, external_id: target.key, status: 'completed', conclusion: 'failure',
+          output: {
+            title: 'Ein merge policy revoked (advisory)',
+            summary: 'Advisory check revoked because no active open pull request currently holds this gate target.',
+          },
+        };
+        await writeCheck(api, target, '/check-runs/' + check.id, { ...value, completed_at: new Date().toISOString() }, 'PATCH');
       }
     }
   }

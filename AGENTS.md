@@ -34,8 +34,8 @@ gh api -X PATCH repos/wintermocha/Ein/issues/<번호> -f status="In progress"
 
 # 프로젝트 지식 베이스
 
-**Generated:** 2026-12-07
-**Commit:** a266e5f
+**Generated:** 2026-12-08
+**Commit:** f209fcf
 **Branch:** dev
 
 ## 개요
@@ -64,7 +64,7 @@ Ein/
 | Slack 수신·라우팅 | `src/slack/live.ts`, `src/slack/routing.ts` | |
 | 회신 전송 | `src/slack/delivery-store.ts` → `src/slack/sender.ts` | 유일한 회신 경로 |
 | 작업 배정·세션 턴 | `src/orchestrator/dispatch.ts`, `src/orchestrator/agent-turn.ts` | |
-| 위임 작업·워커 | `src/orchestrator/task-spec.ts`, `src/orchestrator/worker-task.ts` | |
+| 위임 작업·워커 | `src/orchestrator/task-spec.ts`, `src/orchestrator/task-runner.ts`, `src/orchestrator/worker-task.ts` | |
 | TS → sniffer 호출 | `src/memory/sniffer.ts` | 서브프로세스 `$EIN_HOME/bin/sniffer`, 언어 간 공유 코드 없음 |
 | sniffer CLI | `sniffer/cmd/sniffer/main.go` → `app.Run` | |
 | Claude mod hook | `sniffer/adapters/claude-mod/hooks/register.ts` | `sniffer/AGENTS.md` 참고 |
@@ -73,23 +73,25 @@ Ein/
 
 ## 코드 맵
 
-| Symbol | Type | Location | Refs | Role |
+참조 파일(`f209fcf` 기준, 테스트 포함): TS 심볼은 이름이 나오는 `src`·`test`의 `.ts` 파일 수(정의 파일 포함), Go 심볼은 `패키지.이름`으로 참조하는 Go 파일 수.
+
+| Symbol | Type | Location | 참조 파일 | Role |
 | --- | --- | --- | --- | --- |
-| `ReceiverState` | class | src/state.ts | ~83 | 수신 SQLite 상태 |
-| `route` | fn | src/slack/routing.ts | ~77 | 정책별 Slack 이벤트 분류 |
-| `recover` | fn | src/slack/recovery.ts | ~80 | 연결 끊김 후 따라잡기 |
-| `listen` | fn | src/slack/live.ts | 19 files | 수신 루프 (listen/orchestrate/attached) |
-| `DeliveryStore` | class | src/slack/delivery-store.ts | high | 허용된 유일한 회신 경로 |
-| `runSender` / `deliverNext` | fn | src/slack/sender.ts | ~22 | 대기 회신 전송 |
-| `Dispatcher` | class | src/orchestrator/dispatch.ts | med | 작업→세션 배정, 보류 사유 |
-| `createRunTurn` | fn | src/orchestrator/agent-turn.ts | ~27 | 메인 세션 1턴 |
-| `taskSpec` | zod | src/orchestrator/task-spec.ts | ~30 | 위임 작업 스펙 (checks/criteria) |
-| `runWorker` | fn | src/orchestrator/worker-task.ts | ~11 | 위임 워커 실행 |
-| `HerdrRunner` | class | src/herdr/runners.ts | ~18 | herdr pane 세션 시작·프롬프트 |
-| `snifferEnvironment` | fn | src/memory/sniffer.ts | ~34 | TS용 EIN_HOME/sniffer env |
+| `ReceiverState` | class | src/state.ts | 25 | 수신 SQLite 상태 |
+| `route` | fn | src/slack/routing.ts | 9 | 정책별 Slack 이벤트 분류 |
+| `recover` | fn | src/slack/recovery.ts | 20 | 연결 끊김 후 따라잡기 |
+| `listen` | fn | src/slack/live.ts | 12 | 수신 루프 (listen/orchestrate/attached) |
+| `DeliveryStore` | class | src/slack/delivery-store.ts | 18 | 허용된 유일한 회신 경로 |
+| `runSender` / `deliverNext` | fn | src/slack/sender.ts | 4 | 대기 회신 전송 |
+| `Dispatcher` | class | src/orchestrator/dispatch.ts | 3 | 작업→세션 배정, 보류 사유 |
+| `createRunTurn` | fn | src/orchestrator/agent-turn.ts | 5 | 메인 세션 1턴 |
+| `taskSpec` | zod | src/orchestrator/task-spec.ts | 17 | 위임 작업 스펙 (checks/criteria) |
+| `runWorker` | fn | src/orchestrator/worker-task.ts | 4 | 위임 워커·검수기 실행 |
+| `HerdrRunner` | class | src/herdr/runners.ts | 7 | herdr pane 세션 시작·프롬프트 |
+| `snifferEnvironment` | fn | src/memory/sniffer.ts | 16 | TS용 EIN_HOME/sniffer env |
 | `app.Run` | func | sniffer/internal/app/app.go | 1 | sniffer CLI 분기 |
-| `store.New` | func | sniffer/internal/store/store.go | 16 | Git 기억 저장소 |
-| `recall.Service` | type | sniffer/internal/recall/service.go | 6 pkgs | 읽기 전용 기억 도구 |
+| `store.New` | func | sniffer/internal/store/store.go | 6 | Git 기억 저장소 |
+| `recall.Service` | type | sniffer/internal/recall/service.go | 1 | 읽기 전용 기억 도구 (`recall` 패키지는 app·worker가 import) |
 
 ## 관례
 

@@ -1,7 +1,7 @@
 # test/ — Bun 테스트 스위트
 
 ## OVERVIEW
-`src/` 전체를 검증하는 `bun:test` 스위트(약 60개 `*.test.ts` + 셸 테스트 2개, `cue/`, `fixtures/`). 점수 18: 94파일, 고유 fixture 체계, `src/` 심볼 다수를 직접 import.
+`src/` 전체를 검증하는 `bun:test` 스위트(`*.test.ts` 86개: 최상위 68 + `cue/` 18, 셸 테스트 2개, `fixtures/`). 점수 18: 105파일, 고유 fixture 체계, `src/` 심볼 다수를 직접 import.
 
 ## STRUCTURE
 ```
@@ -20,7 +20,8 @@ test/
 | 로컬 TLS Slack 피어 | `fixtures/sdk-peer.ts` | `startPeerTLS`, `waitFor` |
 | 자식 프로세스의 Slack HTTP를 피어로 돌리기 | `fixtures/sdk-slack-redirect.ts` | 전역 `fetch` 교체 (`EIN_TEST_SLACK_API`) |
 | CLI ↔ 가짜 Slack 배선 | `fixtures/cli-slack-wire.ts`, `fixtures/local-slack.ts` | `installLocalSlack` |
-| 가짜 herdr | `fixtures/attached-herdr.ts`, `fixtures/orchestrate-herdr.ts` | `installFixtureHerdr` |
+| 가짜 herdr를 `PATH`에 설치 | `fixtures/attached-herdr.ts` | `installFixtureHerdr` |
+| orchestrate 테스트용 가짜 herdr CLI | `fixtures/orchestrate-herdr.ts` | — (단독 실행 스크립트, export 없음) |
 | 열린 세션 연결 흐름 | `fixtures/attached-session.ts` | `sessionFixture`, `cli`, `wire`, `readTurn` |
 | 검수용 가짜 Codex | `fixtures/verification-codex.ts` | — |
 

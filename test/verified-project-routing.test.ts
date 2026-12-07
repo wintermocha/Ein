@@ -6,6 +6,19 @@ import { join } from "node:path";
 import { createHarness, timestamp } from "./fixtures/dispatch";
 
 test.each([
+  { channel: "CWEB", text: "project:api review the release" },
+  { channel: "DROOM", text: "project:api review ./docs/release" },
+])("an explicit request in $channel holds a completion reply before delegation", async ({ channel, text }) => {
+  const h = createHarness(async () => ({ kind: "reply", text: "Release reviewed" }), { verification: true });
+  try {
+    h.send(text, { channel });
+    await h.dispatcher.idle();
+    expect(h.state.jobs.get(1)).toMatchObject({ project: "api", status: "held", reason: "This project request must be delegated for verification." });
+    expect(h.settle()).toHaveLength(0);
+  } finally { await h.close(); }
+});
+
+test.each([
   { scope: "dedicated channel", text: "Update the release notes", bound: null, allowed: "web", selected: "api" },
   { scope: "bound thread", text: "Update the release notes", bound: "api", allowed: "api", selected: "web" },
   { scope: "directory hint", text: "Check ./docs/release", bound: null, allowed: "web", selected: "api" },

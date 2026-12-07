@@ -1,6 +1,6 @@
 import type { Config, Runner } from "../config";
 import type { Job, JobQueue } from "./job-queue";
-import { SessionRouting, nonOwnerReply, role, savedTarget, type Target } from "./session-routing";
+import { SessionRouting, nonOwnerReply, role, type Target } from "./session-routing";
 import { AmbiguousWorkspaceError, RunnerError, type SessionRef } from "../herdr/runners";
 import { DispatchHold, turnResultSchema, type RunTurn } from "./turn-contract";
 import { TaskRunner } from "./task-runner";
@@ -118,7 +118,7 @@ export class Dispatcher {
           }
           continue;
         }
-        const target = job.stage === "new" ? this.routing.initial(job) : savedTarget(job);
+        const target = this.routing.target(job);
         if (target.stage === "verification-plan" && !this.options.config.taskVerification?.enabled) {
           queue.advance(job.id, job.attempt, { stage: "verification-review", sessionId: null,
             context: "Task Verification was disabled before project work was delegated." });

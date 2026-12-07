@@ -729,6 +729,67 @@ func TestWorkerNewPromptDetachesBusySessionAndIgnoresOldTurnCallbacks(t *testing
 	}
 }
 
+// Issue #136: a host may redeliver an earlier prompt after the next prompt's
+// recall has started; the late copy must not cancel or rebind that recall.
+func TestWorkerLateRedeliveredPromptKeepsCurrentRecall(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	var calls atomic.Int32
+	f := newEngineFixture(t, "codex", func(ctx context.Context, req native.Request, tools native.ToolHandler) (native.Decision, error) {
+		switch calls.Add(1) {
+		case 1:
+			return noneDecision(ctx, req, tools)
+		case 2:
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return native.Decision{}, ctx.Err()
+			}
+		}
+		return oneDecision(ctx, req, tools)
+	})
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	first := f.event("prompt-a", "first query")
+	first.TurnID = "turn-a"
+	_ = handleOK(t, f.e, first)
+	f.e.Limits.WaitMillis = 5
+	second := f.event("prompt-b", "second query")
+	second.TurnID = "turn-b"
+	if out := handleOK(t, f.e, second); out.Status != "pending" {
+		t.Fatalf("current recall did not start: %+v", out)
+	}
+	waitSignal(t, started)
+	secondDone := currentJobDone(t, f.e, second.ConversationID)
+	if out := handleOK(t, f.e, first); out.Status != "stale_turn" {
+		t.Fatalf("late prompt redelivery replaced the current turn: %+v", out)
+	}
+	releaseOnce.Do(func() { close(release) })
+	waitSignal(t, secondDone)
+	f.e.Limits.WaitMillis = 500
+	toolUse := f.toolEvent("tool-b", "")
+	toolUse.TurnID = "turn-b"
+	if out := handleOK(t, f.e, toolUse); out.Status != "claimed" || out.Context == "" {
+		t.Fatalf("current turn lost its recall after the redelivery: %+v", out)
+	}
+}
+
+func TestWorkerRepeatedPromptWithoutHostEventIDStartsNewRecall(t *testing.T) {
+	var calls atomic.Int32
+	f := newEngineFixture(t, "codex", func(ctx context.Context, req native.Request, tools native.ToolHandler) (native.Decision, error) {
+		calls.Add(1)
+		return noneDecision(ctx, req, tools)
+	})
+	for turn := range 2 {
+		prompt := f.event("", "same question")
+		prompt.TurnID = fmt.Sprintf("turn-%d", turn)
+		_ = handleOK(t, f.e, prompt)
+		if got := calls.Load(); got != int32(turn+1) {
+			t.Fatalf("prompt %d without a host event ID did not start its own recall: runs=%d", turn+1, got)
+		}
+	}
+}
+
 func TestWorkerEpochResetUsesEachEventIDAndReplayDoesNotCancelCurrentRun(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32

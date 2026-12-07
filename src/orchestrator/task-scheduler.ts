@@ -88,7 +88,12 @@ export class TaskScheduler {
       if (live.gate && !signal.aborted) await live.gate.promise;
       meter.check();
     };
-    const runner = new TaskRunner(this.store, this.config, this.wake, signal, this.main, { ...observer, checkpoint });
+    const runner = new TaskRunner(this.store, this.config, this.wake, signal, this.main, {
+      ...observer, checkpoint,
+      // In the runner this is checked only after runWorker settles, never while
+      // stopping. The observer drops the handle only after group exit is verified.
+      workerEndedWhilePaused: () => live.gate !== undefined && live.worker === undefined,
+    });
     meter.start();
     const interval = setInterval(() => {
       try { meter.check(); } catch (error) { this.failed(error); }
@@ -99,6 +104,7 @@ export class TaskScheduler {
     }).finally(() => {
       clearInterval(interval);
       signal.removeEventListener("abort", release);
+      live.gate = undefined;
       meter.pause();
     }).then(() => {
       if (this.slot === live) this.slot = undefined;

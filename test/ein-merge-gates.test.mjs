@@ -76,6 +76,8 @@ test('live reconcile creates check-run on PR head SHA; missing/invalid head SHA 
   assert.equal(await reconcile(m.api), 1);
   assert.equal(m.writes[0].data.conclusion, 'success');
   assert.equal(m.writes[0].data.head_sha, head);
+  assert.match(m.writes[0].data.output.title, /advisory/);
+  assert.match(m.writes[0].data.output.summary, /Advisory check only/);
   const no = mock({ observed: pr('dev', { head: { sha: null, repo, ref: 'dev' } }) });
   assert.equal(await reconcile(no.api), 0);
   assert.equal(no.writes.length, 0);
@@ -262,6 +264,9 @@ test('closed PRs (both merged and unmerged) revoke prior success while unchecked
     ['PATCH', '/check-runs/72', 'failure'],
     ['PATCH', '/check-runs/73', 'failure'],
   ]);
+  for (const w of m.writes) {
+    assert.match(w.data.output.title, /advisory/);
+  }
 });
 
 test('closed or merged PR does not revoke active open PR check on same head SHA and base, only other base', async () => {

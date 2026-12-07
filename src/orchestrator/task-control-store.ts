@@ -4,6 +4,7 @@ import { redactCredentials } from "../redaction";
 import type { DeliveryStore } from "../slack/delivery-store";
 import type { ProgressStore } from "../slack/progress-store";
 import { compareSlackTs } from "../slack/thread-history";
+import { hostBootId } from "./host-boot-id";
 import type { BudgetSample } from "./task-budget";
 import { VerificationLedger } from "./verification-ledger";
 
@@ -16,6 +17,10 @@ const phasesByAction = new Map<string, string[]>([
 
 type UsageRow = { activeMs: number; tokens: number; usageUnavailable: number; usageReported: number };
 
+function confirmedExitNotice(id: string) {
+  return `워커 종료를 확인했습니다. 요청을 보존 중입니다. 작업을 취소하려면 ‘작업 취소 ${id}’를 보내 주세요.`;
+}
+
 export abstract class TaskControlStore extends VerificationLedger {
   constructor(db: Database, protected readonly deliveries: DeliveryStore, session: string,
     protected readonly progress?: ProgressStore) {
@@ -27,7 +32,8 @@ export abstract class TaskControlStore extends VerificationLedger {
     this.db.transaction(() => {
       const columns = new Set(this.db.query<{name: string}, []>("PRAGMA table_info(verified_tasks)").all().map(c => c.name));
       for (const [name, type] of Object.entries({
-        pausedFrom: "TEXT", holdReason: "TEXT", processGroup: "INTEGER", activeMs: "INTEGER NOT NULL DEFAULT 0",
+        pausedFrom: "TEXT", holdReason: "TEXT", processGroup: "INTEGER", processGroupBootId: "TEXT", groupCleanup: "TEXT",
+        activeMs: "INTEGER NOT NULL DEFAULT 0",
         tokens: "INTEGER NOT NULL DEFAULT 0", usageUnavailable: "INTEGER NOT NULL DEFAULT 0",
         usageReported: "INTEGER NOT NULL DEFAULT 0", resumeRequest: "INTEGER NOT NULL DEFAULT 0",
       })) {
@@ -35,6 +41,7 @@ export abstract class TaskControlStore extends VerificationLedger {
       }
       if (!columns.has("usageUnavailable")) this.db.exec(
         "UPDATE verified_tasks SET usageUnavailable = 1 WHERE phase != 'pending' OR attempt > 1");
+      this.db.exec("CREATE INDEX IF NOT EXISTS verified_cleanup ON verified_tasks(session) WHERE groupCleanup = 'unverified'");
     })();
   }
 
@@ -53,7 +60,50 @@ export abstract class TaskControlStore extends VerificationLedger {
   }
 
   setProcessGroup(id: string, pgid: number | null): void {
-    this.db.query("UPDATE verified_tasks SET processGroup = ? WHERE session = ? AND id = ?").run(pgid, this.session, id);
+    this.db.query("UPDATE verified_tasks SET processGroup = ?, processGroupBootId = ?, groupCleanup = ? WHERE session = ? AND id = ?")
+      .run(pgid, pgid === null ? null : hostBootId(), pgid === null ? "exited" : null, this.session, id);
+  }
+
+  protected recoverProcessGroups(): void {
+    const bootId = hostBootId();
+    this.db.transaction(() => {
+      const groups = this.db.query<{id: string; processGroup: number; processGroupBootId: string | null}, [string]>(`UPDATE verified_tasks
+        SET groupCleanup = 'unverified' WHERE session = ? AND processGroup IS NOT NULL
+        RETURNING id, processGroup, processGroupBootId`).all(this.session);
+      for (const group of groups) {
+        // A PGID can identify an unrelated group after a reboot. Unknown boots still require an exit probe.
+        if (bootId && group.processGroupBootId && group.processGroupBootId !== bootId) {
+          this.confirmGroupExit(group.id, group.processGroup);
+        }
+      }
+    })();
+  }
+
+  blockProcessGroup(id: string, pgid?: number): void {
+    this.db.query(`UPDATE verified_tasks SET groupCleanup = 'unverified' WHERE session = ? AND id = ?
+      AND processGroup = COALESCE(?, processGroup)`).run(this.session, id, pgid ?? null);
+  }
+
+  cleanupBlockers() {
+    return this.db.query<{id: string; processGroup: number}, [string]>(`SELECT id, processGroup FROM verified_tasks
+      WHERE session = ? AND groupCleanup = 'unverified' AND processGroup IS NOT NULL`).all(this.session);
+  }
+
+  groupExitConfirmed(id: string): boolean {
+    return Boolean(this.db.query("SELECT 1 FROM verified_tasks WHERE session = ? AND id = ? AND groupCleanup = 'exited'")
+      .get(this.session, id));
+  }
+
+  confirmGroupExit(id: string, pgid: number): void {
+    this.db.transaction(() => {
+      const reason = confirmedExitNotice(id);
+      const row = this.db.query<{phase: string; receipt: string}, [string, string, string, number]>(`UPDATE verified_tasks
+        SET processGroup = NULL, processGroupBootId = NULL, groupCleanup = 'exited',
+        holdReason = CASE WHEN phase = 'cancel_unverified' THEN ? ELSE holdReason END
+        WHERE session = ? AND id = ? AND processGroup = ? AND groupCleanup = 'unverified' RETURNING phase, receipt`)
+        .get(reason, this.session, id, pgid);
+      if (row?.phase === "cancel_unverified") this.report(row.receipt, { phase: "held", detail: reason });
+    })();
   }
 
   setPaused(id: string, from: "running" | "pending"): boolean {
@@ -108,8 +158,10 @@ export abstract class TaskControlStore extends VerificationLedger {
   }
 
   cancellationUnverified(id: string): boolean {
+    // The group must still block dispatch if queuing its Slack notice fails.
+    this.blockProcessGroup(id);
     return this.db.transaction(() => {
-      const reason = "취소 미검증: 하위 프로세스 그룹의 종료를 확인할 수 없습니다.";
+      const reason = this.groupExitConfirmed(id) ? confirmedExitNotice(id) : "취소 미검증: 하위 프로세스 그룹의 종료를 확인할 수 없습니다.";
       const row = this.db.query<{receipt: string}, [string, string, string]>(
         `UPDATE verified_tasks SET phase = 'cancel_unverified', holdReason = ?
           WHERE session = ? AND id = ? AND phase IN ('cancelling','running','paused','resume_pending','awaiting_approval','awaiting_command','pause_unverified') RETURNING receipt`).get(reason, this.session, id);
@@ -123,9 +175,10 @@ export abstract class TaskControlStore extends VerificationLedger {
 
   cancelTask(id: string): boolean {
     return this.db.transaction(() => {
-      const row = this.db.query<{receipt: string}, [string, string]>(`UPDATE verified_tasks SET phase = 'cancelled', pausedFrom = NULL, holdReason = NULL, processGroup = NULL
+      const row = this.db.query<{receipt: string}, [string, string]>(`UPDATE verified_tasks SET phase = 'cancelled', pausedFrom = NULL, holdReason = NULL,
+        processGroup = NULL, processGroupBootId = NULL, groupCleanup = NULL
         WHERE session = ? AND id = ? AND (phase IN ('pending','running','paused','resume_pending','awaiting_approval','awaiting_command','cancelling','pause_unverified')
-        OR (phase = 'cancel_unverified' AND processGroup IS NOT NULL))
+        OR (phase = 'cancel_unverified' AND (processGroup IS NOT NULL OR groupCleanup = 'exited')))
         RETURNING receipt`).get(this.session, id);
       if (!row) return false;
       this.withdrawConfirmation(id);

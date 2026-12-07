@@ -16,6 +16,8 @@ import { runWorker, WorkerCleanupError, type WorkerObserver } from "./worker-tas
 const maxAttempts = 3;
 const workerResult = submission.or(ownerQuestion);
 
+class PausedWorkerExit extends SetupError {}
+
 function parseWorkerResult(value: string) {
   try { return workerResult.parse(JSON.parse(value)); }
   catch { return undefined; }
@@ -45,7 +47,29 @@ function inputs(task: VerificationTask, memory: string) {
 
 export class TaskRunner {
   constructor(private store: VerificationLedger, private config: Config, private wake: () => void,
-    private signal: AbortSignal, private main: MainSession, private controls?: WorkerObserver & { checkpoint(): Promise<void> }) {}
+    private signal: AbortSignal, private main: MainSession, private controls?: WorkerObserver & {
+      checkpoint(): Promise<void>;
+      workerEndedWhilePaused(): boolean;
+    }) {}
+
+  private async observeExit<T>(role: string, process: Promise<T>) {
+    const verifyPause = () => {
+      if (!this.signal.aborted && this.controls?.workerEndedWhilePaused()) {
+        throw new PausedWorkerExit(`일시정지 중 ${role}가 종료됐습니다. 같은 실행을 재개할 수 없어 메인 세션에 이관합니다.`);
+      }
+    };
+    let output: T;
+    try {
+      output = await process;
+    } catch (error) {
+      // An unconfirmed cleanup must preserve the scheduler's existing safety hold.
+      if (!(error instanceof WorkerCleanupError)) verifyPause();
+      throw error;
+    }
+    // A process externally resumed and completed still cannot bypass owner resume.
+    verifyPause();
+    return output;
+  }
 
   private async checkpoint() {
     await this.controls?.checkpoint();
@@ -97,9 +121,11 @@ export class TaskRunner {
               receipt.skipped = [{ command: check.command, reason }];
               return this.store.escalate(task.id, task.attempt, reason + " " + JSON.stringify(check.command), receipt);
             }
-            if (prerequisite) await prepareReviewDependencies(commandReview.cwd, this.signal, this.controls, this.config);
+            if (prerequisite) await this.observeExit("의존성 설치 명령",
+              prepareReviewDependencies(commandReview.cwd, this.signal, this.controls, this.config));
             unstartedCommand = undefined;
-            const result = await runCommandCheck(commandReview.cwd, check, this.signal, this.controls, this.config);
+            const result = await this.observeExit("검수 명령",
+              runCommandCheck(commandReview.cwd, check, this.signal, this.controls, this.config));
             pending.checks.push(result);
             await this.checkpoint();
             if (commandReview.requiresBunInstall && !prerequisite && result.exitCode !== 0)
@@ -133,6 +159,10 @@ export class TaskRunner {
       } finally { await review.close?.(); }
     } catch (error) {
       if (error instanceof WorkerCleanupError) throw error;
+      if (error instanceof PausedWorkerExit) {
+        if (!this.signal.aborted) this.store.escalatePausedExit(task.id, task.attempt, error.message, receipt);
+        return;
+      }
       if (!this.signal.aborted) await this.controls?.checkpoint();
       if (!this.signal.aborted) {
         const reason = error instanceof SetupError ? error.message : "작업 환경 또는 검수 세션 실행에 실패했습니다. 작업 폴더와 실행기를 확인하세요.";
@@ -145,7 +175,7 @@ export class TaskRunner {
   private async prepare(task: VerificationTask, cwd: string): Promise<CommandCheckpoint | undefined> {
     const attached = this.store instanceof VerificationStore;
     const memory = redactCredentials(await projectMemory(task, this.signal));
-    const output = await runWorker({ purpose: "task", runner: task.runner, model: sessionModel(task.runner, this.config.models),
+    const output = await this.observeExit("워커", runWorker({ purpose: "task", runner: task.runner, model: sessionModel(task.runner, this.config.models),
       access: attached ? "write" : task.spec.mode ?? "read", cwd, signal: this.signal, ...(this.controls && { observer: this.controls }), task: [
         'On completion, return only JSON {"reply":"requester-facing reply in their language","evidence":["specific observations and artifact references"]}.',
         ...(attached ? ['Identify commands needed to verify this request and the work actually performed. Add them to the result as "commands":[{"command":["executable","argument"],"reason":"why this check is needed"}]. Task Runner obtains owner approval and executes the checks. Clearly mark checks that have not run.'] : []),
@@ -153,7 +183,7 @@ export class TaskRunner {
         "Work only on the assigned task and branch. Preserve files for inspection-only requests. Do not push, merge, switch branches or deliver externally.",
         'If an owner decision is needed, leave that action pending and return only {"kind":"ask","question":"..."} instead of a completed result.',
         JSON.stringify(inputs(task, memory)),
-      ].join("\n") });
+      ].join("\n") }));
     await this.checkpoint();
     const revision = await snapshot(task, cwd, this.signal);
     await this.checkpoint();
@@ -200,7 +230,7 @@ export class TaskRunner {
       await this.controls?.checkpoint();
       this.signal.throwIfAborted();
       try {
-        const raw = await runWorker({ ...verifier, purpose: "verification", access: "read", cwd, signal: this.signal, ...(this.controls && { observer: this.controls }), task: prompt });
+        const raw = await this.observeExit("검수기", runWorker({ ...verifier, purpose: "verification", access: "read", cwd, signal: this.signal, ...(this.controls && { observer: this.controls }), task: prompt }));
         await this.controls?.checkpoint();
         this.signal.throwIfAborted();
         const result = verdict.parse(JSON.parse(raw));
@@ -210,7 +240,7 @@ export class TaskRunner {
             (result.decision !== "pass" && !result.feedback)) throw new Error("Incomplete verdict");
         return result;
       } catch (error) {
-        if (error instanceof WorkerCleanupError) throw error;
+        if (error instanceof WorkerCleanupError || error instanceof PausedWorkerExit) throw error;
         if (attempt === 1) throw new SetupError("Verifier Session에서 유효한 판정을 두 번 받지 못했습니다. 모델과 검수 근거를 확인하세요.");
       }
     }

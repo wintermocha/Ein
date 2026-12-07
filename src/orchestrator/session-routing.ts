@@ -71,35 +71,42 @@ export class SessionRouting {
     return { stage: resolved ? "resolved-conversation" : "conversation", project };
   }
 
+  target(job: Job): Target {
+    if (job.stage === "new") return this.initial(job);
+    const saved = savedTarget(job);
+    // Older versions saved explicit plans with a conflicting channel or path hint as main.
+    if (saved.stage === "main" && saved.project !== null && this.config.taskVerification?.enabled) {
+      const initial = this.initial(job);
+      if (initial.stage === "verification-plan" && initial.project === saved.project) return initial;
+    }
+    return saved;
+  }
+
   initial(job: Job): Target {
-    // Treat unknown/malformed explicit selectors and free-form filesystem paths as ambiguous.
     const tags = Array.from(job.text.matchAll(/(?:^|[\s(`])project:([^\s)`]*)/giu),
       match => (match[1] ?? "").replace(/[.,;!?]+$/u, ""));
     const ids = [...new Set(tags)];
     const [id] = ids;
     const explicit = ids.length === 1 && id && this.registered(id) ? id : undefined;
+    if (explicit && this.config.taskVerification?.enabled) return { stage: "verification-plan", project: explicit };
     const directoryHint = /(?:^|[\s(`"'=<])(?:~\/|\.{1,2}\/|\/(?!\/)|[a-z]:[\\/])/iu.test(job.text);
     const bound = this.queue.projectFor(job.conversation);
     const channel = Object.entries(this.config.projects).find(([, p]) => p.channels.includes(job.channel))?.[0];
     const project = explicit ?? bound ?? channel;
     const verifiedProject = this.config.taskVerification?.enabled ? project ?? null : null;
     const ambiguous = directoryHint || (ids.length > 0 && !explicit);
-    if (ambiguous || (!explicit && verifiedProject !== null)) {
+    if (ambiguous || verifiedProject !== null) {
       return { stage: "main", project: verifiedProject };
     }
     if (this.primary(job) || bound) {
-      if (explicit) return this.routeProject(job, explicit);
+      if (explicit) return this.forProject(job, explicit);
       return { stage: "conversation", project: bound ?? null };
     }
     if (explicit && channel && explicit !== channel) {
-      return { stage: "main", project: verifiedProject };
+      return { stage: "main", project: null };
     }
-    if (project) return this.routeProject(job, project);
+    if (project) return this.forProject(job, project);
     return { stage: Object.keys(this.config.projects).length ? "main" : "conversation", project: null };
-  }
-
-  private routeProject(job: Job, project: string): Target {
-    return this.config.taskVerification?.enabled ? { stage: "verification-plan", project } : this.forProject(job, project);
   }
 
   reserve(job: Job, target: Target): SessionRef {

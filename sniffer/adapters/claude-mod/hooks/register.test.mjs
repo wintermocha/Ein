@@ -3,7 +3,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as tick } from 'node:timers/promises';
-import { register } from './register.ts';
+
+// register.ts is loaded through Node's built-in type stripping, so fail with the cause on older Node.
+if (!process.features.typescript) {
+  throw new Error(`Node ${process.versions.node}에서는 register.ts의 TypeScript 타입을 제거할 수 없습니다. `
+    + 'Node ^22.18.0 또는 >=23.6.0으로 실행하세요(package.json engines, CI는 .node-version).');
+}
+const { register } = await import('./register.ts');
 
 const PLUGIN = 'sniffer-memory';
 const AGENT = `${PLUGIN}:memory-agent`;

@@ -148,10 +148,16 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   function forceStop() {
     if (killed) return;
-    if (child.pid) signalGroup(child.pid, "SIGKILL");
     killed = true;
-    child.stdout.destroy();
-    child.stdin.destroy();
+    try { if (child.pid) signalGroup(child.pid, "SIGKILL"); }
+    catch (error) {
+      // Darwin can deny SIGKILL while reaping; terminate() independently confirms the group is gone.
+      if (!(error instanceof Error && "code" in error && error.code === "EPERM")) throw error;
+    }
+    finally {
+      child.stdout.destroy();
+      child.stdin.destroy();
+    }
   }
   function stop(reason: "cancelled" | "timeout") {
     if (stopped) return;
@@ -214,8 +220,13 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     if (!observer) {
       forceStop();
       await closed;
+      // Failures confirm the group too. A cleanup failure outranks the original error, because
+      // TaskRunner must hold a task whose descendants may still be running.
+      await terminate();
     }
-    if (stopped === "timeout") throw new SetupError(`${runner} task exceeded EIN_TASK_TIMEOUT_MS (${timeoutMs} ms).`);
+    if (stopped === "timeout" && !(error instanceof WorkerCleanupError)) {
+      throw new SetupError(`${runner} task exceeded EIN_TASK_TIMEOUT_MS (${timeoutMs} ms).`);
+    }
     throw error;
   } finally {
     clearTimeout(timer);

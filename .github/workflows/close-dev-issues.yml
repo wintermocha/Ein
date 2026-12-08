@@ -107,7 +107,11 @@ jobs:
             let fence = "";
             let inComment = false;
             let paragraph = [];
+            // A quote continues onto later lines of its paragraph even without a
+            // marker, so no line of a paragraph that opens inside a quote closes.
+            const quotedLine = /^(?: {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)* {0,3}>/;
             const flush = () => {
+              const quoted = paragraph.length > 0 && quotedLine.test(paragraph[0]);
               let text = paragraph.join("\n").replace(inlineSpans, "_");
               paragraph = [];
               const comment = text.indexOf("<!--");
@@ -115,6 +119,7 @@ jobs:
                 text = text.slice(0, comment) + "_";
                 inComment = true;
               }
+              if (quoted) return;
               for (const line of text.split("\n")) {
                 const head = declaration.exec(line)?.[0] ?? "";
                 for (const match of head.matchAll(pattern)) {

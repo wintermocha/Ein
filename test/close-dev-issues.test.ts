@@ -72,6 +72,9 @@ test.each([
   ["ordered item after a quote", "> 열린 ` 백틱\n2. Closes #12 `x`", [12]],
   ["ordered item indented under an item", "- 열린 `x\n  2. Closes #31 `", []],
   ["next ordered item after a backtick", "1. 열린 ` 백틱\n2. Closes #12 `x`", [12]],
+  ["quote continued without a marker", "> 인용 문단\nCloses #32", []],
+  ["quote in a list item continued without a marker", "- > 인용 문단\nCloses #32", []],
+  ["declaration after a quote and a blank line", "> 인용 문단\n\nCloses #12", [12]],
 ])("dev merge closes only standalone declarations: %s", (_case, body, expected) => {
   expect(closedIssues(body)).toEqual(expected);
 });

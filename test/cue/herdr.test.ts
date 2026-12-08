@@ -33,6 +33,7 @@ if (stateFile) {
     const count = edit.match(/^\\x7f*/u)[0].length;
     state.left = Array.from(state.left).slice(0, Math.max(0, Array.from(state.left).length-count)).join("")
       + edit.slice(count).replace(/^\\x1b\\[200~/u,"").replace(/\\x1b\\[201~$/u,"");
+    if (cfg.typeAfterWrite) state.right = cfg.typeAfterWrite + state.right;
     save();
     process.exit(cfg.failWrite ? 4 : 0);
   }
@@ -65,6 +66,7 @@ let config: {
   process: Record<string, unknown>;
   error?: boolean;
   failWrite?: boolean;
+  typeAfterWrite?: string;
 };
 
 function configure() { writeFileSync(configFile, JSON.stringify(config)); }
@@ -316,6 +318,19 @@ test("a cursor move or uncertain write seals the editor, including cleanup", asy
   await expect(next.update("한번")).rejects.toThrow();
   await next.cancel();
   expect(pane.read()).toEqual({ left: "앞 임한번", right: "시 뒤" });
+});
+
+test("input typed right after an insertion seals the editor even when the original right side was empty", async () => {
+  const pane = paneState();
+  pane.save("앞 ", "");
+  const editor = await createHerdrPaneEditor(await captureHerdrTarget({ target: "ein", env }));
+  // The user types before Cue reads its first frame, leaving the cursor at the end of the insertion.
+  config.typeAfterWrite = "추가"; configure();
+  await expect(editor.update("임시")).rejects.toThrow();
+  delete config.typeAfterWrite; configure();
+  await expect(editor.commit("수정", "submit")).rejects.toThrow();
+  await editor.cancel();
+  expect(pane.read()).toEqual({ left: "앞 임시", right: "추가" });
 });
 
 test("a replacement agent never receives a later edit or cancellation", async () => {

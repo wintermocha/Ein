@@ -318,6 +318,93 @@ test("reuses saved statusTs after restart and reconciles mid-POST crashes withou
   }
 });
 
+type StatusRow = { statusState: string; statusTs: string | null };
+
+// The status POST reaches Slack but its response is lost; `visible` decides whether history shows it.
+function lostStatusPost(file: string) {
+  const state = new ReceiverState(file, "TTEST", "UBOT", { session: "lead" });
+  state.consume({ type: "app_mention", channel: "C1", user: "UOWNER", ts: "400.000001", text: "<@UBOT> task" }, policy);
+  const slack = { visible: false, marker: "" };
+  const { http, calls } = makeHttp(call => {
+    if (call.method === "reactions.add") return Response.json({ ok: true });
+    if (call.method === "chat.update") return Response.json({ ok: true, channel: "C1", ts: call.body?.ts });
+    if (call.method === "chat.postMessage") {
+      const metadata = call.body?.metadata as { event_type: string; event_payload: { status_id?: string } };
+      if (metadata.event_type !== "ein_status") return Response.json({ ok: true, channel: "C1", ts: "400.000020" });
+      slack.marker = metadata.event_payload.status_id ?? "";
+      throw new Error("connection dropped after Slack accepted the post");
+    }
+    if (call.method === "conversations.replies") {
+      return Response.json({ ok: true, messages: slack.visible ? [{
+        ts: "400.000010", user: "UBOT", thread_ts: "400.000001", text: "요청 접수 · 대기 중",
+        metadata: { event_type: "ein_status", event_payload: { status_id: slack.marker } },
+      }] : [] });
+    }
+    throw new Error("unexpected method: " + call.method);
+  });
+  const controller = new AbortController();
+  let clock = Date.now();
+  return {
+    state, slack, http, calls, controller,
+    statusPosts: () => calls.filter(c => c.method === "chat.postMessage"
+      && (c.body?.metadata as { event_type: string }).event_type === "ein_status"),
+    reads: () => calls.filter(c => c.method === "conversations.replies"),
+    status: () => {
+      using db = new Database(file, { readonly: true });
+      return db.query<StatusRow, []>("SELECT statusState, statusTs FROM slack_progress").get();
+    },
+    async advance(ms: number) {
+      clock += ms;
+      while (await stepProgress({
+        store: state.progress!, scope: state.inbox!.sessionId, botToken: "xoxb-test", botUser: "UBOT",
+        signal: controller.signal, http, now: () => clock,
+      })) {
+        // drain
+      }
+    },
+  };
+}
+
+test("a status post whose response was lost is confirmed by a later read instead of a second post", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ein-progress-unconfirmed-"));
+  const run = lostStatusPost(join(dir, "state.sqlite"));
+  try {
+    await run.advance(0);
+    expect(run.status()).toEqual({ statusState: "uncertain", statusTs: null });
+    // The first read does not show the accepted post yet.
+    await run.advance(5_000);
+    expect(run.reads()).toHaveLength(1);
+    run.slack.visible = true;
+    await run.advance(5_000);
+    expect(run.statusPosts()).toHaveLength(1);
+    expect(run.reads()).toHaveLength(2);
+    expect(run.status()).toEqual({ statusState: "posted", statusTs: "400.000010" });
+  } finally {
+    run.state.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a status post that history never confirms is held after bounded reads and the final reply is still delivered", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ein-progress-held-"));
+  const run = lostStatusPost(join(dir, "state.sqlite"));
+  try {
+    await run.advance(0);
+    for (let i = 0; i < 8; i++) await run.advance(120_000);
+    expect(run.statusPosts()).toHaveLength(1);
+    expect(run.reads().length).toBeGreaterThan(1);
+    expect(run.status()?.statusState).toBe("failed");
+    const message = run.state.inbox!.claim(true)!;
+    run.state.inbox!.reply(message.receipt, "done");
+    expect(await deliverNext({ queue: run.state.jobs, botUser: "UBOT", botToken: "xoxb-test", signal: run.controller.signal, http: run.http })).toBe(true);
+    expect(run.calls.filter(c => c.method === "chat.postMessage").map(c => c.body?.text)).toContain("done");
+    expect(run.statusPosts()).toHaveLength(1);
+  } finally {
+    run.state.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("orchestrate clarification reply resumes the original status without spawning a second status message", async () => {
   const state = new ReceiverState(":memory:", "TTEST", "UBOT", "orchestrate");
   try {

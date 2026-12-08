@@ -23,9 +23,13 @@ func TestMemoryRecoverRejectsBoundSessionsBeforeReadingJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopenJournal(t, p.State, "pending-save")
+	// Each marker that reaches this command refuses on its own. Unassigned
+	// children and memory agents are stopped earlier by the command gates.
 	sessions := map[string]map[string]string{
-		"delegated": {delegationEnv: "assigned", expectedProjectEnv: "app"},
-		"launcher":  {expectedProjectEnv: "app", "EIN_SNIFFER_RUN_ID": "run-1"},
+		"delegated":    {delegationEnv: "assigned", expectedProjectEnv: "app"},
+		"launcher":     {expectedProjectEnv: "app", "EIN_SNIFFER_RUN_ID": "run-1"},
+		"project-only": {expectedProjectEnv: "app"},
+		"run-only":     {"EIN_SNIFFER_RUN_ID": "run-1"},
 	}
 	for session, env := range sessions {
 		for _, request := range []string{"fixture-save", "pending-save", "missing-request"} {

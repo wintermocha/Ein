@@ -47,7 +47,9 @@ function outsideFences(text: string, visit: (line: string) => string): string {
 }
 
 // An HTML attribute value may be double-quoted, single-quoted or unquoted, with spaces around "=".
-const attribute = /(?<=\s)((?:href|src)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+const htmlAttribute = (names: string) =>
+  new RegExp(`(?<=\\s)((?:${names})\\s*=\\s*)(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))`, "gi");
+const attribute = htmlAttribute("href|src");
 function mapLinks(document: string, text: string, map: (target: string) => string): string {
   const replace = (_: string, lead: string, target: string) => lead + map(target);
   const replaceAttribute = (_: string, lead: string, double?: string, single?: string, bare?: string) =>
@@ -59,6 +61,7 @@ function mapLinks(document: string, text: string, map: (target: string) => strin
 }
 
 const isLocal = (target: string) => !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target);
+const escapes = (path: string) => path === ".." || path.startsWith("../");
 const splitAnchor = (target: string): [string, string] => {
   const index = target.indexOf("#");
   return index < 0 ? [target, ""] : [target.slice(0, index), target.slice(index)];
@@ -69,7 +72,7 @@ function rewrite(document: string, target: string): string {
   if (!isLocal(target) || !path) return target;
   const source = toSource(document);
   const linked = posix.normalize(posix.join(posix.dirname(source), decodeURI(path)));
-  if (linked.startsWith("../") || !existsSync(join(repo, linked))) throw new Error(`${source}: broken link ${target}`);
+  if (escapes(linked) || !existsSync(join(repo, linked))) throw new Error(`${source}: broken link ${target}`);
   const shipped = toBundle(linked);
   if (!existsSync(join(bundle!, shipped))) return `${sourceUrl}${commit}/${encodeURI(linked)}${anchor}`;
   const relative = posix.relative(posix.dirname(document), shipped) || posix.basename(shipped);
@@ -81,7 +84,8 @@ function anchors(file: string): Set<string> {
   const cached = anchorCache.get(file);
   if (cached) return cached;
   const text = statSync(join(bundle!, file)).isFile() ? readFileSync(join(bundle!, file), "utf8") : "";
-  const found = new Set([...text.matchAll(/\b(?:id|name)="([^"]+)"/g)].map(match => match[1]!));
+  const found = new Set([...text.matchAll(htmlAttribute("id|name"))]
+    .map(match => match[2] ?? match[3] ?? match[4] ?? "").filter(Boolean));
   if (file.endsWith(".md")) {
     // GitHub heading slugs: rendered text, lowercased, punctuation dropped, spaces as hyphens, repeats numbered.
     const seen = new Map<string, number>();
@@ -109,7 +113,7 @@ function check(document: string, target: string, problems: string[]): string {
   }
   const [path, anchor] = splitAnchor(target);
   const file = path ? posix.normalize(posix.join(posix.dirname(document), decodeURI(path))) : document;
-  if (file.startsWith("../") || !existsSync(join(bundle!, file))) problems.push(`${document}: missing ${target}`);
+  if (escapes(file) || !existsSync(join(bundle!, file))) problems.push(`${document}: missing ${target}`);
   else if (anchor && !anchors(file).has(decodeURIComponent(anchor.slice(1)))) problems.push(`${document}: missing anchor ${target}`);
   return target;
 }

@@ -38,10 +38,27 @@ test("rewrite relinks HTML attributes in every quoting style to shipped files or
   expect(run("check").code).toBe(0);
 });
 
+test("rewrite rejects a link that resolves to the folder above the repository", () => {
+  writeFileSync(join(bundle, "docs", "page.html"), `<a href="../..">up</a>`);
+  const result = run("rewrite");
+  expect(result.code).not.toBe(0);
+  expect(result.stderr).toContain("docs/page.html: broken link ../..");
+});
+
+test("check accepts HTML anchors declared in every quoting style", () => {
+  writeFileSync(join(bundle, "docs", "target.html"), `<h2 id='single'>a</h2><h2 ID = "spaced">b</h2><a name=bare></a>`);
+  writeFileSync(join(bundle, "docs", "page.html"),
+    `<a href="target.html#single">1</a> <a href="target.html#spaced">2</a> <a href="target.html#bare">3</a>`);
+  const result = run("check");
+  expect(result.stderr).toBe("");
+  expect(result.code).toBe(0);
+});
+
 test.each([
   [`<img src='missing.png'>`, "docs/page.html: missing missing.png"],
   [`<a href = "voice.md#absent">voice</a>`, "docs/page.html: missing anchor voice.md#absent"],
   [`<a href=../src/cli.ts>cli</a>`, "docs/page.html: missing ../src/cli.ts"],
+  [`<a href="../..">up</a>`, "docs/page.html: missing ../.."],
 ])("check rejects a broken HTML link written as %s", (html, problem) => {
   writeFileSync(join(bundle, "docs", "page.html"), html);
   const result = run("check");

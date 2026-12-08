@@ -76,6 +76,20 @@ func TestEinProjectSharedByBridgeAndTerminal(t *testing.T) {
 			t.Fatalf("native reader before registration: %s %v", out.String(), err)
 		}
 	})
+	// Previews and rejected writes register nothing either.
+	if _, err := cli(t, p.Home, "memory", "promote", "--id", "m-missing", "--to", "global", "--if-revision", "missing", "--request-id", "preview", "--dry-run"); err == nil {
+		t.Fatal("previewed a missing memory")
+	}
+	for _, call := range []string{
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_promote","arguments":{"id":"m-missing","to":"global","if_revision":"missing","request_id":"preview","apply":false}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_save","arguments":{"markdown":"not a memory","if_revision":"new","request_id":"invalid"}}}`,
+	} {
+		rpc := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}` + "\n" + `{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n" + call
+		var out bytes.Buffer
+		if err := Run([]string{"--home", p.Home, "mcp", "--role", "writer", "--project", "app"}, strings.NewReader(rpc), &out, io.Discard); err != nil || !strings.Contains(out.String(), `"isError":true`) {
+			t.Fatalf("preview or invalid write before registration: %s %v", out.String(), err)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(p.Store, ".git")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("lookup initialized the store: %v", err)
 	}
@@ -141,6 +155,64 @@ func TestEinProjectSharedByBridgeAndTerminal(t *testing.T) {
 	}
 	if _, err := cli(t, p.Home, "memory", "list"); err == nil {
 		t.Fatal("removed Slack registration still bound to working folder")
+	}
+}
+
+func TestEinProjectViewLeavesExistingStoresUnchanged(t *testing.T) {
+	base := t.TempDir()
+	p, err := config.Locate(filepath.Join(base, "sniffer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(base, "workspace"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(base, "ein.json")
+	if err := os.WriteFile(file, []byte(`{"projects":{"app":{"path":"workspace"}},"botTokenFile":"unavailable"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EIN_CONFIG", file)
+	t.Chdir(filepath.Join(base, "workspace"))
+	// An initialized store with global memory, where project:app is not registered yet.
+	ctx := context.Background()
+	s := store.New(p.Store, p.State)
+	if err := s.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	global := model.Memory{SchemaVersion: 1, ID: "m-global", ScopeID: "global", Description: "Shared everywhere", Body: "global value"}
+	if _, err := s.Save(ctx, global, "new", "global-note"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cli(t, p.Home, "memory", "read", "--id", "m-global"); err != nil || !strings.Contains(got, "global value") {
+		t.Fatalf("global memory through the project view: %s %v", got, err)
+	}
+	if got, err := cli(t, p.Home, "memory", "list"); err != nil || !strings.Contains(got, "m-global") {
+		t.Fatalf("list through the project view: %s %v", got, err)
+	}
+	after, err := s.Snapshot(ctx)
+	if err != nil || after.Commit != before.Commit || len(after.Registry.Scopes) != len(before.Registry.Scopes) {
+		t.Fatalf("lookup registered the project: %+v %v", after.Registry, err)
+	}
+	// A non-empty store without its repository is damaged, not uninitialized.
+	broken, err := config.Locate(filepath.Join(base, "broken"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(broken.Store, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(broken.Store, "stray"), []byte("stray"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cli(t, broken.Home, "memory", "list"); err == nil {
+		t.Fatalf("listed a damaged store: %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(broken.Store, ".git")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lookup initialized a damaged store: %v", err)
 	}
 }
 

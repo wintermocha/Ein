@@ -427,12 +427,6 @@ export class ProgressStore {
           WHERE key = ? AND statusState = 'uncertain'
         `).run(outcome.ts, outcome.text, nowMs, key);
         return;
-      case "absent":
-        this.#db.query(`
-          UPDATE slack_progress SET statusState = 'pending', statusDueAt = 0, statusAttempts = 0
-          WHERE key = ? AND statusState = 'uncertain'
-        `).run(key);
-        return;
       case "rate_limited": {
         const until = nowMs + outcome.retryAfterMs;
         this.#db.transaction(() => {
@@ -444,6 +438,9 @@ export class ProgressStore {
         }).immediate();
         return;
       }
+      // A missing marker does not prove Slack rejected the post; it may become visible later.
+      // Read again a bounded number of times and hold the status rather than posting twice.
+      case "absent":
       case "retry":
         this.#db.transaction(() => {
           const row = this.#db.query<{ statusAttempts: number }, [string]>(

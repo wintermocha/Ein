@@ -95,6 +95,12 @@ export async function workerTask(args: string[]) {
   }
 }
 
+/** Reports each silent period once: after `ms` without progress, and again only after new progress. */
+export function silenceReporter(ms: number, report: () => void) {
+  const timer = setTimeout(report, ms);
+  return { progress: () => { timer.refresh(); }, stop: () => clearTimeout(timer) };
+}
+
 export async function runWorker(request: WorkerRequest): Promise<string> {
   const { runner, cwd, task, signal, access, observer } = request;
   signal.throwIfAborted();
@@ -169,12 +175,12 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
       : `no progress event for ${quiet}s (last: ${lastEvent})`;
     console.error(`Ein: ${runner} task running for ${elapsed}s; ${detail}.`);
   };
-  const silence = silenceMs && setTimeout(warn, silenceMs);
+  const silence = silenceMs ? silenceReporter(silenceMs, warn) : undefined;
   const deadline = timeoutMs && setTimeout(() => stop("timeout"), timeoutMs);
   function progress(type: string) {
     lastActivity = performance.now();
     lastEvent = type;
-    if (silence) silence.refresh();
+    silence?.progress();
   }
   signal.addEventListener("abort", cancel, { once: true });
   if (signal.aborted) cancel();
@@ -211,7 +217,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   } finally {
     clearTimeout(timer);
     if (deadline) clearTimeout(deadline);
-    if (silence) clearTimeout(silence);
+    silence?.stop();
     signal.removeEventListener("abort", cancel);
     files?.close();
     if (observer) {

@@ -219,10 +219,11 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   } catch (error) {
     if (!observer) {
       forceStop();
-      await closed;
-      // Failures confirm the group too. A cleanup failure outranks the original error, because
-      // TaskRunner must hold a task whose descendants may still be running.
+      // Failures confirm the group too, before waiting for close: a leader that survives a denied
+      // SIGKILL never closes, while terminate() is bounded. A cleanup failure outranks the original
+      // error, because TaskRunner must hold a task whose descendants may still be running.
       await terminate();
+      await closed;
     }
     if (stopped === "timeout" && !(error instanceof WorkerCleanupError)) {
       throw new SetupError(`${runner} task exceeded EIN_TASK_TIMEOUT_MS (${timeoutMs} ms).`);

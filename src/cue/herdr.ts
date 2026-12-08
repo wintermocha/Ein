@@ -350,11 +350,14 @@ function insertedAtCursor(frame: PaneFrame, prefix: string, text: string): numbe
   }
 }
 
+// The original right side must still end the composer. Anything after it is new user input,
+// even when that side was empty, so the frame cannot become the editor's new baseline.
 function suffixEndRow(frame: PaneFrame, suffix: string): number | undefined {
-  let remaining = suffix;
+  let remaining = suffix.trimEnd();
   for (let y = frame.y; y < frame.height; y++) {
-    const row = y === frame.y ? frame.right : (frame.rows[y] ?? "").trimStart();
-    if (row.startsWith(remaining)) return y;
+    // A dim right side is the agent's placeholder, not composer text.
+    const row = y === frame.y ? (frame.dimRight ? "" : frame.right) : (frame.rows[y] ?? "").trimStart();
+    if (row === remaining) return y;
     if (!remaining.startsWith(row)) return;
     remaining = remaining.slice(row.length).trimStart();
   }

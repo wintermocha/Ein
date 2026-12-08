@@ -63,6 +63,15 @@ test.each([
   ["comment opener inside a fence", "```\n<!--\n```\n-->\n```\nCloses #34\n```", []],
   ["fence opened in a list item", "- ```\n  Closes #16\n  ```", []],
   ["declaration after a multi-line comment", "<!--\nCloses #18\n-->\nCloses #12", [12]],
+  ["code span across lines", "예: `첫 줄\nCloses #31\n끝 줄`", []],
+  ["ordered item inside a code span", "예: `첫 줄\n2. Closes #31\n끝 줄`", []],
+  ["backtick before a blank line", "열린 ` 백틱\n\nCloses #12 `x`", [12]],
+  ["backtick in an earlier list item", "- 열린 ` 백틱\n- Closes #12 `x`", [12]],
+  ["backtick in a heading", "# 열린 ` 백틱\nCloses #12 `x`", [12]],
+  ["quote continued past a backtick", "> 열린 `x\n> 둘째 줄\nCloses #31 `", []],
+  ["ordered item after a quote", "> 열린 ` 백틱\n2. Closes #12 `x`", [12]],
+  ["ordered item indented under an item", "- 열린 `x\n  2. Closes #31 `", []],
+  ["next ordered item after a backtick", "1. 열린 ` 백틱\n2. Closes #12 `x`", [12]],
 ])("dev merge closes only standalone declarations: %s", (_case, body, expected) => {
   expect(closedIssues(body)).toEqual(expected);
 });

@@ -175,9 +175,9 @@ export async function listen(config: Config, controller: AbortController, mode: 
   try {
     if (mode === "listen") state.drain(writeRecord);
     await verifyIdentity(config, botToken, signal);
-    // Orchestrate and attached modes run their own sender. listen still owes voice-failure notices.
+    // Orchestrate and attached modes run their own sender. listen still owes voice-failure notices, and only those.
     if (mode === "listen") {
-      sender = runSender({ queue: state.jobs, botUser: config.botUser, botToken,
+      sender = runSender({ queue: state.voiceNotices, botUser: config.botUser, botToken,
         signal: AbortSignal.any([signal, senderLifetime.signal]), onIssue: reason => console.error(`Ein: ${reason}`) })
         .catch(failLocal);
     }

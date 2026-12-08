@@ -125,6 +125,33 @@ process.exit(0);`, { mode: 0o700 });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test.each([
+  { observed: false, exit: 0 }, { observed: true, exit: 0 }, { observed: false, exit: 7 },
+])("a receiver never logs worker stderr (observer: $observed, exit $exit)", async ({ observed, exit }) => {
+  const root = mkdtempSync(join(tmpdir(), "ein-worker-stderr-"));
+  const module = join(import.meta.dir, "../src/orchestrator/worker-task.ts");
+  const marker = "PROMPT-ECHO-MARKER xoxb-fixture-credential";
+  writeFileSync(join(root, "omo"), `#!${process.execPath}
+await Bun.stdin.text();
+for (let i = 0; i < 4096; i++) process.stderr.write(${JSON.stringify(marker + "\n")});
+console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] } }));
+process.exit(${exit});`, { mode: 0o700 });
+  const script = join(root, "receiver.ts");
+  writeFileSync(script, `
+import { runWorker } from ${JSON.stringify(module)};
+try {
+  const reply = await runWorker({ runner: "omo", purpose: "verification", model: undefined, cwd: process.cwd(), task: "check",
+    signal: AbortSignal.timeout(8000)${observed ? ", observer: { process() {}, usage() {}, progress() {} }" : ""} });
+  console.log(JSON.stringify({ reply }));
+} catch (error) { console.log(JSON.stringify({ error: error.message })); }`);
+  try {
+    const receiver = Bun.spawn([process.execPath, script], { cwd: root, env: { PATH: root }, stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr] = await Promise.all([new Response(receiver.stdout).text(), new Response(receiver.stderr).text(), receiver.exited]);
+    expect(stderr).not.toContain("PROMPT-ECHO-MARKER");
+    expect(JSON.parse(stdout)).toEqual(exit ? { error: "omo task failed (7)." } : { reply: "done" });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test.each(["receiver crash", "group signal failure"])("the crash guard cleans up a paused worker group on %s", async mode => {
   const root = mkdtempSync(join(tmpdir(), "ein-group-crash-"));
   const module = join(import.meta.dir, "../src/orchestrator/worker-task.ts");

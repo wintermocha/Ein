@@ -144,6 +144,51 @@ test("history search kills a stalled scope check, drops its results, and continu
   }
 }, 12_000);
 
+test.each([["malformed JSON", '"not json"'], ["JSON without a project", "{}"]])(
+  "history search omits a folder whose scope check returns %s and continues", (_label, output) => {
+    using f = fixture(`console.log(process.argv[4]?.endsWith("/broken") ? ${output} : JSON.stringify({ projectId: "project" }));`);
+    f.put("codex/sessions/a.jsonl", jsonl(meta("broken", join(f.home, "broken")), event("needle broken")));
+    f.put("codex/sessions/b.jsonl", jsonl(meta("healthy", join(f.home, "healthy")), event("needle healthy")));
+    const result = f.run();
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr.toString()).toBe("");
+    expect(result.stdout.toString()).toContain("needle healthy");
+    expect(result.stdout.toString()).not.toContain("needle broken");
+  });
+
+test("history search fails without results and stops Sniffer when the current project check exceeds its limit", () => {
+  using f = fixture(`
+    import { readFileSync, renameSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    const home = process.env.HOME;
+    if (process.argv[4] === undefined) {
+      writeFileSync(join(home, "current.tmp"), String(process.pid));
+      renameSync(join(home, "current.tmp"), join(home, "current.pid"));
+      readFileSync(join(home, "block"));
+    }
+    console.log(JSON.stringify({ projectId: "project" }));
+  `);
+  expect(Bun.spawnSync(["/usr/bin/mkfifo", join(f.home, "block")]).exitCode).toBe(0);
+  f.put("codex/sessions/a.jsonl", jsonl(meta("a", join(f.home, "project")), event("needle current")));
+  const result = f.run();
+  const pidFile = join(f.home, "current.pid");
+  const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : 0;
+  try {
+    expect(pid).toBeGreaterThan(0);
+    expect(result.exitCode, "CLI did not finish with the stalled current project check").toBe(1);
+    expect(result.stdout.toString()).toBe("");
+    expect(result.stderr.toString().trim()).not.toBe("");
+    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+  } finally {
+    if (pid > 0) {
+      try { process.kill(pid, "SIGKILL"); }
+      catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+      }
+    }
+  }
+}, 12_000);
+
 test("history search stops scanning without results or lookups once the CLI is asked to shut down", () => {
   using f = fixture(recordingSniffer);
   const folder = join(f.home, "project");

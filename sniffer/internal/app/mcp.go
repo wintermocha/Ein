@@ -233,10 +233,10 @@ func mcpTools(role string) []map[string]any {
 func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (any, error) {
 	ctx := context.Background()
 	pid := binding.id
-	snap, err := a.projectSnapshot(ctx, binding, name == "memory_save" || name == "memory_promote")
-	if err != nil {
-		return nil, err
-	}
+	// Snapshots follow input validation: only a valid save or an applied promotion may
+	// initialize the store or register the project, never a preview or a rejected call.
+	var snap model.Snapshot
+	var err error
 	switch name {
 	case "memory_search":
 		var p struct {
@@ -249,6 +249,9 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 		if err = required("query", p.Query); err != nil {
 			return nil, err
 		}
+		if snap, err = a.projectSnapshot(ctx, binding, false); err != nil {
+			return nil, err
+		}
 		hits, err := search.Find(snap, pid, p.Query, p.Limit)
 		return map[string]any{"snapshot": snap.Commit, "hits": hits}, err
 	case "memory_list":
@@ -256,6 +259,9 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 			Scope string `json:"scope"`
 		}
 		if err = decodeStrict(b, &p); err != nil {
+			return nil, err
+		}
+		if snap, err = a.projectSnapshot(ctx, binding, false); err != nil {
 			return nil, err
 		}
 		return search.List(snap, pid, p.Scope)
@@ -267,6 +273,9 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 			return nil, err
 		}
 		if err = required("id", p.ID); err != nil {
+			return nil, err
+		}
+		if snap, err = a.projectSnapshot(ctx, binding, false); err != nil {
 			return nil, err
 		}
 		return search.Read(snap, pid, p.ID)
@@ -284,6 +293,9 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 		}
 		m, err := store.Parse([]byte(p.Markdown))
 		if err != nil {
+			return nil, err
+		}
+		if snap, err = a.projectSnapshot(ctx, binding, true); err != nil {
 			return nil, err
 		}
 		m.ScopeID = binding.saveScope(m.ScopeID)
@@ -307,6 +319,9 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 		}
 		if p.Apply == nil {
 			return nil, errors.New("apply must be explicit")
+		}
+		if snap, err = a.projectSnapshot(ctx, binding, *p.Apply); err != nil {
+			return nil, err
 		}
 		if _, err = search.Read(snap, pid, p.ID); err != nil {
 			return nil, err

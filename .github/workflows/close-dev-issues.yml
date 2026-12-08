@@ -70,13 +70,6 @@ jobs:
               }
             }
 
-            const rawBody = typeof pr.body === "string" ? pr.body : "";
-            const stripped = rawBody
-              .replace(/<!--[\s\S]*?-->/g, " ")
-              .replace(/```[\s\S]*?```/g, " ")
-              .replace(/~~~[\s\S]*?~~~/g, " ")
-              .replace(/`[^`\n]*`/g, " ");
-
             const escapedRepo = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             const reference = `(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+(?:(?:https:\\/\\/github\\.com\\/${escapedRepo}\\/issues\\/)|(?:${escapedRepo}#)|#)(\\d+)(?![0-9A-Za-z_])`;
             // Only a declaration that opens its own line (optionally a list item)
@@ -84,7 +77,40 @@ jobs:
             const declaration = new RegExp(`^ {0,3}(?:(?:[-*+]|\\d+[.)])\\s+)?${reference}(?:\\s*,?\\s*(?:and\\s+)?${reference})*`, "i");
             const pattern = new RegExp(reference, "gi");
 
-            for (const line of stripped.split(/\r?\n/)) {
+            // Fenced code follows CommonMark: only the same character at least as
+            // long closes it, and an unclosed fence runs to the end of the body.
+            // Comments and code spans become a mark rather than a space, so the
+            // text after them never counts as the start of a line.
+            const fenceOpen = /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}(?!.*`)|~{3,})/;
+            const fenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+            const inlineSpans = /<!--[\s\S]*?-->|(?<!`)(`+)(?!`).*?[^`]\1(?!`)/g;
+            const rawBody = typeof pr.body === "string" ? pr.body : "";
+            let fence = "";
+            let inComment = false;
+            for (let line of rawBody.split(/\r?\n/)) {
+              if (fence) {
+                const close = fenceClose.exec(line)?.[1] ?? "";
+                if (close[0] === fence[0] && close.length >= fence.length) fence = "";
+                continue;
+              }
+              if (inComment) {
+                const end = line.indexOf("-->");
+                if (end < 0) continue;
+                line = "_" + line.slice(end + 3);
+                inComment = false;
+              } else {
+                const open = fenceOpen.exec(line);
+                if (open) {
+                  fence = open[1];
+                  continue;
+                }
+              }
+              line = line.replace(inlineSpans, "_");
+              const comment = line.indexOf("<!--");
+              if (comment >= 0) {
+                line = line.slice(0, comment) + "_";
+                inComment = true;
+              }
               const head = declaration.exec(line)?.[0] ?? "";
               for (const match of head.matchAll(pattern)) {
                 const num = Number(match[1]);

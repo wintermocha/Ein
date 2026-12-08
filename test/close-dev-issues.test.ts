@@ -56,6 +56,13 @@ test.each([
   ["HTML comment", "<!-- Closes #18 -->", []],
   ["reference only", "Refs #19", []],
   ["another repository", "Closes other/repo#24", []],
+  ["inline code before a keyword", "`prefix` Closes #17", []],
+  ["comment before a keyword", "<!-- note --> Closes #18", []],
+  ["unclosed fence", "```\nCloses #16", []],
+  ["longer outer fence", "````md\n```\nCloses #16\n```\n````", []],
+  ["comment opener inside a fence", "```\n<!--\n```\n-->\n```\nCloses #34\n```", []],
+  ["fence opened in a list item", "- ```\n  Closes #16\n  ```", []],
+  ["declaration after a multi-line comment", "<!--\nCloses #18\n-->\nCloses #12", [12]],
 ])("dev merge closes only standalone declarations: %s", (_case, body, expected) => {
   expect(closedIssues(body)).toEqual(expected);
 });

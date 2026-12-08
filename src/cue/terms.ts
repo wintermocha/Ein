@@ -1,31 +1,35 @@
 import { Database } from "bun:sqlite";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { promisify } from "node:util";
 import { snifferEnvironment } from "../memory/sniffer";
-import { hasMemoryEngine, inspectFolder } from "../setup/folders";
+import { hasMemoryEngine, inspectFolderWithin } from "../setup/folders";
 import { ensurePrivateDirectory } from "../private-directory";
 import { hasPrivateStateFile, prepareStateFile } from "../state-file";
 import type { Prompt } from "./prompt";
 
-function projectScope(directory: string | undefined): string | undefined {
+// Each lookup runs before the microphone opens, so a stalled tool must not delay recording past this budget.
+const lookupBudgetMs = 2000;
+
+async function projectScope(directory: string | undefined, signal: AbortSignal): Promise<string | undefined> {
   if (!directory || !isAbsolute(directory)) return;
   try {
     const cwd = realpathSync(directory);
     if (hasMemoryEngine()) {
-      const folder = inspectFolder(cwd, false);
+      const folder = await inspectFolderWithin(cwd, signal, lookupBudgetMs);
       if (folder.projectId) return "project:" + folder.projectId;
       if (folder.bound) return "folder:" + folder.folderId;
     }
-    const git = spawnSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd, encoding: "utf8", env: { PATH: process.env.PATH }, timeout: 2000,
+    const git = await promisify(execFile)("git", ["rev-parse", "--show-toplevel"], {
+      cwd, encoding: "utf8", env: { PATH: process.env.PATH }, timeout: lookupBudgetMs, killSignal: "SIGKILL", signal,
     });
-    if (git.status !== 0) return;
     const root = realpathSync(git.stdout.replace(/\n$/, ""));
     const subpath = relative(root, cwd);
     if (subpath !== ".." && !subpath.startsWith(".." + sep) && !isAbsolute(subpath)) return "git:" + root;
   } catch {
-    // Vocabulary is optional when a working directory or registration is unavailable.
+    signal.throwIfAborted();
+    // Vocabulary is optional when a working directory, registration or lookup is unavailable.
     return;
   }
 }
@@ -61,8 +65,8 @@ function projectHints(project: string | undefined, configured: string[]): string
   }
 }
 
-export function projectVocabulary(directory: string | undefined, configured: string[], review: boolean) {
-  const project = review || existsSync(databasePath()) ? projectScope(directory) : undefined;
+export async function projectVocabulary(directory: string | undefined, configured: string[], review: boolean, signal: AbortSignal) {
+  const project = review || existsSync(databasePath()) ? await projectScope(directory, signal) : undefined;
   return { project, hints: projectHints(project, configured) };
 }
 

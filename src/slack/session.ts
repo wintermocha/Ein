@@ -15,7 +15,7 @@ import type { ReceiverState } from "../state";
 import { snifferEnvironment } from "../memory/sniffer";
 import { orchestrationRunner, verificationWorkerRunner, taskGuide } from "../orchestrator/task-options";
 import { TaskScheduler } from "../orchestrator/task-scheduler";
-import { taskSpec } from "../orchestrator/task-spec";
+import { TASK_SPEC_MAX_BYTES, taskSpec, taskSpecTooLarge } from "../orchestrator/task-spec";
 
 export type AttachedTarget = { readonly id: string; readonly pane?: AttachedPane };
 
@@ -257,7 +257,9 @@ export async function slackSessionCommand(configPath: string, args: string[], co
     try { input = JSON.parse(await Bun.stdin.text()); }
     catch { throw new SetupError("위임 명세를 JSON으로 입력하세요."); }
     const parsed = taskSpec.safeParse(input);
-    if (!parsed.success) throw new SetupError("위임에는 goal과 하나 이상의 유효한 checks 또는 criteria가 필요합니다.");
+    if (!parsed.success) throw new SetupError(parsed.error.issues.some(issue => issue.message === taskSpecTooLarge)
+      ? `위임 명세 전체가 UTF-8 JSON 기준 ${TASK_SPEC_MAX_BYTES / 1024} KiB를 넘습니다. 명세를 줄여 다시 위임하세요.`
+      : "위임에는 goal과 하나 이상의 유효한 checks 또는 criteria가 필요합니다.");
     console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "delegate", receipt: rest[0], spec: parsed.data, main }, controller.signal));
     return;
   }

@@ -239,6 +239,7 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 		score    float64
 		distance int
 		ids      map[string]bool
+		tied     []string
 	}
 	groups := map[string]*group{}
 	for _, m := range memories {
@@ -252,7 +253,7 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 		}
 		g := groups[key]
 		if g == nil {
-			groups[key] = &group{m, score, dist[m.ScopeID], map[string]bool{m.ID: true}}
+			groups[key] = &group{m, score, dist[m.ScopeID], map[string]bool{m.ID: true}, nil}
 			continue
 		}
 		if g.ids[m.ID] {
@@ -263,18 +264,30 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 			g.score = score
 		}
 		if dist[m.ScopeID] < g.distance {
-			g.chosen = m
-			g.distance = dist[m.ScopeID]
+			g.chosen, g.distance, g.tied = m, dist[m.ScopeID], nil
 		} else if dist[m.ScopeID] == g.distance {
-			return nil, fmt.Errorf("ambiguous key %q in scope %s", m.Key, m.ScopeID)
+			g.tied = append(g.tied, m.ID)
 		}
 	}
 	out := []Hit{}
+	conflicts := []string{}
 	for _, g := range groups {
 		if g.score <= 0 {
 			continue
 		}
+		// A stored conflict fails only the searches that reach its key.
+		if len(g.tied) > 0 {
+			members := append([]string{g.chosen.ID}, g.tied...)
+			sort.Strings(members)
+			conflicts = append(conflicts, fmt.Sprintf("ambiguous key %q in scope %s (memories %s); give all but one of them another key",
+				g.chosen.Key, g.chosen.ScopeID, strings.Join(members, ", ")))
+			continue
+		}
 		out = append(out, Hit{Memory: g.chosen, Score: g.score, Expanded: expanded, ScopeDistance: g.distance})
+	}
+	if len(conflicts) > 0 {
+		sort.Strings(conflicts)
+		return nil, errors.New(conflicts[0])
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Score != out[j].Score {

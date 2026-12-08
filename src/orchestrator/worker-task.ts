@@ -140,7 +140,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     try { observer?.cleanupPending?.(pid); }
     finally { await terminateWorkerGroup(pid); }
   })();
-  if (observer && pid) child.once("exit", () => { void terminate().catch(interrupted.reject); });
+  if (pid) child.once("exit", () => { void terminate().catch(interrupted.reject); });
   let output: Promise<string> | undefined;
   let files: FSWatcher | undefined;
   let stopped: "cancelled" | "timeout" | undefined;
@@ -148,10 +148,16 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   function forceStop() {
     if (killed) return;
-    if (child.pid) signalGroup(child.pid, "SIGKILL");
     killed = true;
-    child.stdout.destroy();
-    child.stdin.destroy();
+    try { if (child.pid) signalGroup(child.pid, "SIGKILL"); }
+    catch (error) {
+      // Darwin can deny SIGKILL while reaping; terminate() independently confirms the group is gone.
+      if (!(error instanceof Error && "code" in error && error.code === "EPERM")) throw error;
+    }
+    finally {
+      child.stdout.destroy();
+      child.stdin.destroy();
+    }
   }
   function stop(reason: "cancelled" | "timeout") {
     if (stopped) return;
@@ -202,17 +208,27 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     child.stdin.end(observer ? "ready\n" + task : task);
     output = finalReply(runner, child.stdout, progress, observer);
     const result = Promise.all([closed, output]);
-    const [[code, exitSignal], reply] = guard
-      ? await Promise.race([result, interrupted.promise, guard.lost]) : await result;
+    // A cleanup failure after the leader exits rejects interrupted even without an observer,
+    // so a descendant still holding stdout cannot keep the run waiting.
+    const [[code, exitSignal], reply] = await Promise.race([result, interrupted.promise, ...(guard ? [guard.lost] : [])]);
+    // Confirm the group is gone before judging the run, so a cancellation or timeout that
+    // arrives while cleanup is pending still fails it and no descendant outlives success.
+    if (!observer) await terminate();
     if (stopped || code !== 0) throw new SetupError(`${runner} task failed (${exitSignal ?? code}).`);
     if (!reply.trim()) throw new SetupError(`${runner} returned no final reply.`);
     return reply;
   } catch (error) {
     if (!observer) {
       forceStop();
+      // Failures confirm the group too, before waiting for close: a leader that survives a denied
+      // SIGKILL never closes, while terminate() is bounded. A cleanup failure outranks the original
+      // error, because TaskRunner must hold a task whose descendants may still be running.
+      await terminate();
       await closed;
     }
-    if (stopped === "timeout") throw new SetupError(`${runner} task exceeded EIN_TASK_TIMEOUT_MS (${timeoutMs} ms).`);
+    if (stopped === "timeout" && !(error instanceof WorkerCleanupError)) {
+      throw new SetupError(`${runner} task exceeded EIN_TASK_TIMEOUT_MS (${timeoutMs} ms).`);
+    }
     throw error;
   } finally {
     clearTimeout(timer);

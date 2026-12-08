@@ -108,17 +108,19 @@ await child.exited;`, { mode: 0o700 });
   }
 });
 
-test("a worker exiting with descendants holding its output pipe still completes and reaps the group", async () => {
+test.each([
+  { observed: true, stdout: "inherit" }, { observed: false, stdout: "inherit" }, { observed: false, stdout: "ignore" },
+])("a worker exiting with a descendant (observer: $observed, descendant stdout: $stdout) completes and reaps the group", async ({ observed, stdout }) => {
   const root = mkdtempSync(join(tmpdir(), "ein-group-exit-"));
   writeFileSync(join(root, "omo"), `#!${process.execPath}
-const child = Bun.spawn(["/bin/sleep", "60"], { stdout: "inherit", stderr: "ignore" });
+const child = Bun.spawn(["/bin/sleep", "60"], { stdout: "${stdout}", stderr: "ignore" });
 await Bun.write("descendant", String(child.pid));
 console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{type:"text", text:"done"}] } }));
 process.exit(0);`, { mode: 0o700 });
   try {
     const answer = await runWorker({ purpose: "task", runner: "omo", model: undefined, task: "finish",
       cwd: root, env: { PATH: root }, signal: AbortSignal.timeout(3000),
-      observer: { process() {}, usage() {}, progress() {} } });
+      ...(observed && { observer: { process() {}, usage() {}, progress() {} } }) });
     expect(answer).toBe("done");
     const pid = Number(readFileSync(join(root, "descendant"), "utf8"));
     expect(() => process.kill(pid, 0)).toThrow();

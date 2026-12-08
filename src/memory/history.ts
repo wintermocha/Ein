@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { PublicSetupError, SetupError } from "../config";
 import { einCommand } from "../cli-invocation";
-import { snifferJSON } from "../setup/folders";
+import { snifferJSONWithin } from "../setup/folders";
 import { readHistory } from "./history-sources";
 
 const binding = z.object({ projectId: z.string().min(1) });
+const scopeBudgetMs = 2000;
 const usage = `사용법: ${einCommand} history search --query <검색어>`;
 const searchable = (text: string) => text.normalize("NFC").toLowerCase();
 const terminalText = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,
@@ -19,19 +20,20 @@ export async function historyCommand(args: string[]) {
   if (args.length !== 3 || command !== "search" || option !== "--query" || !query?.trim()) {
     throw new PublicSetupError(usage);
   }
-  const current = binding.parse(snifferJSON(["delegate"])).projectId;
+  const current = binding.parse(await snifferJSONWithin(["delegate"], scopeBudgetMs)).projectId;
   const membership = new Map<string, boolean>();
   const needle = searchable(query.trim());
+  const matches = (body: string) => searchable(body).includes(needle);
   let found = false;
   for (const tool of ["codex", "claude"] as const) {
-    for (const item of await readHistory(tool)) {
-      if (!item.folder || !searchable(item.body).includes(needle)) continue;
+    for (const item of await readHistory(tool, matches)) {
+      if (!item.folder) continue;
       if (!membership.has(item.folder)) {
         try {
-          const candidate = binding.parse(snifferJSON(["delegate", "--cwd", item.folder]));
-          membership.set(item.folder, candidate.projectId === current);
+          const candidate = binding.safeParse(await snifferJSONWithin(["delegate", "--cwd", item.folder], scopeBudgetMs));
+          membership.set(item.folder, candidate.data?.projectId === current);
         } catch (error) {
-          if (!(error instanceof SetupError)) throw error;
+          if (!(error instanceof SetupError || error instanceof SyntaxError)) throw error;
           // Unknown, offline and out-of-project folders cannot establish provenance.
           membership.set(item.folder, false);
         }

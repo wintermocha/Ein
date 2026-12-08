@@ -26,8 +26,8 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function run(action: string, command = "cue") {
-  return Bun.spawnSync([process.execPath, cli, command, action], { env, stdin: Buffer.from("y\n"), stdout: "pipe", stderr: "pipe" });
+function run(action: string, command = "cue", environment = env) {
+  return Bun.spawnSync([process.execPath, cli, command, action], { env: environment, stdin: Buffer.from("y\n"), stdout: "pipe", stderr: "pipe" });
 }
 
 function pressShortcut() {
@@ -99,6 +99,9 @@ esac
   expect(readFileSync(keymap, "utf8")).toBe(original);
   expect(readFileSync(reloads, "utf8")).toBe("active\nrestored\n");
   expect(readFileSync(decision, "utf8").trim()).toBe("disabled");
+  rmSync(keymap);
+  expect(withReadOnlyDecision(() => run("enable")).exitCode).toBe(1);
+  expect(existsSync(keymap)).toBe(false);
   expect(run("enable").exitCode).toBe(0);
   expect(readFileSync(decision, "utf8").trim()).toBe("enabled");
 });
@@ -109,6 +112,17 @@ test("setup removes an F8 that an interrupted change left next to a disabled dec
   expect(pressShortcut().exitCode).toBe(1);
   expect(run("setup").exitCode).toBe(0);
   expect(readFileSync(keymap, "utf8")).not.toContain("cue record");
+});
+
+test("a failed disable restores the exact F8 even when it launches another installation", () => {
+  expect(run("enable", "cue", { ...env, EIN_HOME: join(root, "other-install") }).exitCode).toBe(0);
+  const foreign = readFileSync(keymap, "utf8");
+  expect(foreign).toContain("other-install");
+  mkdirSync(dirname(decision), { recursive: true });
+  writeFileSync(decision, "enabled\n");
+  expect(withReadOnlyDecision(() => run("disable")).exitCode).toBe(1);
+  expect(readFileSync(keymap, "utf8")).toBe(foreign);
+  expect(readFileSync(decision, "utf8").trim()).toBe("enabled");
 });
 
 test("a disable whose decision cannot be saved keeps F8 together with the enabled decision", () => {

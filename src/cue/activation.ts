@@ -7,7 +7,7 @@ import { SetupError } from "../config";
 import { withWorkspaceLock } from "../herdr/herdr-workspace-lock";
 import { snifferEnvironment } from "../memory/sniffer";
 import { prepareVoiceDependencies } from "./dependencies";
-import { checkVoiceShortcut, setVoiceShortcut, voiceShortcutEnabled } from "./shortcut";
+import { checkVoiceShortcut, revertVoiceShortcut, setVoiceShortcut } from "./shortcut";
 
 type Decision = "enabled" | "disabled";
 type Action = "setup" | "enable" | "disable" | "status";
@@ -101,13 +101,12 @@ export async function configureVoice(action: Action) {
         process.off("SIGTERM", cancel);
       }
     }
-    const shortcutBefore = voiceShortcutEnabled();
-    await setVoiceShortcut(decision === "enabled");
+    const change = await setVoiceShortcut(decision === "enabled");
     try {
       await saveDecision(path, decision);
     } catch (error) {
-      // Keep F8 consistent with the decision that is still saved.
-      try { await setVoiceShortcut(shortcutBefore); }
+      // Put back the exact F8 that goes with the decision that is still saved.
+      if (change) try { await revertVoiceShortcut(change); }
       catch {
         throw new SetupError(`Ein Cue 설정을 저장하지 못했고 F8 단축키도 이전 상태로 되돌리지 못했습니다. ${path} 쓰기 권한을 확인한 뒤 ${cueInvocation} ${decision === "enabled" ? "enable" : "disable"}을 다시 실행하세요.`);
       }

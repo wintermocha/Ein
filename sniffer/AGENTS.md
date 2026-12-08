@@ -44,7 +44,7 @@ sniffer/
 ## 관례
 
 - Go 모듈 경로는 `ein.local/sniffer`, Go 버전은 `1.26.0`이다. 의존성은 반드시 vendoring된 것을 쓰며 빌드·테스트에 `-mod=vendor`를 붙인다.
-- 테스트는 저장소 루트에서 `bun run test:sniffer`를 돌리거나, `sniffer/`에서 아래 명령을 직접 실행한다.
+- 테스트는 저장소 루트에서 `bun run test:sniffer`를 돌리거나, `sniffer/`에서 아래 명령을 직접 실행한다. `node --test`는 루트 `package.json` `engines`의 Node(22.18 이상, 23.x는 23.6 이상)가 필요하고, CI는 `.node-version`의 최소 버전으로 실행한다.
   ```sh
   go test -mod=vendor -race ./...
   node --test adapters/claude-mod/hooks/register.test.mjs

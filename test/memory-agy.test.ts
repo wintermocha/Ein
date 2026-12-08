@@ -7,6 +7,29 @@ import { pathToFileURL } from "node:url";
 import { readAgy } from "../src/memory/source-agy";
 import { prepareCandidates } from "../src/memory/candidates";
 
+test("AGY exports check a token split across text blocks and still import ordinary multi-block input", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ein-agy-blocks-"));
+  const previous = process.env.HOME;
+  process.env.HOME = root;
+  try {
+    const profile = join(root, ".gemini/antigravity-cli");
+    const project = join(root, "example");
+    await Promise.all([project, join(profile, "conversations")].map(path => mkdir(path, { recursive: true })));
+    const text = (value: string) => ({ type: "text", text: value });
+    await writeFile(join(profile, "conversations/export.json"), JSON.stringify({ cwd: project, messages: [
+      { role: "user", content: [text("Going forward, deploy with the token xoxb"), text("-123456789012-abcdefABCDEF.")] },
+      { role: "user", content: [text("Going forward, keep docs together."), text("Always write small tests.")] },
+    ] }));
+    const items = await readAgy([]);
+    expect(items.map(item => item.body)).toEqual(["Going forward, keep docs together.\nAlways write small tests."]);
+    expect(prepareCandidates(items).map(item => item.body).sort())
+      .toEqual(["Always write small tests.", "Going forward, keep docs together."]);
+  } finally {
+    if (previous === undefined) delete process.env.HOME; else process.env.HOME = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("AGY imports explicit user turns from its index, native transcripts and exports without promoting assistant previews", async () => {
   const root = await mkdtemp(join(tmpdir(), "ein-agy-memory-"));
   const previous = process.env.HOME;

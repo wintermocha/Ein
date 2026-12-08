@@ -29,6 +29,33 @@ jobs:
       - run: bun test
       - run: node --test test/ein-review-resolver.test.mjs
 
+  package:
+    # Build and install the release bundle on each PR; publishing stays in release.yml on main.
+    name: macOS package smoke (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: amd64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: sniffer/go.mod
+          cache: false
+      - run: bun run package
+      - run: sh test/package.sh
+      - run: sh test/install-release.sh
+
   herdr-voice:
     name: Ein Cue (herdr-voice)
     runs-on: ubuntu-latest

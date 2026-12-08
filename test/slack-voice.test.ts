@@ -659,6 +659,33 @@ echo "로컬 위스퍼 전사 성공"
     expect(resumed.inbox?.claim(false)?.text).toBe("원래 세션의 전사");
   });
 
+  test.each(["another attached session", "orchestrate"] as const)(
+    "keeps follow-ups in an unanswered channel voice mention thread away from %s",
+    other => {
+      const dbPath = join(dir, "mention.sqlite");
+      const session = attachedSession(join(dir, "a"));
+      const root = "1730000071.000001";
+      const followUp = (ts: string) =>
+        ({ type: "message", channel: "CWATCH", user: baseConfig.ownerUser, ts, thread_ts: root, text: "후속 요청" });
+      const first = openState(session, dbPath);
+      first.consume({ type: "app_mention", channel: "CWATCH", user: baseConfig.ownerUser, ts: root, text: "<@UBOT>",
+        files: [{ name: "mention.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/mention.wav" }] },
+        baseConfig);
+      first.close();
+
+      // The pending voice mention alone makes the thread A's; another receiver must not take its follow-up.
+      const wrong = openState(other === "orchestrate" ? other : attachedSession(join(dir, "b")), dbPath);
+      wrong.consume(followUp("1730000072.000001"), baseConfig);
+      expect({ inbox: wrong.inbox?.claim(false)?.text, jobs: wrong.jobs.ready().map(job => job.text) })
+        .toEqual({ inbox: undefined, jobs: [] });
+      wrong.close();
+
+      const resumed = openState(session, dbPath);
+      resumed.consume(followUp("1730000073.000001"), baseConfig);
+      expect(resumed.inbox?.claim(false)?.text).toBe("후속 요청");
+    },
+  );
+
   test.each(["legacy schema", "one existing scope column"] as const)(
     "holds unscoped pending voice while migrating a database with %s",
     schema => {

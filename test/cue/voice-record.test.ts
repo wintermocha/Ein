@@ -14,7 +14,7 @@ test.each(["Enter", "Ctrl+C", "Ctrl+C after Enter"] as const)(
     // Finalized mono 16 kHz PCM WAV containing two signed 16-bit samples.
     const wav = "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA";
     writeFileSync(join(root, "rec"), `#!${process.execPath}
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 const output = process.argv[process.argv.indexOf("trim") - 1];
 process.on("SIGINT", async () => {
   writeFileSync(${JSON.stringify(finalizing)}, "stopping");
@@ -22,7 +22,10 @@ process.on("SIGINT", async () => {
   writeFileSync(output, Buffer.from("${wav}", "base64"));
   process.exit(0);
 });
-writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+const readyFile = ${JSON.stringify(ready)};
+const readyTmp = readyFile + ".tmp." + process.pid;
+writeFileSync(readyTmp, String(process.pid));
+renameSync(readyTmp, readyFile);
 setInterval(() => {}, 1000);
 `, { mode: 0o700 });
     writeFileSync(join(root, "stt"), `#!${process.execPath}
@@ -60,16 +63,19 @@ console.log("녹음 확인");
         expect(existsSync(sttMarker)).toBe(false);
         expect(existsSync(draft)).toBe(false);
       }
-      const recorderPid = Number(readFileSync(ready, "utf8"));
+      const recorderPid = Number(readFileSync(ready, "utf8").trim());
+      expect(Number.isInteger(recorderPid) && recorderPid > 0).toBe(true);
       expect(() => process.kill(recorderPid, 0)).toThrow();
     } finally {
       child.kill();
       await child.exited;
       // If the CLI timed out, its detached recorder still belongs to this test.
       if (child.signalCode && existsSync(ready)) {
-        const pid = Number(readFileSync(ready, "utf8"));
-        try { process.kill(pid, "SIGKILL"); }
-        catch (e) { if (!(e instanceof Error && "code" in e && e.code === "ESRCH")) throw e; }
+        const pid = Number(readFileSync(ready, "utf8").trim());
+        if (Number.isInteger(pid) && pid > 0) {
+          try { process.kill(pid, "SIGKILL"); }
+          catch (e) { if (!(e instanceof Error && "code" in e && e.code === "ESRCH")) throw e; }
+        }
       }
       rmSync(root, { recursive: true, force: true });
     }

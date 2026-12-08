@@ -59,8 +59,10 @@ export async function runCommand(argv: string[], options: CommandOptions = {}): 
         // A helper outside the process group can keep our pipes open, so "close" may
         // never arrive. Close our ends and fail instead of waiting on it.
         killTimer = setTimeout(() => {
+          child.stdin.destroy();
           child.stdout.destroy();
           child.stderr.destroy();
+          child.unref();
           finish(error);
         }, 250);
       }, 250);

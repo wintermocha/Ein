@@ -41,9 +41,13 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
+// A developer running the suite inside a Herdr pane must not leak that session (or its herdr binary)
+// into the fixture; each test injects the Herdr values it needs.
+const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("HERDR_")));
+
 async function runVoice(args: string[], env: NodeJS.ProcessEnv = {}) {
   const child = Bun.spawn([process.execPath, "src/cli.ts", "cue", ...args], {
-    env: { ...process.env, PATH: folder + ":" + process.env.PATH, FIXTURE: folder,
+    env: { ...hostEnv, PATH: folder + ":" + process.env.PATH, FIXTURE: folder,
       EIN_CONFIG: join(folder, "no-slack.json"), ...env },
     stdout: "pipe", stderr: "pipe", stdin: "ignore",
   });

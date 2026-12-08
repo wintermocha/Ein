@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { ensurePrivateDirectory } from "../private-directory";
 import type { SessionHealth } from "../herdr/runners";
+import { taskSpecTooLarge } from "./task-spec";
 import { turnResultSchema, unavailableDecision, type TurnRequest, type TurnResult } from "./turn-contract";
 
 export class TurnError extends Error {
@@ -15,6 +16,11 @@ export class TurnError extends Error {
 export class SessionLostError extends TurnError {
   constructor() { super("The reserved session disappeared before publishing its result. Check the original work before retrying."); }
 }
+
+/** A result over a published size limit. Its message is fixed text that names the limit. */
+export class TurnLimitError extends TurnError {}
+
+export const TURN_RESULT_MAX_BYTES = 256 * 1024;
 const positiveId = z.number().int().positive();
 const resultEnvelope = z.strictObject({ jobId: positiveId, attempt: positiveId, result: turnResultSchema });
 const claimSchema = z.strictObject({
@@ -28,7 +34,7 @@ function hasCode(error: unknown, code: string) {
 }
 
 /** Never follow a link, block on a pipe or allocate based on an untrusted file size. */
-function readJson(path: string, limit: number): unknown {
+function readJson(path: string, limit: number, tooLarge?: string): unknown {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -39,7 +45,7 @@ function readJson(path: string, limit: number): unknown {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > limit) {
-      throw new TurnError("Invalid turn file type or size.");
+      throw stat.isFile() && stat.size > limit && tooLarge ? new TurnLimitError(tooLarge) : new TurnError("Invalid turn file type or size.");
     }
     const bytes = Buffer.alloc(stat.size + 1);
     const size = readSync(fd, bytes, 0, bytes.length, 0);
@@ -144,9 +150,10 @@ export function turnFiles(root: string, request: TurnRequest) {
 }
 
 export function readTurnResult(path: string, request: TurnRequest): TurnResult | undefined {
-  const raw = readJson(path, 256 * 1024);
+  const raw = readJson(path, TURN_RESULT_MAX_BYTES, `The turn result file exceeds ${TURN_RESULT_MAX_BYTES / 1024} KiB.`);
   if (raw === undefined) return;
   const parsed = resultEnvelope.safeParse(raw);
+  if (!parsed.success && parsed.error.issues.some(issue => issue.message === taskSpecTooLarge)) throw new TurnLimitError(taskSpecTooLarge);
   if (!parsed.success || parsed.data.jobId !== request.jobId || parsed.data.attempt !== request.attempt) {
     throw new TurnError("Unexpected turn result or attempt.");
   }

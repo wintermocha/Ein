@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { AttachedInbox } from "../src/slack/attached-inbox";
 import { DeliveryStore } from "../src/slack/delivery-store";
-import { taskSpec } from "../src/orchestrator/task-spec";
+import { storedTaskSpec, taskSpec, taskSpecTooLarge } from "../src/orchestrator/task-spec";
 
 const spec = taskSpec.parse({ goal: "Check the report", criteria: ["Supported by the report"] });
 
@@ -42,6 +42,25 @@ test("upgrade and restart preserve both pre-existing tasks and the main model of
   expect(first.main).toEqual(main);
   reopened.tasks.retry(first, "try again");
   expect(reopened.tasks.claim()?.main).toEqual(main);
+});
+
+test("a task stored before the specification byte budget is still claimed, re-delegated and escalated without blocking the queue", () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const longest = "가".repeat(4000);
+  const legacy = { goal: longest, criteria: Array(6).fill(longest) };
+  expect(taskSpec.safeParse(legacy).error?.issues.map(issue => issue.message)).toEqual([taskSpecTooLarge]);
+  const stored = storedTaskSpec.parse(legacy);
+  const receipt = request(inbox, "legacy");
+  const id = inbox.tasks.delegate(receipt, stored, "/", "codex");
+  const next = request(inbox, "next");
+  inbox.tasks.delegate(next, spec, "/", "codex");
+  const claimed = inbox.tasks.claim()!;
+  expect(claimed).toMatchObject({ id, receipt, spec: { goal: longest, criteria: legacy.criteria } });
+  expect(inbox.tasks.delegate(receipt, stored, "/", "codex")).toBe(id);
+  expect(inbox.tasks.claim()?.receipt).toBe(next);
+  inbox.tasks.escalate(id, claimed.attempt, "needs a decision");
+  expect(inbox.claim(true)?.text).toContain(id);
 });
 
 test("interruption hands a new receipt to the lead after its current turn, preserving the original outbox identity", () => {

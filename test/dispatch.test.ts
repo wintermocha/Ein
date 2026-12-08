@@ -250,12 +250,14 @@ test.each(["running", "clarification"])("disabling verification sends a %s plan 
 
 test("operator holds identify missing runner and timeout without persisting untrusted error text", async () => {
   const { RunnerError } = await import("../src/herdr/runners");
-  const { SessionLostError, TurnError } = await import("../src/orchestrator/turn-files");
+  const { SessionLostError, TurnError, TurnLimitError } = await import("../src/orchestrator/turn-files");
+  const { taskSpecTooLarge } = await import("../src/orchestrator/task-spec");
   const issues = [
     new RunnerError("Missing executable on PATH: omo."),
     new TurnError("Turn result timed out; prompt delivery may already have occurred."),
     new Error("caller pasted SECRET-BEARER-DATA"),
     new RunnerError("private history SECRET-BEARER-DATA"),
+    new TurnLimitError(taskSpecTooLarge),
     new SessionLostError(),
   ];
   const h = createHarness(async req => { throw issues[req.jobId - 1]; });
@@ -266,6 +268,7 @@ test("operator holds identify missing runner and timeout without persisting untr
     expect(reasons[0]).toContain("omo");
     expect(reasons[0]).toContain("PATH");
     expect(reasons[1]).toContain("timed out");
+    expect(reasons[4]).toBe(taskSpecTooLarge);
     expect(reasons.at(-1)).toContain("disappeared");
     expect(reasons.every(reason => reason && !reason.includes("SECRET"))).toBe(true);
     expect(h.settle()).toHaveLength(0);

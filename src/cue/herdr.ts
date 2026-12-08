@@ -427,6 +427,9 @@ export async function createHerdrPaneEditor(target: HerdrTarget, signal?: AbortS
     try {
       await verify(stop);
       if (frame) {
+        // Without a visible row closing the composer, input past its end could not be seen,
+        // so neither another write nor a submit may proceed.
+        if (lastRow + 1 >= frame.height) throw changedComposer();
         const now = await observe(stop);
         if (!now || !sameComposer(frame, now, firstRow, lastRow)) throw changedComposer();
       } else if (await visible(stop) !== screen) throw changedComposer();
@@ -451,9 +454,12 @@ export async function createHerdrPaneEditor(target: HerdrTarget, signal?: AbortS
         || graphemes(next + suffix).length !== following.length + graphemes(suffix).length)) {
       throw changedComposer();
     }
-    // The row closing the composer must be visible, or the write's echo could not be confirmed.
+    // guard() confirmed that the row closing the composer is visible; its echo check needs it.
     const closing = frame?.rows[lastRow + 1];
-    if (closing === undefined) throw changedComposer();
+    if (closing === undefined) {
+      closed = true;
+      throw changedComposer();
+    }
     const payload = "\x7f".repeat(remove) + (insert ? "\x1b[200~" + insert + "\x1b[201~" : "");
     // When a write may have reached the PTY, seal the editor until an echo
     // confirms its new span. Never replay a failed write, including on cancel.

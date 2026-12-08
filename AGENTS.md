@@ -46,7 +46,8 @@ flowchart LR
     HERDR -->|"세션 제어 · 프롬프트"| AGENT["에이전트 세션<br/>(Claude · Codex · OMO · AGY)"]
     CUE["src/cue/<br/>(음성 입력 Cue)"] -->|"전사문 pane 입력"| AGENT
     MEM["src/memory/<br/>(서브프로세스)"] -->|"CLI · JSON"| SNIFFER["sniffer/<br/>(Go 장기 기억 엔진)"]
-    AGENT -->|"Hook 자동 회상 · 저장"| SNIFFER
+    AGENT <-->|"Hook 자동 회상 (읽기 전용)"| SNIFFER
+    AGENT -->|"명시적 저장·승격 요청"| SNIFFER
     SNIFFER <-->|"Markdown · revision 검증"| GIT[("로컬 Git 기억 저장소")]
 ```
 

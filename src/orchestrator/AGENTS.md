@@ -10,17 +10,20 @@ Slack 요청을 메인 에이전트 세션 턴으로 넘겨 처리하고, 위임
 
 ```mermaid
 flowchart TD
-    DISP["Dispatcher<br/>(dispatch.ts · 큐 배정)"] -->|"메인 세션 턴"| TURN["createRunTurn<br/>(agent-turn.ts · HerdrRunner)"]
+    DISP["Dispatcher<br/>(dispatch.ts · 오케스트레이션)"] -->|"메인 세션 턴"| TURN["createRunTurn<br/>(agent-turn.ts · HerdrRunner)"]
     TURN -->|"비공개 결과 파일 검증"| TFILE["turn-files.ts<br/>(권한 · 심볼릭 링크 검사)"]
     TFILE -->|"성공 시 회신 등록"| DELIV["DeliveryStore"]
     TURN -.->|"세션·결과 불확실"| HOLD["holdReason<br/>(fail-closed 보류)"]
 
-    DISP -->|"위임 작업"| SPEC["taskSpec · TaskScheduler<br/>(스펙 검증 · 예산·제어)"]
-    SPEC --> RUNNER["task-runner.ts"]
-    RUNNER -->|"명령 검사 · 승인"| CMD["task-command-check<br/>command-approvals · sandbox"]
-    RUNNER -->|"격리 git-worktree 실행"| WORKER["runWorker<br/>(worker-task.ts → finalReply)"]
-    WORKER -->|"정성 기준(criteria) 있을 때"| VERIFY["읽기 전용 검수<br/>(job-verification · verification-*)"]
-    VERIFY -->|"판정 통과"| DELIV
+    DISP -->|"오케스트레이션 위임<br/>(명령 승인 미지원)"| JVER["JobVerification<br/>(job-verification.ts)"]
+    ATTACH["attached 위임<br/>(VerificationStore · TaskScheduler · taskSpec)"] -->|"명령 승인 지원<br/>(CommandApprovals)"| RUNNER["task-runner.ts<br/>(TaskRunner)"]
+    JVER --> RUNNER
+
+    RUNNER -->|"read(job:): 원 폴더<br/>write·attached: worktree·스냅샷"| WORKER["runWorker<br/>(worker-task.ts → finalReply)"]
+    WORKER -->|"완료 후 reviewWorkspace"| CHECKS["결정적 검사 (checks)<br/>파일 검사 · attached 명령 검사"]
+    CHECKS -->|"criteria 있음"| VERIFY["읽기 전용 모델 검수<br/>(this.review)"]
+    CHECKS -->|"criteria 없음 · 스냅샷 일치"| DELIV
+    VERIFY -->|"통과 · 스냅샷 일치"| DELIV
 ```
 
 ```text

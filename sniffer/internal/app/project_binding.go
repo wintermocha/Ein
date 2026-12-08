@@ -132,11 +132,12 @@ func (a app) projectSnapshot(ctx context.Context, b projectBinding, register boo
 	}
 	var snap model.Snapshot
 	switch {
-	case !c.EinProject(b.id) || os.Getenv("EIN_SNIFFER_ROLE") == "memory-agent":
+	case !c.EinProject(b.id):
 		snap, err = a.st().Snapshot(ctx)
-	case register:
+	case register && os.Getenv("EIN_SNIFFER_ROLE") != "memory-agent":
 		snap, err = a.st().EinProjectSnapshot(ctx, b.id)
 	default:
+		// The memory agent never registers, but reads the same view as the session it serves.
 		snap, err = a.st().EinProjectView(ctx, b.id)
 	}
 	if err != nil {

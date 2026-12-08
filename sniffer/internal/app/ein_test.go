@@ -56,6 +56,26 @@ func TestEinProjectSharedByBridgeAndTerminal(t *testing.T) {
 	if _, err := bridgeCall(t, p, "tool", bridgeInput{Binding: early, Name: "memory_search", Arguments: json.RawMessage(`{"query":"port"}`)}); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("native reader before registration", func(t *testing.T) {
+		runtime := t.TempDir()
+		t.Chdir(runtime)
+		t.Setenv("EIN_SNIFFER_ROLE", "memory-agent")
+		t.Setenv(expectedProjectEnv, "app")
+		file := filepath.Join(runtime, "request.json")
+		if err := os.WriteFile(file, []byte(`{"request_id":"before-save"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		rpc := strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`,
+			`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"port"}}}`,
+		}, "\n")
+		var out bytes.Buffer
+		args := []string{"--home", p.Home, "mcp", "--role", "agent-reader", "--project", "app", "--context-file", file, "--workspace", child}
+		if err := Run(args, strings.NewReader(rpc), &out, io.Discard); err != nil || !strings.Contains(out.String(), `"isError":false`) {
+			t.Fatalf("native reader before registration: %s %v", out.String(), err)
+		}
+	})
 	if _, err := os.Stat(filepath.Join(p.Store, ".git")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("lookup initialized the store: %v", err)
 	}

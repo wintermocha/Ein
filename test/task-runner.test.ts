@@ -39,7 +39,16 @@ function memoryTask(inbox: AttachedInbox, key: string) {
   return task;
 }
 
-const inputsOf = (prompt: string): unknown => JSON.parse(prompt.split("\n").at(-1)!);
+const inputsOf = (prompt: string): Record<string, unknown> => JSON.parse(prompt.split("\n").at(-1)!);
+
+function fakeSessions(prompts: Partial<Record<"task" | "verification", string>>) {
+  return spyOn(workers, "runWorker").mockImplementation(async ({ purpose, task: prompt }) => {
+    prompts[purpose] = prompt;
+    return purpose === "task" ? JSON.stringify({ reply: "We chose blue-green.", evidence: ["no project memory was available"] })
+      : JSON.stringify({ decision: "escalate", feedback: "Project memory could not be read.",
+        findings: [{ criterion: 0, met: false, evidence: "memoryStatus is unavailable" }] });
+  });
+}
 
 test.each(["missing", "failing"] as const)("a %s Sniffer lookup still runs the worker and verifier without memory", async mode => {
   rmSync(sniffer, { force: true });
@@ -48,12 +57,7 @@ test.each(["missing", "failing"] as const)("a %s Sniffer lookup still runs the w
   const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
   const task = memoryTask(inbox, mode);
   const prompts: Partial<Record<"task" | "verification", string>> = {};
-  using runs = spyOn(workers, "runWorker").mockImplementation(async ({ purpose, task: prompt }) => {
-    prompts[purpose] = prompt;
-    return purpose === "task" ? JSON.stringify({ reply: "We chose blue-green.", evidence: ["no project memory was available"] })
-      : JSON.stringify({ decision: "escalate", feedback: "Project memory could not be read.",
-        findings: [{ criterion: 0, met: false, evidence: "memoryStatus is unavailable" }] });
-  });
+  using runs = fakeSessions(prompts);
   using escalations = spyOn(inbox.tasks, "escalate");
   await new TaskRunner(inbox.tasks, config, () => {}, new AbortController().signal, { runner: "codex" }).run(task);
   expect(runs).toHaveBeenCalledTimes(2);
@@ -64,6 +68,24 @@ test.each(["missing", "failing"] as const)("a %s Sniffer lookup still runs the w
   const [, , reason, evidence] = escalations.mock.calls[0]!;
   expect(reason).toBe("Project memory could not be read.");
   expect(evidence).not.toHaveProperty("memoryHash");
+});
+
+test("a successful Sniffer lookup passes the memory to both sessions without an unavailable status", async () => {
+  writeFileSync(sniffer, "#!/bin/sh\necho 'We chose blue-green in March.'\n", { mode: 0o700 });
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const task = memoryTask(inbox, "found");
+  const prompts: Partial<Record<"task" | "verification", string>> = {};
+  using runs = fakeSessions(prompts);
+  using escalations = spyOn(inbox.tasks, "escalate");
+  await new TaskRunner(inbox.tasks, config, () => {}, new AbortController().signal, { runner: "codex" }).run(task);
+  expect(runs).toHaveBeenCalledTimes(2);
+  for (const prompt of [prompts.task, prompts.verification]) {
+    const given = inputsOf(prompt ?? "");
+    expect(given.memory).toContain("We chose blue-green in March.");
+    expect(given).not.toHaveProperty("memoryStatus");
+  }
+  expect(escalations.mock.calls[0]?.[3]).toHaveProperty("memoryHash");
 });
 
 test("cancelling the task during the Sniffer lookup starts no worker", async () => {

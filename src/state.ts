@@ -217,21 +217,13 @@ export class ReceiverState {
     })();
   }
 
-  failVoice(id: number, notice: string): {
-    readonly eventKey: string;
-    readonly channel: string;
-    readonly threadTs: string;
-    readonly text: string;
-  } | undefined {
-    return this.#db.transaction(() => {
+  /** The notice commits with the failure, so the sender retries or confirms it after any restart. */
+  failVoice(id: number, notice: string): void {
+    this.#db.transaction(() => {
       const row = this.voice.getPending(id);
-      if (!row) return undefined;
+      if (!row) return;
       this.voice.markFailed(id, notice);
-      if (this.mode !== "listen") {
-        this.jobs.queueDelivery("voice-error:" + row.eventKey, "voice:" + row.id, row.channel, row.threadTs, notice);
-        return undefined;
-      }
-      return { eventKey: row.eventKey, channel: row.channel, threadTs: row.threadTs, text: notice };
+      this.jobs.queueDelivery("voice-error:" + row.eventKey, "voice:" + row.id, row.channel, row.threadTs, notice);
     })();
   }
 

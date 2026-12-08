@@ -3,7 +3,6 @@ import { chmod, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { KyInstance } from "ky";
 import type { Config } from "../config";
 import { loadVoiceConfig, expandPath } from "../cue/config";
 import { addVoiceHomebrewPath } from "../cue/dependencies";
@@ -12,7 +11,6 @@ import { transcribe, type SttConfig, type TranscribeOptions } from "../cue/stt";
 import { redactCredentials } from "../redaction";
 import type { ReceiverState } from "../state";
 import type { AudioAttachment } from "./routing";
-import { postDelivery } from "./sender-http";
 
 export const DEFAULT_SLACK_VOICE_MAX_BYTES = 25_000_000;
 export const DEFAULT_SLACK_VOICE_MAX_SECONDS = 120;
@@ -41,23 +39,14 @@ export type AudioConverter = (input: {
   readonly signal: AbortSignal;
 }) => Promise<void>;
 
-export type VoiceFailureNotice = {
-  readonly eventKey: string;
-  readonly channel: string;
-  readonly threadTs: string;
-  readonly text: string;
-};
-
 export type SlackVoiceDependencies = {
   readonly botToken: string;
   readonly signal: AbortSignal;
   readonly fetch?: typeof globalThis.fetch | undefined;
-  readonly http?: KyInstance | undefined;
   readonly transcribe?: ((audioPath: string, config: SttConfig, options?: TranscribeOptions) => Promise<string>) | undefined;
   readonly convertAudio?: AudioConverter | undefined;
   readonly tempRoot?: string | undefined;
   readonly onDelivered?: (() => void) | undefined;
-  readonly onFailureNotice?: ((notice: VoiceFailureNotice) => Promise<void> | void) | undefined;
 };
 
 type DownloadOptions = {
@@ -390,7 +379,7 @@ export async function resolveSlackWhisperConfig(config: Config): Promise<{
 export async function transcribeSlackFiles(
   files: readonly AudioAttachment[],
   config: Config,
-  deps: Omit<SlackVoiceDependencies, "botToken" | "onDelivered" | "onFailureNotice"> & { readonly botToken: string },
+  deps: Omit<SlackVoiceDependencies, "botToken" | "onDelivered"> & { readonly botToken: string },
 ): Promise<string> {
   if (!files.length) throw new SlackVoiceError("전사할 오디오 첨부 파일이 없습니다.");
   if (files.length > MAX_AUDIO_FILES_PER_MESSAGE) {
@@ -524,30 +513,8 @@ export async function processSlackVoice(
       }
     } catch (error) {
       if (signal.aborted) return;
-      const notice = formatVoiceFailure(error);
-      const directNotice = state.failVoice(work.id, notice);
-      if (directNotice) {
-        if (deps.onFailureNotice) {
-          await deps.onFailureNotice(directNotice);
-        } else {
-          const outcome = await postDelivery(
-            { botUser: config.botUser, botToken: deps.botToken, signal, ...(deps.http ? { http: deps.http } : {}) },
-            {
-              id: "voice-error:" + directNotice.eventKey,
-              channel: directNotice.channel,
-              threadTs: directNotice.threadTs,
-              text: directNotice.text,
-              mode: "send",
-              createdAt: Date.now(),
-            },
-          );
-          if (outcome.kind === "held") {
-            console.error(`Ein: voice failure notice held (${outcome.reason})`);
-          }
-        }
-      } else {
-        deps.onDelivered?.();
-      }
+      state.failVoice(work.id, formatVoiceFailure(error));
+      deps.onDelivered?.();
     }
   }
 }

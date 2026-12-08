@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -837,8 +838,39 @@ func (s *Store) recoverLocked(ctx context.Context, requestID string) (Result, er
 }
 func sameFile(a, b []byte) bool { return (a == nil) == (b == nil) && bytes.Equal(a, b) }
 
-// EinProjectSnapshot materializes only the selected project. The existing
-// registry owns its ancestry, including groups configured before Slack.
+func einProjectScope(id string) model.Scope {
+	return model.Scope{ID: "project:" + id, Kind: "project", Parent: "global"}
+}
+
+// EinProjectView reads the selected project without initializing the store or
+// registering its scope. Until an explicit write registers it, the project is
+// viewed directly under global, where EinProjectSnapshot would add it.
+func (s *Store) EinProjectView(ctx context.Context, id string) (model.Snapshot, error) {
+	snap, err := s.Snapshot(ctx)
+	if err != nil {
+		if !s.uninitialized() {
+			return snap, err
+		}
+		snap = model.Snapshot{Registry: initialRegistry()}
+	}
+	scope := einProjectScope(id)
+	if !slices.ContainsFunc(snap.Registry.Scopes, func(c model.Scope) bool { return c.ID == scope.ID }) {
+		snap.Registry.Scopes = append(slices.Clone(snap.Registry.Scopes), scope)
+	}
+	return snap, nil
+}
+
+// uninitialized reports a valid store location that Init has not populated yet.
+func (s *Store) uninitialized() bool {
+	if s.paths() != nil {
+		return false
+	}
+	entries, err := os.ReadDir(s.root)
+	return errors.Is(err, os.ErrNotExist) || (err == nil && len(entries) == 0)
+}
+
+// EinProjectSnapshot materializes only the selected project before an explicit
+// write. The existing registry owns its ancestry, including groups configured before Slack.
 func (s *Store) EinProjectSnapshot(ctx context.Context, id string) (model.Snapshot, error) {
 	snap, err := s.Snapshot(ctx)
 	if err != nil {
@@ -850,7 +882,7 @@ func (s *Store) EinProjectSnapshot(ctx context.Context, id string) (model.Snapsh
 			return snap, err
 		}
 	}
-	scope := model.Scope{ID: "project:" + id, Kind: "project", Parent: "global"}
+	scope := einProjectScope(id)
 	if _, err := model.Ancestors(snap.Registry, scope.ID); err == nil {
 		return snap, nil
 	}

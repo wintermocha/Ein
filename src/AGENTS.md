@@ -60,7 +60,7 @@ src/
 | Sniffer 호출·환경 변수 | `memory/sniffer.ts` | `snifferEnvironment`, `$EIN_HOME/bin/sniffer` |
 | Claude·Codex·agy 대화 기록 검색 | `memory/source-*.ts`, `memory/history.ts` | `ein history search` |
 | 온보딩·Slack DM 연결 | `setup/setup.ts`, `setup/slack.ts` | 매니페스트 `setup/slack-manifest.json` |
-| 프로젝트 연결·폴더 바인딩 | `setup/project-connect.ts`, `setup/folders.ts` | `project-connect.ts`는 `SetupStore`로 `config.json`을 갱신하고 `folders.ts`에서는 `directory`만 가져온다. Sniffer JSON 호출 헬퍼 `snifferJSON`은 `folders.ts`에 정의되어 `folders.ts`(폴더 inspect·bind), `setup/memory.ts`, `memory/history.ts`가 함께 쓴다 |
+| 프로젝트 연결·폴더 바인딩 | `setup/project-connect.ts`, `setup/folders.ts` | `project-connect.ts`는 `SetupStore`로 `config.json`을 갱신하고 `folders.ts`에서는 `directory`만 가져온다. Sniffer JSON 호출 헬퍼는 `folders.ts`에 정의된다. 동기 `snifferJSON`은 `folders.ts`(폴더 inspect·bind)와 `setup/memory.ts`가, 시간 제한과 취소가 있는 `snifferJSONWithin`은 `memory/history.ts`와 `inspectFolderWithin`(Cue 용어 범위 조회)이 쓴다 |
 | 토큰 마스킹 | `redaction.ts` (`redactCredentials`) | 로그·오류 출력 전에 적용 |
 
 ## 관례

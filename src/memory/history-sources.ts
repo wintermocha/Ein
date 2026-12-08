@@ -3,8 +3,9 @@ import { readClaude } from "./source-claude";
 import { readCodex } from "./source-codex";
 import { claudeHome, codexHome, safeSourceText, type SourceItem } from "./sources";
 
-export async function readHistory(tool: "codex" | "claude"): Promise<SourceItem[]> {
-  const items = await (tool === "codex" ? readCodex : readClaude)([], "conversation");
+export async function readHistory(tool: "codex" | "claude", matches?: (body: string) => boolean): Promise<SourceItem[]> {
+  // Scan all attribution evidence, but retain only matching bodies until it is complete.
+  const items = await (tool === "codex" ? readCodex : readClaude)([], "conversation", matches);
   const home = tool === "codex" ? codexHome() : claudeHome();
   const journal = join(home, "history.jsonl") + "#";
   const turns = join(home, "thread_history_1.sqlite") + "#";

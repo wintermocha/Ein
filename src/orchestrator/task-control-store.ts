@@ -222,18 +222,20 @@ export abstract class TaskControlStore extends VerificationLedger {
     this.deliveries.queueDelivery(key, this.session, dest.channel, dest.threadTs, text);
   }
 
-  matchingTasks(channel: string, threadTs: string | null, action: string, eventTs?: string): string[] {
+  /** With `anyPhase`, only ownership is checked; the caller decides the transition when the command runs. */
+  matchingTasks(channel: string, threadTs: string | null, action: string, eventTs?: string, anyPhase = false): string[] {
     const phases = phasesByAction.get(action);
     if (!phases) return [];
     const rows = this.db.query<{id: string; messageTs: string | null; slackTs: string | null},
-      [string, string, string, string | null, string | null, string | null, string | null, ...string[]]>(`SELECT t.id, i.messageTs, q.slackTs
+      [string, string, string, string | null, string | null, string | null, string | null, number, ...string[]]>(`SELECT t.id, i.messageTs, q.slackTs
       FROM verified_tasks t JOIN attached_inbox i ON i.receipt = t.receipt AND i.session = t.session
       LEFT JOIN slack_deliveries q ON q.id = 'task-confirm:' || t.id
       LEFT JOIN command_requests r ON ? = 'cancel' AND r.task = t.id AND r.decision = 'waiting'
       LEFT JOIN slack_deliveries prompt ON prompt.id = 'check-approval:' || r.id
       WHERE t.session = ? AND i.channel = ? AND (i.threadTs IS ? OR (i.threadTs IS NULL
         AND (i.messageTs = ? OR q.slackTs = ? OR prompt.slackTs = ?)))
-      AND t.phase IN (${phases.map(() => "?").join(",")}) ORDER BY t.rowid`).all(action, this.session, channel, threadTs, threadTs, threadTs, threadTs, ...phases);
+      AND (? = 1 OR t.phase IN (${phases.map(() => "?").join(",")})) ORDER BY t.rowid`)
+      .all(action, this.session, channel, threadTs, threadTs, threadTs, threadTs, Number(anyPhase), ...phases);
     return rows.filter(row => {
       if (eventTs && row.messageTs && compareSlackTs(eventTs, row.messageTs) <= 0) return false;
       return action !== "confirm" || (row.slackTs !== null && eventTs !== undefined && compareSlackTs(eventTs, row.slackTs) > 0);

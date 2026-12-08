@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ky from "ky";
 import type { Config } from "../src/config";
+import { deliverNext } from "../src/slack/sender";
 import { processSlackVoice } from "../src/slack/voice-worker";
 import { ReceiverState } from "../src/state";
 
@@ -453,8 +455,11 @@ echo "로컬 위스퍼 전사 성공"
     expect(emptyNotice?.text).not.toMatch(/[\r\n]/);
     state.jobs.settleDelivery(emptyNotice!.id, { kind: "sent", ts: "1730000050.000003" });
 
-    // Listen mode calls onFailureNotice with safe single-line message when Whisper fails.
-    const listenState = openState("listen");
+    // Listen mode queues the same safe notice with the failure, so a restart still delivers it.
+    const listenPath = join(dir, "listen-failure.sqlite");
+    const listenState = openState("listen", listenPath);
+    // A delivery an earlier `slack connect` left unsent in the same database, such as an approval prompt.
+    listenState.jobs.queueDelivery("attached-ask:left", "attached:left", "DDM", "1730000040.000001", "LEFTOVER-APPROVAL");
     listenState.consume({
       type: "message",
       channel: "DDM",
@@ -463,7 +468,6 @@ echo "로컬 위스퍼 전사 성공"
       text: "",
       files: [{ name: "err.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/err.wav" }],
     }, baseConfig);
-    const notices: Array<{ channel: string; threadTs: string; text: string }> = [];
     await processSlackVoice(listenState, baseConfig, {
       botToken: "xoxb-secret-abc",
       signal: AbortSignal.timeout(5000),
@@ -472,17 +476,42 @@ echo "로컬 위스퍼 전사 성공"
       transcribe: async () => {
         throw new Error("whisper-cli crashed\nwith Bearer secret-123 at /private/path");
       },
-      onFailureNotice: (notice) => { notices.push(notice); },
     });
     const outboxLines: string[] = [];
     listenState.drain(line => outboxLines.push(line));
     expect(outboxLines).toEqual([]);
-    expect(notices).toHaveLength(1);
-    expect(notices[0]?.channel).toBe("DDM");
-    expect(notices[0]?.threadTs).toBe("1730000051.000001");
-    expect(notices[0]?.text).not.toMatch(/[\r\n]/);
-    expect(notices[0]?.text).not.toContain("/private/path");
-    expect(notices[0]?.text).not.toContain("secret-123");
+    listenState.close();
+
+    const restarted = openState("listen", listenPath);
+    const posts: string[] = [];
+    const bodies: string[] = [];
+    const http = ky.create({
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        posts.push(new URL(request.url).pathname);
+        bodies.push(await request.text());
+        return Response.json({ ok: false, error: "ratelimited" }, { status: 429, headers: { "retry-after": "30" } });
+      },
+    });
+    const before = Date.now();
+    expect(await deliverNext({ queue: restarted.voiceNotices, botUser: baseConfig.botUser, botToken: "xoxb-secret-abc",
+      signal: AbortSignal.timeout(5000), http })).toBe(true);
+    expect(posts).toEqual(["/api/chat.postMessage"]);
+    expect(bodies[0]).toContain("1730000051.000001");
+    expect(bodies[0]).not.toContain("LEFTOVER");
+    // After 429 the notice waits for the requested time instead of being dropped.
+    expect(restarted.voiceNotices.claimDelivery(before + 1_000)).toBeNull();
+    const notice = restarted.voiceNotices.claimDelivery(before + 31_000);
+    expect(notice?.channel).toBe("DDM");
+    expect(notice?.threadTs).toBe("1730000051.000001");
+    expect(notice?.text).toContain("음성 전사에 실패했습니다:");
+    expect(notice?.text).not.toMatch(/[\r\n]/);
+    expect(notice?.text).not.toContain("/private/path");
+    expect(notice?.text).not.toContain("secret-123");
+    restarted.voiceNotices.settleDelivery(notice!.id, { kind: "sent", ts: "1730000051.000002" });
+    // The earlier mode's delivery stays queued for its own sender.
+    expect(restarted.voiceNotices.claimDelivery(before + 31_000)).toBeNull();
+    expect(restarted.jobs.claimDelivery(before + 31_000)?.id).toBe("attached-ask:left");
     expect(readdirSync(tempRoot)).toEqual([]);
   });
 

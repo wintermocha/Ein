@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { JobQueue } from "./orchestrator/job-queue";
 import { AttachedInbox } from "./slack/attached-inbox";
 import type { ChoiceStore } from "./slack/choice-store";
+import type { DeliveryStore } from "./slack/delivery-store";
 import { BookmarkStore, type BookmarkPolicy } from "./slack/bookmark-store";
 import { jobCorrectionCommand } from "./slack/job-correction-command";
 import { TaskCommands } from "./slack/task-commands";
@@ -30,6 +31,8 @@ const schema = `
   CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, line TEXT);
   CREATE INDEX IF NOT EXISTS pending ON outbox(id) WHERE line IS NOT NULL;
 `;
+
+const voiceNoticePrefix = "voice-error:";
 
 export class ReceiverState {
   readonly #db: Database;
@@ -217,21 +220,22 @@ export class ReceiverState {
     })();
   }
 
-  failVoice(id: number, notice: string): {
-    readonly eventKey: string;
-    readonly channel: string;
-    readonly threadTs: string;
-    readonly text: string;
-  } | undefined {
-    return this.#db.transaction(() => {
+  /**
+   * listen mode has no orchestrator or session to answer choices, so its sender takes only voice-failure
+   * notices. Deliveries another mode left in the same database wait for that mode's sender.
+   */
+  readonly voiceNotices: Pick<DeliveryStore, "claimDelivery" | "settleDelivery"> = {
+    claimDelivery: nowMs => this.jobs.claimDelivery(nowMs, voiceNoticePrefix),
+    settleDelivery: (id, result) => this.jobs.settleDelivery(id, result),
+  };
+
+  /** The notice commits with the failure, so the sender retries or confirms it after any restart. */
+  failVoice(id: number, notice: string): void {
+    this.#db.transaction(() => {
       const row = this.voice.getPending(id);
-      if (!row) return undefined;
+      if (!row) return;
       this.voice.markFailed(id, notice);
-      if (this.mode !== "listen") {
-        this.jobs.queueDelivery("voice-error:" + row.eventKey, "voice:" + row.id, row.channel, row.threadTs, notice);
-        return undefined;
-      }
-      return { eventKey: row.eventKey, channel: row.channel, threadTs: row.threadTs, text: notice };
+      this.jobs.queueDelivery(voiceNoticePrefix + row.eventKey, "voice:" + row.id, row.channel, row.threadTs, notice);
     })();
   }
 

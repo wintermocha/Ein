@@ -91,8 +91,12 @@ test("F8 keeps the cleaned insertion as a draft and passes only the original pan
     stt: { kind: "command", argv: [executable("stt", 'console.log("아인 큐를 수정해 줘.");')] },
     cleanup: { kind: "command", argv: [cleanup] },
   }));
+  // F8 records only after a saved approval.
+  const home = join(folder, "ein");
+  mkdirSync(join(home, "voice"), { recursive: true });
+  writeFileSync(join(home, "voice", "activation"), "enabled\n");
   const result = await runVoice(["record", "--config", config, "--active-pane"], {
-    HOME: folder, HERDR_ACTIVE_PANE_ID: "w2:p1", HERDR_SOCKET_PATH: join(folder, "test.sock"),
+    HOME: folder, EIN_HOME: home, HERDR_ACTIVE_PANE_ID: "w2:p1", HERDR_SOCKET_PATH: join(folder, "test.sock"),
   });
   expect(result.code).toBe(0);
   const context = readFileSync(join(folder, "context"), "utf8");

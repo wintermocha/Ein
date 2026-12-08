@@ -129,7 +129,7 @@ writer 도구는 `tool.call`이 아니라 **`tool.run` 단계**에서 실행합�
 node --test adapters/claude-mod/hooks/register.test.mjs
 ```
 
-개발 환경의 Node는 TypeScript type stripping을 지원해야 합니다. 실제 mod 런타임에서는 Node나 npm 라이브러리를 로드하지 않으며, 테스트 파일의 `node:test`와 타이머는 테스트 하네스에서만 사용합니다.
+개발 환경의 Node는 TypeScript type stripping을 기본 지원하는 22.18 이상(23.x는 23.6 이상)이어야 합니다. 지원 범위는 저장소 루트 `package.json`의 `engines`, CI가 쓰는 최소 버전은 `.node-version`에 고정하며, 그보다 오래된 Node에서는 테스트가 원인을 알리는 메시지와 함께 실패합니다. 실제 mod 런타임에서는 Node나 npm 라이브러리를 로드하지 않으며, 테스트 파일의 `node:test`와 타이머는 테스트 하네스에서만 사용합니다.
 
 타입 검사는 공식 저장소의 현재 `claude-code.d.ts`를 대상으로 TypeScript `strict`, `noUncheckedIndexedAccess`, `lib:ES2023` 옵션을 적용해 통과했습니다(vendor API 선언을 제품 코드에 복사해 넣지는 않습니다). 이 계약 테스트와 타입 검사는 실제 로그인 세션에서의 동작이나 Haiku 5.5 계정 권한, 실제 회상 품질까지 대신 확인해 주지는 않으므로, 설치된 Claude CLI에서는 아래 순서로 직접 확인해 보세요.
 

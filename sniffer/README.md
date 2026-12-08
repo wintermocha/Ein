@@ -110,7 +110,7 @@ Mac 배포 압축을 푼 최상위 폴더에서 아래 명령을 실행하면 �
 bash sniffer/scripts/demo.sh ./bin/sniffer
 ```
 
-소스 저장소에서 Go 엔진과 Claude 어댑터 테스트를 돌리려면 `sniffer/` 폴더에서 아래 명령을 실행하세요. 두 테스트 모두 모델 계정 없이 실행됩니다.
+소스 저장소에서 Go 엔진과 Claude 어댑터 테스트를 돌리려면 `sniffer/` 폴더에서 아래 명령을 실행하세요. 두 테스트 모두 모델 계정 없이 실행됩니다. Claude 어댑터 테스트는 TypeScript 타입 제거를 기본 지원하는 Node 22.18 이상(23.x는 23.6 이상)이 필요합니다. 지원 범위는 저장소 루트 `package.json`의 `engines`에, CI가 쓰는 최소 버전은 `.node-version`에 고정되어 있습니다.
 
 ```sh
 go test -race ./...

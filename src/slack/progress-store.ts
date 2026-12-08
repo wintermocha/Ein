@@ -198,8 +198,8 @@ export class ProgressStore {
           attempt = COALESCE(?, attempt),
           detail = ?,
           phaseUpdatedAt = ?,
-          statusAttempts = CASE WHEN statusState != 'failed' THEN 0 ELSE statusAttempts END,
-          statusDueAt = CASE WHEN statusState != 'failed' THEN 0 ELSE statusDueAt END
+          statusAttempts = CASE WHEN statusState IN ('failed', 'uncertain') THEN statusAttempts ELSE 0 END,
+          statusDueAt = CASE WHEN statusState IN ('failed', 'uncertain') THEN statusDueAt ELSE 0 END
       WHERE key = ? AND suppressed = 0
     `).run(next.phase, next.attempt ?? null, detail, now, key);
   }

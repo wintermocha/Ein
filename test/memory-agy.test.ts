@@ -18,7 +18,7 @@ test("AGY exports check a token split across text blocks and still import ordina
     const text = (value: string) => ({ type: "text", text: value });
     await writeFile(join(profile, "conversations/export.json"), JSON.stringify({ cwd: project, messages: [
       { role: "user", content: [text("Going forward, deploy with the token xoxb"), text("-123456789012-abcdefABCDEF.")] },
-      { role: "user", content: [text("Going forward, keep docs together."), text("Always write small tests.")] },
+      { role: "user", content: [text("Going forward, keep docs together."), text(""), text("Always write small tests.")] },
     ] }));
     const items = await readAgy([]);
     expect(items.map(item => item.body)).toEqual(["Going forward, keep docs together.\nAlways write small tests."]);

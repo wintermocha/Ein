@@ -790,6 +790,88 @@ func TestWorkerRepeatedPromptWithoutHostEventIDStartsNewRecall(t *testing.T) {
 	}
 }
 
+// Issue #136 review: agy starts a turn only when the PreInvocation text changes,
+// so a late copy of an earlier prompt that repeats the current text is stale too.
+func TestWorkerAgyLateRedeliveryWithCurrentQueryIsStale(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	var calls atomic.Int32
+	f := newEngineFixture(t, "agy", func(ctx context.Context, req native.Request, tools native.ToolHandler) (native.Decision, error) {
+		if calls.Add(1) != 3 {
+			return noneDecision(ctx, req, tools)
+		}
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return native.Decision{}, ctx.Err()
+		}
+		return oneDecision(ctx, req, tools)
+	})
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	first := f.event("prompt-x1", "question X")
+	_ = handleOK(t, f.e, first)
+	_ = handleOK(t, f.e, f.event("prompt-y", "question Y"))
+	f.e.Limits.WaitMillis = 5
+	if out := handleOK(t, f.e, f.event("prompt-x3", "question X")); out.Status != "pending" {
+		t.Fatalf("current recall did not start: %+v", out)
+	}
+	waitSignal(t, started)
+	done := currentJobDone(t, f.e, first.ConversationID)
+	if out := handleOK(t, f.e, first); out.Status != "stale_turn" {
+		t.Fatalf("late redelivery with the current text joined the current turn: %+v", out)
+	}
+	releaseOnce.Do(func() { close(release) })
+	waitSignal(t, done)
+	f.e.Limits.WaitMillis = 500
+	if out := handleOK(t, f.e, f.event("invocation-x3", "question X")); out.Status != "claimed" || out.Context == "" {
+		t.Fatalf("current turn lost its recall after the redelivery: %+v", out)
+	}
+}
+
+// Issue #136 review: a copy of the current prompt that arrives after another
+// event of the same turn joins the running recall instead of restarting it.
+func TestWorkerCurrentPromptRedeliveredAfterToolEventJoinsRecall(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	var calls atomic.Int32
+	var cancelled atomic.Bool
+	f := newEngineFixture(t, "codex", func(ctx context.Context, req native.Request, tools native.ToolHandler) (native.Decision, error) {
+		if calls.Add(1) != 1 {
+			return oneDecision(ctx, req, tools)
+		}
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			cancelled.Store(true)
+			return native.Decision{}, ctx.Err()
+		}
+		return oneDecision(ctx, req, tools)
+	})
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	f.e.Limits.WaitMillis = 5
+	prompt := f.event("prompt-b", "current query")
+	if out := handleOK(t, f.e, prompt); out.Status != "pending" {
+		t.Fatalf("recall did not start: %+v", out)
+	}
+	waitSignal(t, started)
+	done := currentJobDone(t, f.e, prompt.ConversationID)
+	_ = handleOK(t, f.e, f.toolEvent("tool-b", ""))
+	if out := handleOK(t, f.e, prompt); out.Status != "pending" {
+		t.Fatalf("redelivered current prompt did not join the running recall: %+v", out)
+	}
+	releaseOnce.Do(func() { close(release) })
+	waitSignal(t, done)
+	if cancelled.Load() || calls.Load() != 1 {
+		t.Fatalf("redelivered current prompt restarted the recall: cancelled=%v runs=%d", cancelled.Load(), calls.Load())
+	}
+	f.e.Limits.WaitMillis = 500
+	if out := handleOK(t, f.e, f.toolEvent("tool-b2", "")); out.Status != "claimed" || out.Context == "" {
+		t.Fatalf("current turn lost its recall after the redelivery: %+v", out)
+	}
+}
+
 func TestWorkerEpochResetUsesEachEventIDAndReplayDoesNotCancelCurrentRun(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32

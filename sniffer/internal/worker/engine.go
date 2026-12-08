@@ -165,7 +165,9 @@ func (e *Engine) Handle(ctx context.Context, v host.Event) (Response, error) {
 	if v.EventID == s.lastEvent || s.currentPrompt(v.EventID) {
 		isPrompt = false
 	}
-	if isPrompt && s.earlierPrompt(v.EventID) {
+	// Event IDs are unique, so a remembered earlier prompt ID is a late copy from
+	// a past turn even when agy repeats the current text.
+	if s.earlierPrompt(v.EventID) {
 		e.mu.Unlock()
 		return Response{Status: "stale_turn"}, nil
 	}

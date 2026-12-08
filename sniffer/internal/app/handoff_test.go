@@ -17,6 +17,10 @@ type handoffFixture struct {
 func newHandoffFixture(t *testing.T) handoffFixture {
 	t.Helper()
 	base, home := delegationFixture(t)
+	// The fixture repository must not inherit the developer's Git settings, templates or hooks.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_TEMPLATE_DIR", "")
 	t.Setenv("EIN_CONFIG", filepath.Join(base, "ein.json"))
 	t.Setenv(expectedFolderEnv, "")
 	t.Setenv("TEST_EIN_SNIFFER_APP_HELPER", "1")

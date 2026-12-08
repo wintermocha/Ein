@@ -54,7 +54,16 @@ export async function runCommand(argv: string[], options: CommandOptions = {}): 
       if (failure || settled) return;
       failure = error;
       kill("SIGTERM");
-      killTimer = setTimeout(() => kill("SIGKILL"), 250);
+      killTimer = setTimeout(() => {
+        kill("SIGKILL");
+        // A helper outside the process group can keep our pipes open, so "close" may
+        // never arrive. Close our ends and fail instead of waiting on it.
+        killTimer = setTimeout(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          finish(error);
+        }, 250);
+      }, 250);
     };
     const timeout = setTimeout(() => stop(new Error(`${basename(executable)} 실행 시간이 초과되었습니다.`)), timeoutMs);
     const abort = () => stop(new Error("작업이 취소되었습니다."));

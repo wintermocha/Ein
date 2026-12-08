@@ -17,7 +17,7 @@ function workspace(uri: unknown): string | undefined {
 }
 
 const record = z.record(z.string(), z.unknown());
-const textBlock = z.object({type: z.literal("text"), text: z.string()});
+const textBlock = z.object({type: z.literal("text"), text: z.string().min(1)});
 
 function exportedMessages(raw: unknown, path: string, output: SourceItem[], folder?: string, ref = ""): void {
   if (Array.isArray(raw)) {

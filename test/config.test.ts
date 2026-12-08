@@ -183,9 +183,9 @@ function writeToken(path: string, mode: number) {
 function readBotToken(file: string, env: Record<string, string> = {}) {
   const child = Bun.spawnSync([
     process.execPath, "--no-env-file", "-e",
-    'import {PublicSetupError,token} from "./src/config";' +
+    'import {TokenFileError,token} from "./src/config";' +
     'try { console.log(token("bot", process.argv[1])) }' +
-    'catch(e) { console.error(e instanceof PublicSetupError ? "rejected" : "crashed", e.message); process.exitCode=1 }',
+    'catch(e) { console.error(e instanceof TokenFileError ? "rejected" : "unexpected", e.message); process.exitCode=1 }',
     file,
   ], { env: { PATH: folder, ...env }, timeout: 2_000 });
   return { code: child.exitCode, out: child.stdout.toString().trim(), err: child.stderr.toString().trim() };

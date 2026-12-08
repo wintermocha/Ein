@@ -46,13 +46,16 @@ function outsideFences(text: string, visit: (line: string) => string): string {
   }).join("\n");
 }
 
-const attribute = /(\b(?:href|src)=")([^"]+)/g;
+// An HTML attribute value may be double-quoted, single-quoted or unquoted, with spaces around "=".
+const attribute = /(?<=\s)((?:href|src)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
 function mapLinks(document: string, text: string, map: (target: string) => string): string {
   const replace = (_: string, lead: string, target: string) => lead + map(target);
-  if (document.endsWith(".html")) return text.replace(attribute, replace);
+  const replaceAttribute = (_: string, lead: string, double?: string, single?: string, bare?: string) =>
+    double !== undefined ? `${lead}"${map(double)}"` : single !== undefined ? `${lead}'${map(single)}'` : lead + map(bare ?? "");
+  if (document.endsWith(".html")) return text.replace(attribute, replaceAttribute);
   return outsideFences(text, line => line.replace(/^(\s{0,3}\[[^\]]+\]:\s*<?)([^\s>]+)/, replace)
     .split(/(`+[^`]*`+)/).map((part, index) => index % 2 ? part
-      : part.replace(/(\]\(\s*<?)([^)\s>]+)/g, replace).replace(attribute, replace)).join(""));
+      : part.replace(/(\]\(\s*<?)([^)\s>]+)/g, replace).replace(attribute, replaceAttribute)).join(""));
 }
 
 const isLocal = (target: string) => !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target);

@@ -385,6 +385,27 @@ test("a status post whose response was lost is confirmed by a later read instead
   }
 });
 
+test("a phase change while a status post is unconfirmed keeps its read budget and backoff", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ein-progress-phase-"));
+  const run = lostStatusPost(join(dir, "state.sqlite"));
+  try {
+    await run.advance(0);
+    await run.advance(5_000);
+    expect(run.reads()).toHaveLength(1);
+    // The request starts running between two reads of the same unconfirmed post.
+    run.state.inbox!.claim(true);
+    await run.advance(0);
+    expect(run.reads()).toHaveLength(1);
+    expect(run.status()?.statusState).toBe("uncertain");
+    await run.advance(120_000);
+    expect(run.reads()).toHaveLength(2);
+    expect(run.statusPosts()).toHaveLength(1);
+  } finally {
+    run.state.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a status post that history never confirms is held after bounded reads and the final reply is still delivered", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ein-progress-held-"));
   const run = lostStatusPost(join(dir, "state.sqlite"));

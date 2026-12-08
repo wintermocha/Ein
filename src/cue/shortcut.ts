@@ -66,6 +66,11 @@ function validate(binary: string | null, content: string): void {
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }
 
+export function voiceShortcutEnabled(): boolean {
+  const current = readConfig(configPath()) ?? "";
+  return updateBinding(current, false) !== current;
+}
+
 export function checkVoiceShortcut(): void {
   validate(herdrBinary(), updateBinding(readConfig(configPath()) ?? "", true));
 }

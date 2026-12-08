@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const cli = join(import.meta.dir, "../../src/cli.ts");
 let root: string;
@@ -30,14 +30,27 @@ function run(action: string, command = "cue") {
   return Bun.spawnSync([process.execPath, cli, command, action], { env, stdin: Buffer.from("y\n"), stdout: "pipe", stderr: "pipe" });
 }
 
+function pressShortcut() {
+  return Bun.spawnSync([process.execPath, cli, "voice", "record", "--active-pane"], { env, stdin: "ignore", stderr: "pipe", timeout: 10_000 });
+}
+
+// Saving the decision fails after the shortcut is applied while the voice directory is read-only.
+function withReadOnlyDecision<T>(action: () => T): T {
+  chmodSync(dirname(decision), 0o500);
+  try { return action(); }
+  finally { chmodSync(dirname(decision), 0o700); }
+}
+
 test("unattended installation stays pending even with yes on stdin; an opted-out update leaves the shortcut alone", () => {
   expect(run("setup").exitCode).toBe(0);
   expect(existsSync(decision)).toBe(false);
   expect(existsSync(keymap)).toBe(false);
+  const pendingShortcut = pressShortcut();
+  expect(pendingShortcut.exitCode).toBe(1);
+  expect(pendingShortcut.stderr.toString()).toContain("cue enable");
   expect(run("disable").exitCode).toBe(0);
   expect(readFileSync(decision, "utf8").trim()).toBe("disabled");
-  const staleShortcut = Bun.spawnSync([process.execPath, cli, "voice", "record", "--active-pane"],
-    { env, stdin: "ignore", stderr: "pipe" });
+  const staleShortcut = pressShortcut();
   expect(staleShortcut.exitCode).toBe(1);
   expect(staleShortcut.stderr.toString()).toContain("cue enable");
   expect(run("setup").exitCode).toBe(0);
@@ -68,5 +81,40 @@ test("a failed activation keeps the previous decision and an explicit retry can 
   expect(readFileSync(decision, "utf8").trim()).toBe("disabled");
   writeFileSync(config, usable);
   expect(run("enable").exitCode).toBe(0);
+  expect(readFileSync(decision, "utf8").trim()).toBe("enabled");
+});
+
+test("an enable whose decision cannot be saved removes F8 from the file and the running Herdr", () => {
+  const reloads = join(root, "reloads");
+  writeFileSync(join(root, "herdr"), `#!/bin/sh
+case "$1 $2" in
+  'status server') echo '{"running":true}' ;;
+  'server reload-config') if grep -q 'cue record' '${keymap}'; then echo active; else echo restored; fi >> '${reloads}' ;;
+esac
+`);
+  const original = "# personal Herdr configuration\n";
+  writeFileSync(keymap, original);
+  expect(run("disable").exitCode).toBe(0);
+  expect(withReadOnlyDecision(() => run("enable")).exitCode).toBe(1);
+  expect(readFileSync(keymap, "utf8")).toBe(original);
+  expect(readFileSync(reloads, "utf8")).toBe("active\nrestored\n");
+  expect(readFileSync(decision, "utf8").trim()).toBe("disabled");
+  expect(run("enable").exitCode).toBe(0);
+  expect(readFileSync(decision, "utf8").trim()).toBe("enabled");
+});
+
+test("setup removes an F8 that an interrupted change left next to a disabled decision", () => {
+  expect(run("enable").exitCode).toBe(0);
+  writeFileSync(decision, "disabled\n");
+  expect(pressShortcut().exitCode).toBe(1);
+  expect(run("setup").exitCode).toBe(0);
+  expect(readFileSync(keymap, "utf8")).not.toContain("cue record");
+});
+
+test("a disable whose decision cannot be saved keeps F8 together with the enabled decision", () => {
+  expect(run("enable").exitCode).toBe(0);
+  const active = readFileSync(keymap, "utf8");
+  expect(withReadOnlyDecision(() => run("disable")).exitCode).toBe(1);
+  expect(readFileSync(keymap, "utf8")).toBe(active);
   expect(readFileSync(decision, "utf8").trim()).toBe("enabled");
 });

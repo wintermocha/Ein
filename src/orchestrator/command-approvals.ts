@@ -10,7 +10,7 @@ import type { VerificationTask } from "./verification-ledger";
 
 const checkpoint = z.object({
   revision: z.string().min(1), reply: z.string(), workerEvidence: z.array(z.string()),
-  commands: z.array(commandCheck), checks: z.array(checkEvidence), memory: z.string(),
+  commands: z.array(commandCheck), checks: z.array(checkEvidence), memory: z.string(), memoryUnavailable: z.literal(true).optional(),
 });
 export type CommandCheckpoint = z.infer<typeof checkpoint>;
 export type ApprovalAction = "once" | "always" | "deny" | "revoke";

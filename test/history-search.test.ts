@@ -1,0 +1,117 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+function fixture(sniffer: string) {
+  const home = mkdtempSync(join(tmpdir(), "ein-history-"));
+  const env = {
+    HOME: home, PATH: home, EIN_HOME: join(home, "ein"), EIN_CONFIG: join(home, "config.json"),
+    CODEX_HOME: join(home, "codex"), CLAUDE_CONFIG_DIR: join(home, "claude"),
+  };
+  function put(name: string, text: string, mode = 0o600) {
+    const path = join(home, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text, { mode });
+  }
+  put("ein/bin/sniffer", `#!${process.execPath}\n${sniffer}`, 0o700);
+  return {
+    home, put,
+    run(prelude?: string) {
+      const entry = prelude ? ["-e", prelude, "ein"] : ["src/cli.ts"];
+      return Bun.spawnSync([process.execPath, "--no-env-file", ...entry, "history", "search", "--query", "needle"],
+        { env, timeout: 8_000, killSignal: "SIGKILL" });
+    },
+    [Symbol.dispose]() { rmSync(home, { recursive: true, force: true }); },
+  };
+}
+
+const jsonl = (...rows: unknown[]) => rows.map(row => JSON.stringify(row)).join("\n");
+const meta = (id: string, cwd?: string) => ({ type: "session_meta", payload: { id, cwd } });
+const event = (message: string) => ({ type: "event_msg", payload: { type: "user_message", message } });
+const user = (content: string, cwd?: string) => ({ type: "user", cwd, message: { role: "user", content } });
+
+test("history search releases unrelated bodies before the end of each provider scan", () => {
+  using f = fixture('console.log(JSON.stringify({ projectId: "project" }));');
+  const folder = join(f.home, "project"), other = join(f.home, "other");
+  const bodySize = 256 * 1024;
+  for (let i = 0; i < 64; i++) {
+    const name = String(i).padStart(2, "0");
+    const nonmatch = `${name}: ` + "x".repeat(bodySize);
+    f.put(`codex/archived_sessions/${name}.jsonl`, jsonl(meta(name, other), event(nonmatch)));
+    f.put(`claude/projects/other/${name}.jsonl`, jsonl(user(nonmatch, other)));
+  }
+  f.put("codex/archived_sessions/--start.jsonl", jsonl({ probe: "codexStart" }));
+  f.put("codex/history.jsonl", jsonl({ probe: "codexEnd" }, { session_id: "main", cwd: folder, text: "Needle Codex" }));
+  f.put("codex/sessions/main.jsonl", jsonl(meta("main", folder), event("Needle Codex"), event("Needle Codex")));
+  f.put("codex/sessions/response.jsonl", jsonl(meta("response", folder),
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "needle fallback" }] } },
+    event("A nonmatching event still supersedes the response")));
+  f.put("claude/projects/other/--start.jsonl", jsonl({ probe: "claudeStart" }));
+  f.put("claude/projects/other/mixed.jsonl", jsonl(user("needle ambiguous"), user("unrelated", other), user("also unrelated", folder)));
+  f.put("claude/projects/other/valid.jsonl", jsonl(user("Needle Claude", folder)));
+  f.put("claude/history.jsonl", jsonl({ probe: "claudeEnd" }, { sessionId: "valid", project: folder, display: "Needle Claude" }));
+
+  // Force collection at file markers rather than sampling RSS or relying on GC timing.
+  const result = f.run(`
+    import { heapStats } from "bun:jsc";
+    const parse = JSON.parse;
+    JSON.parse = (text, ...args) => {
+      const row = parse(text, ...args);
+      if (row?.probe) {
+        Bun.gc(true);
+        console.error(row.probe + " " + heapStats().heapSize);
+      }
+      return row;
+    };
+    await import("./src/cli");
+  `);
+  expect(result.exitCode).toBe(0);
+  const samples = new Map(result.stderr.toString().trim().split("\n").map(line => {
+    const [label, bytes] = line.split(" ");
+    return [label, Number(bytes)];
+  }));
+  for (const tool of ["codex", "claude"]) {
+    const growth = Number(samples.get(tool + "End")) - Number(samples.get(tool + "Start"));
+    expect(growth, `${tool}: unrelated bodies retained after collection (bytes)`).toBeLessThan(8 * 1024 * 1024);
+  }
+  expect(result.stdout.toString().split("\n").filter(line => line.startsWith("Needle"))).toEqual([
+    "Needle Codex", "Needle Codex", "Needle Claude",
+  ]);
+  expect(result.stdout.toString()).not.toContain("needle fallback");
+  expect(result.stdout.toString()).not.toContain("needle ambiguous");
+});
+
+test("history search kills a stalled scope check, drops its results, and continues", () => {
+  using f = fixture(`
+    import { readFileSync, writeFileSync, writeSync } from "node:fs";
+    import { join } from "node:path";
+    writeSync(1, '{"projectId":"project"}\\n');
+    if (process.argv[4]?.endsWith("/stalled")) {
+      writeFileSync(join(process.env.HOME, "stalled.pid"), String(process.pid));
+      readFileSync(join(process.env.HOME, "block"));
+    }
+  `);
+  expect(Bun.spawnSync(["/usr/bin/mkfifo", join(f.home, "block")]).exitCode).toBe(0);
+  f.put("codex/sessions/a.jsonl", jsonl(meta("stalled", join(f.home, "stalled")), event("needle stalled"), event("needle same folder")));
+  f.put("codex/sessions/b.jsonl", jsonl(meta("healthy", join(f.home, "healthy")), event("needle healthy")));
+  const pidFile = join(f.home, "stalled.pid");
+  try {
+    const result = f.run();
+    expect(existsSync(pidFile)).toBe(true);
+    expect(result.exitCode, "CLI did not finish with the stalled Sniffer").toBe(0);
+    expect(result.stderr.toString()).toBe("");
+    expect(result.stdout.toString()).toContain("needle healthy");
+    expect(result.stdout.toString()).not.toContain("needle stalled");
+    expect(result.stdout.toString()).not.toContain("needle same folder");
+    expect(() => process.kill(Number(readFileSync(pidFile, "utf8")), 0)).toThrow(/ESRCH/);
+  } finally {
+    // On the original code the outer guard kills the CLI, not its Sniffer.
+    if (existsSync(pidFile)) {
+      try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); }
+      catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+      }
+    }
+  }
+}, 12_000);

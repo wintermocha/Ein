@@ -12,7 +12,7 @@ const payloadType = z.record(z.string(), z.unknown());
 const inputParts = z.array(z.object({ type: z.string(), text: z.string().optional() }));
 const scope = (folder?: string) => folder ? { folder, suggestedScope: "project" as const } : {};
 
-async function sessionMessages(file: string, sessions: SessionFolders, roots: Set<string>) {
+async function sessionMessages(file: string, sessions: SessionFolders, roots: Set<string>, matches: (body: string) => boolean) {
   let folder: string | undefined;
   let session: string | undefined;
   const events: SourceItem[] = [];
@@ -48,7 +48,7 @@ async function sessionMessages(file: string, sessions: SessionFolders, roots: Se
     if (!event && (!response || hasEvents)) continue;
     const body = event ? requestText(payload.message) : requestParts(
       inputParts.safeParse(payload.content).data?.flatMap(p => p.type === "input_text" && p.text ? [p.text] : []) ?? []);
-    if (body) (event ? events : messages).push({ tool: "codex", kind: "conversation", ...(folder && { folder }),
+    if (body && matches(body)) (event ? events : messages).push({ tool: "codex", kind: "conversation", ...(folder && { folder }),
       ...(session && { sessionId: session }), source: file + "#" + line, body });
   }
   return hasEvents ? events : messages;
@@ -122,7 +122,7 @@ async function indexedSessions(home: string, roots: Set<string>) {
   return sessions;
 }
 
-async function indexedTurns(home: string, sessions: SessionFolders) {
+async function indexedTurns(home: string, sessions: SessionFolders, matches: (body: string) => boolean) {
   const output: SourceItem[] = [];
   const path = join(home, "thread_history_1.sqlite");
   if (!(await sourceEntries(home)).some(entry => entry.isFile() && entry.name === basename(path))) return output;
@@ -138,7 +138,7 @@ async function indexedTurns(home: string, sessions: SessionFolders) {
       if (item.type !== "userMessage") continue;
       const parts = inputParts.safeParse(item.content).data;
       const body = requestParts(parts?.flatMap(p => p.type === "text" && p.text ? [p.text] : []) ?? []);
-      if (body) output.push({ tool: "codex", kind: "conversation", folder, sessionId: row.thread_id, source: path + "#" + row.thread_id + "/" + row.turn_id, body });
+      if (body && matches(body)) output.push({ tool: "codex", kind: "conversation", folder, sessionId: row.thread_id, source: path + "#" + row.thread_id + "/" + row.turn_id, body });
     }
   } catch (error) {
     if (!(error instanceof SQLiteError)) throw error;
@@ -146,7 +146,8 @@ async function indexedTurns(home: string, sessions: SessionFolders) {
   return output;
 }
 
-export async function readCodex(folders: readonly string[], mode: "all" | "conversation" = "all"): Promise<SourceItem[]> {
+export async function readCodex(folders: readonly string[], mode: "all" | "conversation" = "all",
+  matches = (_body: string) => true): Promise<SourceItem[]> {
   const home = codexHome();
   const roots = new Set(folders.filter(path => absoluteFolder(path)));
   let items: SourceItem[] = [];
@@ -166,7 +167,7 @@ export async function readCodex(folders: readonly string[], mode: "all" | "conve
   const sessions = await indexedSessions(home, roots);
   for (const root of ["sessions", "archived_sessions"]) {
     for await (const file of sourceFiles(join(home, root), ".jsonl", true))
-      for (const item of await sessionMessages(file, sessions, roots)) items.push(item);
+      for (const item of await sessionMessages(file, sessions, roots, matches)) items.push(item);
   }
   const history = join(home, "history.jsonl");
   const journal: SourceItem[] = [];
@@ -177,9 +178,9 @@ export async function readCodex(folders: readonly string[], mode: "all" | "conve
     if (sessionId && "cwd" in row) sessions.observe(sessionId, row.cwd);
     const body = requestText(row.text);
     if (folder) roots.add(folder);
-    if (body) journal.push({ tool: "codex", kind: "conversation", ...(folder && { folder }), ...(sessionId && { sessionId }), source: history + "#" + line, body });
+    if (body && matches(body)) journal.push({ tool: "codex", kind: "conversation", ...(folder && { folder }), ...(sessionId && { sessionId }), source: history + "#" + line, body });
   }
-  items = sessions.locate(items.concat(await indexedTurns(home, sessions), journal));
+  items = sessions.locate(items.concat(await indexedTurns(home, sessions, matches), journal));
   if (mode === "conversation") return items;
   for (const name of ["memories", "memories_v2"]) items = items.concat(await codexMemories(join(home, name), roots));
   for (const folder of new Set([home, ...roots])) {

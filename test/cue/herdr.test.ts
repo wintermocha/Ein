@@ -17,11 +17,14 @@ const stateFile = process.env.VOICE_PANE_STATE;
 if (stateFile) {
   const state = JSON.parse(readFileSync(stateFile, "utf8"));
   const save = () => writeFileSync(stateFile, JSON.stringify(state));
-  const row = "› " + state.left + state.right;
+  // An empty composer shows the agent's placeholder dimmed, as Codex and Claude do.
+  const right = !state.left && state.placeholder ? "\\x1b[0;2m" + state.placeholder + "\\x1b[0m" : state.right;
+  const row = "› " + state.left + right;
   if (cmd[0] === "terminal" && cmd[2] === "observe") {
     const cols = 3 + Bun.stringWidth(state.left);
-    const below = state.next ? "\\x1b[3;1H" + state.next : "";
-    const ansi = "\\x1b[2;1H" + row + below + "\\x1b[2;" + cols + "H\\x1b[?25h\\x1b[?2026l";
+    const at = state.row ?? 2;
+    const below = state.next ? "\\x1b[" + (at + 1) + ";1H" + state.next : "";
+    const ansi = "\\x1b[" + at + ";1H" + row + below + "\\x1b[" + at + ";" + cols + "H\\x1b[?25h\\x1b[?2026l";
     console.log(JSON.stringify({type:"terminal.frame",full:true,encoding:"ansi",width:100,height:4,bytes:Buffer.from(ansi).toString("base64")}));
     process.exit(0);
   }
@@ -283,7 +286,8 @@ test("reports a bounded Herdr error code without including server message", asyn
 function paneState() {
   const path = join(folder, "pane.json");
   env.VOICE_PANE_STATE = path;
-  const save = (left: string, right: string, next?: string) => writeFileSync(path, JSON.stringify({ left, right, next }));
+  const save = (left: string, right: string, next?: string, extra: { row?: number; placeholder?: string } = {}) =>
+    writeFileSync(path, JSON.stringify({ left, right, next, ...extra }));
   save("앞 ", " 뒤");
   return { save, read: () => JSON.parse(readFileSync(path, "utf8")) };
 }
@@ -356,6 +360,42 @@ test("input that wraps past the original right side seals the editor and is neve
   await expect(second.update("기본")).rejects.toThrow();
   await second.cancel();
   expect(pane.read()).toEqual({ left: "앞 기초", right: " 뒤", next: "추가" });
+});
+
+test("a composer whose closing row is not visible is never written or submitted", async () => {
+  const pane = paneState();
+  const open = async () => createHerdrPaneEditor(await captureHerdrTarget({ target: "ein", env }));
+  // The composer sits on the frame's last row, so nothing visibly closes it.
+  pane.save("앞 ", " 뒤", undefined, { row: 4 });
+  const edited = await open();
+  await expect(edited.update("기초")).rejects.toThrow();
+  await expect(edited.commit("기초", "submit")).rejects.toThrow();
+  await edited.cancel();
+  const submitted = await open();
+  await expect(submitted.commit("기초", "submit")).rejects.toThrow();
+  await expect(submitted.commit("기초", "submit")).rejects.toThrow();
+  expect(pane.read()).toEqual({ left: "앞 ", right: " 뒤", row: 4 });
+});
+
+test("a dim placeholder counts as an empty right side, while typed text after the insertion does not", async () => {
+  const pane = paneState();
+  const open = async () => createHerdrPaneEditor(await captureHerdrTarget({ target: "ein", env }));
+  const placeholder = { placeholder: "Ask anything" };
+  pane.save("", "", undefined, placeholder);
+  const editor = await open();
+  await editor.update("기초");
+  await editor.update("기본");
+  expect(pane.read()).toEqual({ left: "기본", right: "", ...placeholder });
+  await editor.cancel();
+  expect(pane.read()).toEqual({ left: "", right: "", ...placeholder });
+
+  const typed = await open();
+  config.typeAfterWrite = "추가"; configure();
+  await expect(typed.update("임시")).rejects.toThrow();
+  delete config.typeAfterWrite; configure();
+  await expect(typed.commit("임시", "submit")).rejects.toThrow();
+  await typed.cancel();
+  expect(pane.read()).toEqual({ left: "임시", right: "추가", ...placeholder });
 });
 
 test("a replacement agent never receives a later edit or cancellation", async () => {

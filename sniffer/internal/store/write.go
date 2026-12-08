@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"ein.local/sniffer/internal/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 var requestPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
@@ -71,6 +72,9 @@ func (s *Store) Save(ctx context.Context, mem model.Memory, expectedRevision, re
 		}
 		if exists && old.ScopeID != mem.ScopeID {
 			return p, fmt.Errorf("scope changes require memory promote")
+		}
+		if err := keyConflict(snap, mem.ScopeID, mem.Key, mem.ID); err != nil {
+			return p, err
 		}
 		if mem.DerivedFrom != nil {
 			if _, exists := findMemory(snap, mem.DerivedFrom.ID); !exists {
@@ -165,6 +169,9 @@ func (s *Store) Promote(ctx context.Context, id, target, expectedRevision, reque
 		}
 		sort.Strings(p.newlyVisibleProjects)
 		if partial == nil {
+			if err := keyConflict(snap, target, old.Key, old.ID); err != nil {
+				return p, err
+			}
 			m := old
 			m.ScopeID = target
 			data, err := Render(m)
@@ -183,6 +190,9 @@ func (s *Store) Promote(ctx context.Context, id, target, expectedRevision, reque
 			}
 			if _, exists := findMemory(snap, shared.ID); exists {
 				return p, fmt.Errorf("new shared memory ID already exists")
+			}
+			if err := keyConflict(snap, target, shared.Key, shared.ID); err != nil {
+				return p, err
 			}
 			if strings.TrimSpace(partial.RemainingBody) == "" || strings.TrimSpace(partial.RemainingBody) == strings.TrimSpace(old.Body) {
 				return p, fmt.Errorf("partial promotion requires an explicitly edited remaining body")
@@ -225,6 +235,21 @@ func (s *Store) Promote(ctx context.Context, id, target, expectedRevision, reque
 		Partial                         *Partial
 	}{"promote", id, target, expectedRevision, partial}
 	return s.mutate(ctx, requestID, input, build)
+}
+
+// keyConflict rejects a second memory with the same non-empty key in one scope. The
+// same key in another scope is an override that the nearer scope wins.
+func keyConflict(snap model.Snapshot, scope, key, id string) error {
+	key = norm.NFC.String(key)
+	if key == "" {
+		return nil
+	}
+	for _, m := range snap.Memories {
+		if m.ScopeID == scope && m.Key == key && m.ID != id {
+			return fmt.Errorf("key %q is already used by memory %s in scope %s; use another key or update that memory", key, m.ID, scope)
+		}
+	}
+	return nil
 }
 
 func findMemory(snap model.Snapshot, id string) (model.Memory, bool) {

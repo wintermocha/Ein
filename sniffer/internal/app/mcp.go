@@ -162,7 +162,7 @@ func (a app) mcp(args []string) error {
 					if toolCalls > 12 || toolBytes >= 192*1024 {
 						callErr = errors.New("memory tool budget exhausted")
 					} else {
-						value, callErr = recall.ReadTool(context.Background(), func(ctx context.Context) (model.Snapshot, error) { return a.projectSnapshot(ctx, binding) }, binding.id, request, p.Name, p.Arguments)
+						value, callErr = recall.ReadTool(context.Background(), func(ctx context.Context) (model.Snapshot, error) { return a.projectSnapshot(ctx, binding, false) }, binding.id, request, p.Name, p.Arguments)
 						if raw, e := json.Marshal(value); e == nil {
 							toolBytes += len(raw)
 						}
@@ -233,7 +233,7 @@ func mcpTools(role string) []map[string]any {
 func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (any, error) {
 	ctx := context.Background()
 	pid := binding.id
-	snap, err := a.projectSnapshot(ctx, binding)
+	snap, err := a.projectSnapshot(ctx, binding, name == "memory_save" || name == "memory_promote")
 	if err != nil {
 		return nil, err
 	}

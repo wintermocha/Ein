@@ -58,7 +58,7 @@ func (a app) bridge(args []string) error {
 		return err
 	}
 	service := recall.New(a.paths, c, func(ctx context.Context) (model.Snapshot, error) {
-		return a.projectSnapshot(ctx, binding)
+		return a.projectSnapshot(ctx, binding, false)
 	})
 	service.ExpectedProject = binding.id
 	service.ExpectedFolder = binding.folder

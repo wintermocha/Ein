@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -37,10 +38,37 @@ func TestEinProjectSharedByBridgeAndTerminal(t *testing.T) {
 	}
 	t.Setenv("EIN_CONFIG", file)
 	t.Chdir(child)
+	// Lookups and automatic recall before any explicit save leave the store untouched.
+	listed, err := cli(t, p.Home, "memory", "list")
+	var empty struct {
+		ProjectID string `json:"project_id"`
+		Memories  []any  `json:"memories"`
+	}
+	if err != nil || json.Unmarshal([]byte(listed), &empty) != nil || empty.ProjectID != "app" || len(empty.Memories) != 0 {
+		t.Fatalf("lookup before registration: %s %v", listed, err)
+	}
+	early := recall.Binding{Host: "claude", Cwd: root, ConversationID: "before-save", TurnID: "one", EventID: "one"}
+	started, err := bridgeCall(t, p, "begin", recall.BeginInput{Binding: early, Query: "port"})
+	if err != nil || started["project_id"] != "app" {
+		t.Fatalf("recall before registration: %+v %v", started, err)
+	}
+	early.RequestID = started["request_id"].(string)
+	if _, err := bridgeCall(t, p, "tool", bridgeInput{Binding: early, Name: "memory_search", Arguments: json.RawMessage(`{"query":"port"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(p.Store, ".git")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lookup initialized the store: %v", err)
+	}
+	// Concurrent first saves register only the selected scope.
 	firstUse := make(chan error, 2)
-	for range 2 {
+	for _, id := range []string{"m-first-a", "m-first-b"} {
+		input := filepath.Join(base, id+".md")
+		note := "---\nschema_version: 1\nid: " + id + "\nscope_id: project:app\ndescription: first save\n---\nFirst save.\n"
+		if err := os.WriteFile(input, []byte(note), 0600); err != nil {
+			t.Fatal(err)
+		}
 		go func() {
-			_, err := cli(t, p.Home, "memory", "list")
+			_, err := cli(t, p.Home, "memory", "save", "--input", input, "--if-revision", "new", "--request-id", id)
 			firstUse <- err
 		}()
 	}
@@ -52,7 +80,7 @@ func TestEinProjectSharedByBridgeAndTerminal(t *testing.T) {
 	s := store.New(p.Store, p.State)
 	snap, err := s.Snapshot(context.Background())
 	if err != nil || len(snap.Registry.Scopes) != 2 || snap.Registry.Scopes[1].ID != "project:app" {
-		t.Fatalf("first use should create only the selected scope: %+v %v", snap.Registry, err)
+		t.Fatalf("first save should create only the selected scope: %+v %v", snap.Registry, err)
 	}
 	markdown := "---\nschema_version: 1\nid: m-shared\nscope_id: project:app\ndescription: team port\n---\nUse port 4317.\n"
 	args, err := json.Marshal(map[string]string{"markdown": markdown, "if_revision": "new", "request_id": "shared-port"})

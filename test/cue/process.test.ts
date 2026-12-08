@@ -123,6 +123,49 @@ setInterval(() => {}, 100);
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
+  test.skipIf(process.platform === "win32")(
+    "timeout and cancellation fail in bounded time while a helper in another process group holds the pipes",
+    async () => {
+      for (const mode of ["timeout", "cancel"] as const) {
+        const command = await fixture("");
+        const ready = join(command.dir, "helper-pid");
+        const helperSource = `
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+setTimeout(() => process.stdout.write("late output"), 1_000);
+setInterval(() => {}, 100);
+`;
+        await writeFile(command.argv[1]!, `
+import { spawn } from "node:child_process";
+spawn(process.execPath, ["-e", ${JSON.stringify(helperSource)}], { stdio: ["ignore", "inherit", "inherit"], detached: true }).unref();
+`);
+        const controller = new AbortController();
+        const started = Date.now();
+        const outcome = runCommand(command.argv, { signal: controller.signal, timeoutMs: mode === "timeout" ? 300 : 30_000 }).then(
+          (output) => ({ output, error: undefined }),
+          (error: unknown) => ({ output: undefined, error }),
+        );
+        let helper: number | undefined;
+        try {
+          expect(await eventually(async () => {
+            const value = Number(await readFile(ready, "utf8").catch(() => ""));
+            if (Number.isInteger(value) && value > 0) helper = value;
+            return helper !== undefined;
+          })).toBe(true);
+          if (mode === "cancel") controller.abort();
+          const result = await outcome;
+          expect(result.output).toBeUndefined();
+          expect((result.error as Error).message).toContain(mode === "timeout" ? "초과" : "취소");
+          expect(Date.now() - started).toBeLessThan(3_000);
+        } finally {
+          controller.abort();
+          if (helper !== undefined && await isRunning(helper)) process.kill(helper, "SIGKILL");
+        }
+      }
+    },
+    15_000,
+  );
+
   test("bounds total stdout and stderr instead of buffering unbounded provider logs", async () => {
     const command = await fixture(`
 process.stdout.write("x".repeat(700 * 1024));

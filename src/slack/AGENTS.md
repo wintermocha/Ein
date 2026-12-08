@@ -22,7 +22,10 @@ flowchart LR
     end
 
     DB -.-> Workers
-    DELIV["DeliveryStore (SQLite)<br/>유일한 회신 큐"] -->|"순차 발송"| SEND["sender.ts · sender-http.ts"]
+    DB -->|"JobQueue 배정·처리"| ORCH["src/orchestrator/<br/>(JobQueue · 검수 승인)"]
+    ORCH -->|"회신 등록"| DELIV["DeliveryStore (SQLite)<br/>유일한 회신 큐"]
+    ATTACH -->|"회신 등록"| DELIV
+    DELIV -->|"순차 발송"| SEND["sender.ts · sender-http.ts"]
     SEND -->|"chat.postMessage"| API["Slack Web API"]
 ```
 

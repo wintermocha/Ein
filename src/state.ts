@@ -8,7 +8,7 @@ import { jobCorrectionCommand } from "./slack/job-correction-command";
 import { TaskCommands } from "./slack/task-commands";
 import { ProgressStore } from "./slack/progress-store";
 import { formatInboundRecord, route, type Policy, type RoutedEvent } from "./slack/routing";
-import { VoiceStore, type PendingVoiceInput } from "./slack/voice-store";
+import { VoiceStore, type PendingVoiceInput, type VoiceReceiver } from "./slack/voice-store";
 import { checkReceiverIdentity, lockReceiver, prepareStateFile, StateError } from "./state-file";
 export { StateError } from "./state-file";
 
@@ -42,12 +42,12 @@ export class ReceiverState {
   readonly bookmarks?: BookmarkStore;
   readonly choices?: ChoiceStore;
   readonly taskCommands?: TaskCommands;
-  readonly voice: VoiceStore;
+  private readonly voice: VoiceStore;
   readonly progress?: ProgressStore;
   #closed = false;
 
   constructor(path: string, private readonly team: string, botUser: string,
-    private readonly mode: "listen" | "orchestrate" | { readonly session: string } = "listen", blockedUsers: readonly string[] = []) {
+    private readonly mode: VoiceReceiver = "listen", blockedUsers: readonly string[] = []) {
     if (path !== ":memory:") prepareStateFile(path);
     this.#db = new Database(path, { strict: true });
     try {
@@ -65,7 +65,7 @@ export class ReceiverState {
         checkReceiverIdentity(this.#db, team, botUser);
       }).immediate();
       this.jobs = new JobQueue(this.#db);
-      this.voice = new VoiceStore(this.#db);
+      this.voice = new VoiceStore(this.#db, mode);
       if (mode !== "listen") {
         this.progress = new ProgressStore(this.#db, this.jobs.installationId);
         this.jobs.setProgress(this.progress);
@@ -193,7 +193,7 @@ export class ReceiverState {
   completeVoice(id: number, rawText: string, policy: Policy & BookmarkPolicy): boolean {
     return this.#db.transaction(() => {
       const row = this.voice.getPending(id);
-      if (!row) return false;
+      if (!row || row.user !== policy.ownerUser) return false;
       const trimmed = rawText.trim();
       if (!trimmed) return false;
       const resolved = formatInboundRecord(

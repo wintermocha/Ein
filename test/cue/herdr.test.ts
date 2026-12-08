@@ -20,7 +20,8 @@ if (stateFile) {
   const row = "› " + state.left + state.right;
   if (cmd[0] === "terminal" && cmd[2] === "observe") {
     const cols = 3 + Bun.stringWidth(state.left);
-    const ansi = "\\x1b[2;1H" + row + "\\x1b[2;" + cols + "H\\x1b[?25h\\x1b[?2026l";
+    const below = state.next ? "\\x1b[3;1H" + state.next : "";
+    const ansi = "\\x1b[2;1H" + row + below + "\\x1b[2;" + cols + "H\\x1b[?25h\\x1b[?2026l";
     console.log(JSON.stringify({type:"terminal.frame",full:true,encoding:"ansi",width:100,height:4,bytes:Buffer.from(ansi).toString("base64")}));
     process.exit(0);
   }
@@ -34,6 +35,7 @@ if (stateFile) {
     state.left = Array.from(state.left).slice(0, Math.max(0, Array.from(state.left).length-count)).join("")
       + edit.slice(count).replace(/^\\x1b\\[200~/u,"").replace(/\\x1b\\[201~$/u,"");
     if (cfg.typeAfterWrite) state.right = cfg.typeAfterWrite + state.right;
+    if (cfg.typeBelowAfterWrite) state.next = cfg.typeBelowAfterWrite;
     save();
     process.exit(cfg.failWrite ? 4 : 0);
   }
@@ -67,6 +69,7 @@ let config: {
   error?: boolean;
   failWrite?: boolean;
   typeAfterWrite?: string;
+  typeBelowAfterWrite?: string;
 };
 
 function configure() { writeFileSync(configFile, JSON.stringify(config)); }
@@ -280,7 +283,7 @@ test("reports a bounded Herdr error code without including server message", asyn
 function paneState() {
   const path = join(folder, "pane.json");
   env.VOICE_PANE_STATE = path;
-  const save = (left: string, right: string) => writeFileSync(path, JSON.stringify({ left, right }));
+  const save = (left: string, right: string, next?: string) => writeFileSync(path, JSON.stringify({ left, right, next }));
   save("앞 ", " 뒤");
   return { save, read: () => JSON.parse(readFileSync(path, "utf8")) };
 }
@@ -331,6 +334,28 @@ test("input typed right after an insertion seals the editor even when the origin
   await expect(editor.commit("수정", "submit")).rejects.toThrow();
   await editor.cancel();
   expect(pane.read()).toEqual({ left: "앞 임시", right: "추가" });
+});
+
+test("input that wraps past the original right side seals the editor and is never submitted", async () => {
+  const pane = paneState();
+  const open = async () => createHerdrPaneEditor(await captureHerdrTarget({ target: "ein", env }));
+  // The user's text continues on the next row while the cursor stays at the end of Cue's insertion.
+  const first = await open();
+  config.typeBelowAfterWrite = "추가"; configure();
+  await expect(first.update("기초")).rejects.toThrow();
+  delete config.typeBelowAfterWrite; configure();
+  await expect(first.commit("기초", "submit")).rejects.toThrow();
+  await first.cancel();
+  expect(pane.read()).toEqual({ left: "앞 기초", right: " 뒤", next: "추가" });
+
+  // Text typed below a confirmed insertion stops the next edit before it writes.
+  pane.save("앞 ", " 뒤");
+  const second = await open();
+  await second.update("기초");
+  pane.save("앞 기초", " 뒤", "추가");
+  await expect(second.update("기본")).rejects.toThrow();
+  await second.cancel();
+  expect(pane.read()).toEqual({ left: "앞 기초", right: " 뒤", next: "추가" });
 });
 
 test("a replacement agent never receives a later edit or cancellation", async () => {

@@ -79,20 +79,57 @@ jobs:
 
             // Fenced code follows CommonMark: only the same character at least as
             // long closes it, and an unclosed fence runs to the end of the body.
-            // Comments and code spans become a mark rather than a space, so the
-            // text after them never counts as the start of a line.
             const fenceOpen = /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}(?!.*`)|~{3,})/;
             const fenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-            const inlineSpans = /<!--[\s\S]*?-->|(?<!`)(`+)(?!`).*?[^`]\1(?!`)/g;
+            // A code span or comment may continue onto later lines of its paragraph,
+            // so both are matched across the whole paragraph. They become a mark
+            // rather than a space, so the text after them never starts a line.
+            const inlineSpans = /<!--[\s\S]*?-->|(?<!`)(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g;
+            // A paragraph ends at a blank line or where a fence, heading, rule, quote,
+            // list item or comment starts. As in CommonMark, an ordered item numbered
+            // other than 1 only ends a paragraph inside a quote or inside a list item
+            // that it is not indented under.
+            const blankLine = /^(?: {0,3}>)*[ \t]*$/;
+            const ruleLine = /^ {0,3}(?:([-*_])(?:[ \t]*\1){2,}|=+|-+)[ \t]*$/;
+            const headingLine = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+            const quoteLine = /^ {0,3}>/;
+            const itemLine = /^( {0,3})(?:[-*+]|(\d{1,9})[.)])[ \t]+(?=\S)/;
+            const endsParagraph = (line, first) => {
+              if ([blankLine, fenceOpen, ruleLine, headingLine, /^ {0,3}<!--/].some((start) => start.test(line))) return true;
+              if (quoteLine.test(line)) return !quoteLine.test(first);
+              const item = itemLine.exec(line);
+              if (!item) return false;
+              if (!item[2] || Number(item[2]) === 1) return true;
+              const parent = itemLine.exec(first);
+              return quoteLine.test(first) || (parent !== null && item[1].length < parent[0].length);
+            };
             const rawBody = typeof pr.body === "string" ? pr.body : "";
             let fence = "";
             let inComment = false;
+            let paragraph = [];
+            const flush = () => {
+              let text = paragraph.join("\n").replace(inlineSpans, "_");
+              paragraph = [];
+              const comment = text.indexOf("<!--");
+              if (comment >= 0) {
+                text = text.slice(0, comment) + "_";
+                inComment = true;
+              }
+              for (const line of text.split("\n")) {
+                const head = declaration.exec(line)?.[0] ?? "";
+                for (const match of head.matchAll(pattern)) {
+                  const num = Number(match[1]);
+                  if (Number.isInteger(num) && num > 0) issues.add(num);
+                }
+              }
+            };
             for (let line of rawBody.split(/\r?\n/)) {
               if (fence) {
                 const close = fenceClose.exec(line)?.[1] ?? "";
                 if (close[0] === fence[0] && close.length >= fence.length) fence = "";
                 continue;
               }
+              if (!inComment && paragraph.length && endsParagraph(line, paragraph[0])) flush();
               if (inComment) {
                 const end = line.indexOf("-->");
                 if (end < 0) continue;
@@ -104,19 +141,14 @@ jobs:
                   fence = open[1];
                   continue;
                 }
+                // Blank lines and rules carry no text, and an indented line that does
+                // not continue a paragraph is an indented code block.
+                if (blankLine.test(line) || ruleLine.test(line) || (!paragraph.length && /^(?: {4}| {0,3}\t)/.test(line))) continue;
               }
-              line = line.replace(inlineSpans, "_");
-              const comment = line.indexOf("<!--");
-              if (comment >= 0) {
-                line = line.slice(0, comment) + "_";
-                inComment = true;
-              }
-              const head = declaration.exec(line)?.[0] ?? "";
-              for (const match of head.matchAll(pattern)) {
-                const num = Number(match[1]);
-                if (Number.isInteger(num) && num > 0) issues.add(num);
-              }
+              paragraph.push(line);
+              if (headingLine.test(line)) flush();
             }
+            flush();
 
             const sorted = [...issues].sort((a, b) => a - b);
             if (sorted.length) console.log(sorted.join("\n"));

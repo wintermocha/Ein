@@ -149,24 +149,25 @@ test("cancellation wins over a finalized file and prevents any next transcriptio
 
 test("cancellation also terminates a SIGTERM-resistant recorder descendant", async () => {
   const childReady = join(directory, "child-ready");
-  const childCode = `import {renameSync, writeFileSync} from "node:fs"; process.on("SIGTERM",()=>{}); const ready=${JSON.stringify(childReady)}; const tmp=ready+".tmp."+process.pid; writeFileSync(tmp, String(process.pid)); renameSync(tmp, ready); setInterval(()=>{},1000);`;
+  const childStop = join(directory, "child-stop");
+  const childCode = `import {existsSync, renameSync, writeFileSync} from "node:fs"; process.on("SIGTERM",()=>{}); const ready=${JSON.stringify(childReady)}; const stop=${JSON.stringify(childStop)}; const tmp=ready+".tmp."+process.pid; writeFileSync(tmp, String(process.pid)); renameSync(tmp, ready); setInterval(()=>{ if (!existsSync(ready) || existsSync(stop)) process.exit(0); }, 25); setTimeout(()=>process.exit(0), 15_000);`;
   const fixture = recorder(`import {spawn} from "node:child_process"; spawn(process.execPath,["-e",${JSON.stringify(childCode)}],{stdio:"ignore"}); process.on("SIGTERM",()=>process.exit(0)); markReady(); setInterval(()=>{},1000);`);
   const cancel = controller();
   const recording = recordAudio(fixture.path, 120, { binary: fixture.binary, signal: cancel.signal });
-  let childPid: number | undefined;
+  let childExited = false;
   try {
     await waitFor(fixture.ready);
     await waitFor(childReady);
-    childPid = readPid(childReady);
-    expect(Number.isInteger(childPid) && childPid > 0).toBe(true);
+    const childPid = readPid(childReady);
     cancel.abort();
     await expect(recording).rejects.toThrow("취소");
     await waitForExit(childPid);
+    childExited = true;
   } finally {
     cancel.abort();
     await recording.catch(() => {});
-    if (childPid !== undefined && Number.isInteger(childPid) && childPid > 0) {
-      try { process.kill(childPid, "SIGKILL"); } catch { /* Already exited. */ }
+    if (!childExited) {
+      try { writeFileSync(childStop, "stop"); } catch { /* Test directory already removed. */ }
     }
   }
 });

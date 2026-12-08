@@ -208,8 +208,9 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     child.stdin.end(observer ? "ready\n" + task : task);
     output = finalReply(runner, child.stdout, progress, observer);
     const result = Promise.all([closed, output]);
-    const [[code, exitSignal], reply] = guard
-      ? await Promise.race([result, interrupted.promise, guard.lost]) : await result;
+    // A cleanup failure after the leader exits rejects interrupted even without an observer,
+    // so a descendant still holding stdout cannot keep the run waiting.
+    const [[code, exitSignal], reply] = await Promise.race([result, interrupted.promise, ...(guard ? [guard.lost] : [])]);
     // Confirm the group is gone before judging the run, so a cancellation or timeout that
     // arrives while cleanup is pending still fails it and no descendant outlives success.
     if (!observer) await terminate();

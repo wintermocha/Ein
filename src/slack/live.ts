@@ -9,6 +9,7 @@ import type { Orchestration } from "../orchestrator/orchestrator";
 import { recover } from "./recovery";
 import { listenSocket } from "./socket";
 import { ReceiverState } from "../state";
+import { runSender } from "./sender";
 import type { AttachedTarget } from "./session";
 import { processSlackVoice } from "./voice-worker";
 
@@ -95,6 +96,8 @@ export async function listen(config: Config, controller: AbortController, mode: 
   const voiceSignal = AbortSignal.any([signal, voiceLifetime.signal]);
   let voiceWork: Promise<void> | undefined;
   let voiceWakePending = false;
+  const senderLifetime = new AbortController();
+  let sender: Promise<void> | undefined;
   const connection = new Outage();
   const history = new Outage();
   let delivery: ReturnType<typeof setImmediate> | undefined;
@@ -172,6 +175,12 @@ export async function listen(config: Config, controller: AbortController, mode: 
   try {
     if (mode === "listen") state.drain(writeRecord);
     await verifyIdentity(config, botToken, signal);
+    // Orchestrate and attached modes run their own sender. listen still owes voice-failure notices.
+    if (mode === "listen") {
+      sender = runSender({ queue: state.jobs, botUser: config.botUser, botToken,
+        signal: AbortSignal.any([signal, senderLifetime.signal]), onIssue: reason => console.error(`Ein: ${reason}`) })
+        .catch(failLocal);
+    }
     wakeBookmarks();
     wakeVoice();
     if (typeof mode !== "string" && !signal.aborted) {
@@ -210,8 +219,9 @@ export async function listen(config: Config, controller: AbortController, mode: 
   } finally {
     bookmarkLifetime.abort();
     voiceLifetime.abort();
+    senderLifetime.abort();
     try {
-      await Promise.all([checkpoints.stop().catch(failLocal), orchestration?.stop(), attached?.stop(), bookmarkWork, voiceWork]);
+      await Promise.all([checkpoints.stop().catch(failLocal), orchestration?.stop(), attached?.stop(), bookmarkWork, voiceWork, sender]);
     } finally {
       if (delivery) clearImmediate(delivery);
       connection.clear();

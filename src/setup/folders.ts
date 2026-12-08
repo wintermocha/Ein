@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { z } from "zod";
 import { SetupError } from "../config";
 import { askSetup } from "./prompt";
@@ -18,10 +19,15 @@ export function hasMemoryEngine(): boolean {
   return existsSync(join(snifferEnvironment().EIN_HOME, "bin", "sniffer"));
 }
 
-export function snifferJSON(args: string[], cwd = process.cwd(), input?: string): unknown {
+function snifferCommand() {
   const env = snifferEnvironment();
-  const result = spawnSync(join(env.EIN_HOME, "bin", "sniffer"), args, {
-    cwd, env: { ...process.env, ...env }, encoding: "utf8", input, maxBuffer: 8 * 1024 * 1024,
+  return { file: join(env.EIN_HOME, "bin", "sniffer"), env: { ...process.env, ...env } };
+}
+
+export function snifferJSON(args: string[], cwd = process.cwd(), input?: string): unknown {
+  const { file, env } = snifferCommand();
+  const result = spawnSync(file, args, {
+    cwd, env, encoding: "utf8", input, maxBuffer: 8 * 1024 * 1024,
   });
   if (result.error) throw new SetupError(`기억 엔진을 실행할 수 없습니다. Ein 설치와 폴더를 확인하세요. (${result.error.message})`);
   if (result.status !== 0) throw new SetupError(result.stderr.trim() || "기억 엔진 명령이 중단됐습니다.");
@@ -51,6 +57,15 @@ function folderArgs(action: string, path: string, exact: boolean, project?: stri
 
 export function inspectFolder(path: string, exact: boolean, project?: string, group?: string): FolderPlan {
   return { ...inspection.parse(snifferJSON(folderArgs("inspect", path, exact, project, group))), exact };
+}
+
+// For lookups on an interactive path: the call ends at the time budget or on cancellation.
+export async function inspectFolderWithin(path: string, signal: AbortSignal, timeout: number): Promise<FolderPlan> {
+  const { file, env } = snifferCommand();
+  const { stdout } = await promisify(execFile)(file, folderArgs("inspect", path, false), {
+    env, signal, timeout, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024,
+  });
+  return { ...inspection.parse(JSON.parse(stdout)), exact: false };
 }
 
 export function bindFolder(plan: FolderPlan): void {

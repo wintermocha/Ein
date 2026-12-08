@@ -187,7 +187,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
     }
     if (command === "doctor" || command === "record") await checkDependencies(config, command);
     if (command === "doctor") return;
-    const { project, hints } = projectVocabulary(target ? target.cwd : process.cwd(), config.hints, reviewEnabled);
+    const { project, hints } = await projectVocabulary(target ? target.cwd : process.cwd(), config.hints, reviewEnabled, signal);
     if (paneRecording && target) paneEditor = await createHerdrPaneEditor(target, signal);
     const pipedPreview = Boolean(einInvocation && !target && !process.stdout.isTTY);
     const status = pipedPreview ? console.error : console.log;

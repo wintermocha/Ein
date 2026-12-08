@@ -33,11 +33,16 @@ function recorder(body: string, bytes = wav()): { binary: string; ready: string;
   const ready = join(directory, "ready.json");
   const path = join(directory, "record.wav");
   const prelude = `#!${process.execPath}
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const output = args[args.indexOf("trim") - 1];
 const audio = Buffer.from(${JSON.stringify(bytes.toString("base64"))}, "base64");
-const markReady = () => writeFileSync(${JSON.stringify(ready)}, JSON.stringify({pid: process.pid, args, delegation: process.env.EIN_SNIFFER_DELEGATION}));
+const writeAtomic = (file, value) => {
+  const tmp = file + ".tmp." + process.pid;
+  writeFileSync(tmp, value);
+  renameSync(tmp, file);
+};
+const markReady = () => writeAtomic(${JSON.stringify(ready)}, JSON.stringify({pid: process.pid, args, delegation: process.env.EIN_SNIFFER_DELEGATION}));
 `;
   writeFileSync(binary, prelude + body, { mode: 0o700 });
   return { binary, ready, path };
@@ -51,7 +56,18 @@ async function waitFor(path: string): Promise<void> {
   }
 }
 
+function readPid(path: string): number {
+  const pid = Number(readFileSync(path, "utf8").trim());
+  if (!Number.isInteger(pid) || pid <= 0) {
+    throw new Error(`Invalid PID in ${path}: ${String(pid)}`);
+  }
+  return pid;
+}
+
 async function waitForExit(pid: number): Promise<void> {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    throw new Error(`Invalid recorder PID: ${String(pid)}`);
+  }
   const deadline = Date.now() + 2_000;
   while (true) {
     try { process.kill(pid, 0); } catch { return; }
@@ -133,15 +149,27 @@ test("cancellation wins over a finalized file and prevents any next transcriptio
 
 test("cancellation also terminates a SIGTERM-resistant recorder descendant", async () => {
   const childReady = join(directory, "child-ready");
-  const childCode = `import {writeFileSync} from "node:fs"; process.on("SIGTERM",()=>{}); writeFileSync(${JSON.stringify(childReady)}, String(process.pid)); setInterval(()=>{},1000);`;
+  const childStop = join(directory, "child-stop");
+  const childCode = `import {existsSync, renameSync, writeFileSync} from "node:fs"; process.on("SIGTERM",()=>{}); const ready=${JSON.stringify(childReady)}; const stop=${JSON.stringify(childStop)}; const tmp=ready+".tmp."+process.pid; writeFileSync(tmp, String(process.pid)); renameSync(tmp, ready); setInterval(()=>{ if (!existsSync(ready) || existsSync(stop)) process.exit(0); }, 25); setTimeout(()=>process.exit(0), 15_000);`;
   const fixture = recorder(`import {spawn} from "node:child_process"; spawn(process.execPath,["-e",${JSON.stringify(childCode)}],{stdio:"ignore"}); process.on("SIGTERM",()=>process.exit(0)); markReady(); setInterval(()=>{},1000);`);
   const cancel = controller();
   const recording = recordAudio(fixture.path, 120, { binary: fixture.binary, signal: cancel.signal });
-  await waitFor(childReady);
-  const childPid = Number(readFileSync(childReady, "utf8"));
-  cancel.abort();
-  await expect(recording).rejects.toThrow("취소");
-  await waitForExit(childPid);
+  let childExited = false;
+  try {
+    await waitFor(fixture.ready);
+    await waitFor(childReady);
+    const childPid = readPid(childReady);
+    cancel.abort();
+    await expect(recording).rejects.toThrow("취소");
+    await waitForExit(childPid);
+    childExited = true;
+  } finally {
+    cancel.abort();
+    await recording.catch(() => {});
+    if (!childExited) {
+      try { writeFileSync(childStop, "stop"); } catch { /* Test directory already removed. */ }
+    }
+  }
 });
 
 test("a recorder which ignores normal stop is terminated instead of returning a draft", async () => {

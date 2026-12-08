@@ -140,7 +140,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     try { observer?.cleanupPending?.(pid); }
     finally { await terminateWorkerGroup(pid); }
   })();
-  if (observer && pid) child.once("exit", () => { void terminate().catch(interrupted.reject); });
+  if (pid) child.once("exit", () => { void terminate().catch(interrupted.reject); });
   let output: Promise<string> | undefined;
   let files: FSWatcher | undefined;
   let stopped: "cancelled" | "timeout" | undefined;
@@ -206,6 +206,8 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
       ? await Promise.race([result, interrupted.promise, guard.lost]) : await result;
     if (stopped || code !== 0) throw new SetupError(`${runner} task failed (${exitSignal ?? code}).`);
     if (!reply.trim()) throw new SetupError(`${runner} returned no final reply.`);
+    // Never report success while part of the worker's process group may still run.
+    if (!observer) await terminate();
     return reply;
   } catch (error) {
     if (!observer) {

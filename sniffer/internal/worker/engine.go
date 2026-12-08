@@ -42,13 +42,6 @@ type job struct {
 	err      error
 	session  native.Session
 }
-type conversation struct {
-	query, history, pending, lastEvent, signature string
-	binding                                       recall.Binding
-	session                                       native.Session
-	job                                           *job
-	suspended                                     bool
-}
 type Engine struct {
 	Host, Project, Owner string
 	Paths                config.Paths
@@ -102,20 +95,6 @@ func (e *Engine) Close() {
 	}
 }
 
-// Detach a busy transport before accepting another prompt. Native APIs are
-// sequential; a cancelled Run must never race a new Run on the same thread.
-func stopJob(s *conversation) {
-	if s.job == nil {
-		return
-	}
-	select {
-	case <-s.job.done:
-	default:
-		s.job.cancel()
-		s.session = nil
-	}
-	s.job = nil
-}
 func (e *Engine) validateEvent(v host.Event) error {
 	if v.Host != e.Host || v.ConversationID == "" || len(v.Query) > 8192 || len(v.Context) > 32*1024 {
 		return errors.New("invalid event binding or budget")
@@ -183,8 +162,14 @@ func (e *Engine) Handle(ctx context.Context, v host.Event) (Response, error) {
 	if e.Host == "agy" && v.Name == "PreInvocation" && v.Query != "" && (v.Query != s.query || s.suspended) {
 		isPrompt = true
 	}
-	if v.EventID == s.lastEvent {
+	if v.EventID == s.lastEvent || s.currentPrompt(v.EventID) {
 		isPrompt = false
+	}
+	// Event IDs are unique, so a remembered earlier prompt ID is a late copy from
+	// a past turn even when agy repeats the current text.
+	if s.earlierPrompt(v.EventID) {
+		e.mu.Unlock()
+		return Response{Status: "stale_turn"}, nil
 	}
 	if !isPrompt && v.TurnID != "" && s.binding.TurnID != "" && e.Host != "agy" && v.TurnID != s.binding.TurnID {
 		e.mu.Unlock()
@@ -210,6 +195,7 @@ func (e *Engine) Handle(ctx context.Context, v host.Event) (Response, error) {
 	}
 	if isPrompt {
 		stopJob(s)
+		s.rememberPrompt(v.EventID)
 		s.query = v.Query
 		s.binding.TurnID = v.TurnID
 		s.signature = ""

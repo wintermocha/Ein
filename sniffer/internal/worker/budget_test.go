@@ -1,0 +1,119 @@
+package worker
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"ein.local/sniffer/internal/host"
+	"ein.local/sniffer/internal/ledger"
+	"ein.local/sniffer/internal/model"
+	"ein.local/sniffer/internal/native"
+)
+
+func startBudgetHook(e *Engine, v host.Event) <-chan Response {
+	out := make(chan Response, 1)
+	go func() {
+		r, err := e.Handle(context.Background(), v)
+		if err != nil {
+			r.Status = err.Error()
+		}
+		out <- r
+	}()
+	return out
+}
+
+func budgetReply(t *testing.T, reply <-chan Response) Response {
+	t.Helper()
+	select {
+	case r := <-reply:
+		return r
+	case <-time.After(2 * time.Second):
+		t.Fatal("hook did not return while I/O remained blocked")
+		return Response{}
+	}
+}
+
+func TestHookBudgetIncludesSnapshots(t *testing.T) {
+	for _, phase := range []string{"begin", "complete"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newEngineFixture(t, "codex", func(_ context.Context, _ native.Request, _ native.ToolHandler) (native.Decision, error) {
+				return native.Decision{Decision: "inject", References: []native.Reference{
+					{ID: "m-project", Revision: workerSnapshot().Memories[0].Revision},
+				}}, nil
+			})
+			f.e.Limits.WaitMillis = 200
+			blockAt := int32(1)
+			if phase == "complete" {
+				blockAt = 2
+			}
+			var calls atomic.Int32
+			blocked, release := make(chan context.Context, 1), make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			f.e.Core.Snapshot = func(ctx context.Context) (model.Snapshot, error) {
+				if calls.Add(1) == blockAt {
+					blocked <- ctx
+					<-release // Model an operation that does not cooperate with cancellation.
+				}
+				return f.box.read(ctx)
+			}
+			reply := startBudgetHook(f.e, f.event("blocked", "retry"))
+			var snapshotCtx context.Context
+			select {
+			case snapshotCtx = <-blocked:
+			case <-time.After(2 * time.Second):
+				t.Fatal("snapshot did not start")
+			}
+			if r := budgetReply(t, reply); r.Status != "pending" || r.Context != "" || r.DeliveryID != "" {
+				t.Fatalf("slow snapshot did not fail open: %+v", r)
+			}
+			if snapshotCtx.Err() != context.DeadlineExceeded {
+				t.Fatalf("snapshot did not receive hook deadline: %v", snapshotCtx.Err())
+			}
+			assertUnclaimed(t, f)
+
+			// Only blocking is under test here, so leave the full recall room on slow runners.
+			f.e.Limits.WaitMillis = 1500
+			other := f.event("other", "retry")
+			other.ConversationID = "independent"
+			if r := budgetReply(t, startBudgetHook(f.e, other)); r.Status != "claimed" {
+				t.Fatalf("independent conversation blocked by snapshot: %+v", r)
+			}
+		})
+	}
+}
+
+func TestHookBudgetStopSkipsUnrelatedLedger(t *testing.T) {
+	f := newEngineFixture(t, "codex", noneDecision)
+	other := ledger.Session{Host: "codex", ConversationID: "unrelated", ProjectID: "alpha"}
+	if _, err := f.e.Core.Ledger.Claim(other, "another-owner", "old", workerSnapshot().Memories[:1], false); err != nil {
+		t.Fatal(err)
+	}
+	locks, err := filepath.Glob(filepath.Join(f.paths.State, "deliveries", "*.lock"))
+	if err != nil || len(locks) != 1 {
+		t.Fatalf("ledger lock fixture: %v, %v", locks, err)
+	}
+	lock, err := os.Open(locks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	stop := f.event("stop", "")
+	stop.Name, stop.Cancel = "Stop", true
+	reply := startBudgetHook(f.e, stop)
+	if r := budgetReply(t, reply); r.Status != "cancelled" {
+		t.Fatalf("Stop did not complete with an unrelated ledger locked: %+v", r)
+	}
+	next := f.event("next", "another conversation")
+	next.ConversationID = "independent"
+	if r := budgetReply(t, startBudgetHook(f.e, next)); r.Status != "none_selected" || r.Context != "" {
+		t.Fatalf("unexpected independent prompt response: %+v", r)
+	}
+}

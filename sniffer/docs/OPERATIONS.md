@@ -110,11 +110,13 @@ sniffer memory recall --id m-local-port --force
 | --- | ---: | --- |
 | `recall.output_count` | 3 | 자동 전달 최대 개수 (1~3) |
 | `recall.output_bytes` | 12288 | reference JSON 전체 크기 상한 |
-| `recall.wait_millis` | 1000 | Codex/`agy` hook이 즉시 기다리는 시간 (ms) |
+| `recall.wait_millis` | 1000 | Codex/`agy` 회상 hook의 요청 전체 대기 예산 (0~5000 ms, 0은 자동 회상 생략) |
 | `recall.timeout_seconds` | 60 | Codex/`agy` 회상 작업 제한 시간 (어댑터 상한 60초) |
 | `EIN_SNIFFER_PROMPT_WAIT_MS` | 1000 | Claude 프롬프트 대기 시간 (0~5000 ms) |
 
 설정의 `timeout_seconds`는 1~120초까지 입력할 수 있지만, 네이티브 어댑터 자체 상한이 60초이므로 실제로 적용되는 제한은 `min(설정값, 60초)`입니다. Claude 네이티브 에이전트의 제한 시간은 mod에서 45초로 잡혀 있고, Go 요청 상태는 3분이 지나면 만료되어 재사용할 수 없습니다. 네이티브 reader는 요청당 최대 12회 시도, 합계 192 KiB 결과 상한을 둡니다. 초기 후보를 잘라 LLM에 넘기던 예전 `candidate_limit`, `input_bytes` 설정은 제거되었으며, 이제 모델이 직접 검색어를 고릅니다.
+
+Codex/`agy` 회상 hook은 진입 시점부터 동일한 대기 예산을 적용합니다. 요청 준비, 스냅샷 읽기, 에이전트 결과 대기, 결과 재검증, 전달 예약(claim)이 모두 이 예산에 포함됩니다. 예산 안에 회상을 끝내지 못하면 기억 문맥 없이 진행합니다. 기억을 주입하지 않는 관찰·Stop·초기화 이벤트는 `wait_millis`와 관계없이 1초 예산으로 대화 기록과 정리를 마칩니다. 이미 시작한 네이티브 회상 작업은 별도의 `timeout_seconds` 한도 안에서 계속될 수 있으며, 다음 훅에서 결과를 다시 검증할 수 있습니다. Stop은 해당 대화의 전달 기록만 정리합니다.
 
 hook 대기 시간을 늘릴 때는 제품 자체의 hook 타임아웃도 함께 확인해야 합니다. 대기 시간이 길수록 첫 턴에 기억을 실을 확률은 높아지지만 사용자 응답도 그만큼 늦어지므로, 늦은 기억을 위해 추가 사용자 턴을 만들지는 않습니다. `wait_millis`를 바꿔도 Claude의 대기 시간은 여전히 `EIN_SNIFFER_PROMPT_WAIT_MS`를 따릅니다.
 

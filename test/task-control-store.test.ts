@@ -13,6 +13,27 @@ function delegate(inbox: AttachedInbox, text: string, threadTs: string | null = 
   return { id: inbox.tasks.delegate(receipt, spec, "/project", "codex"), receipt };
 }
 
+async function runUntilIdle(commands: TaskCommands, execute: (id: string, action: string) => Promise<string>) {
+  const idle = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  const loop = commands.run(execute, () => {
+    idle.resolve();
+    return new Promise(resolve => stop.signal.addEventListener("abort", resolve));
+  }, stop.signal);
+  await idle.promise;
+  stop.abort();
+  await loop;
+}
+
+function sentTexts(deliveries: DeliveryStore) {
+  const texts: (string | null)[] = [];
+  for (let row = deliveries.claimDelivery(Date.now()); row; row = deliveries.claimDelivery(Date.now())) {
+    texts.push(row.text);
+    deliveries.settleDelivery(row.id, { kind: "sent", ts: "30." + texts.length });
+  }
+  return texts;
+}
+
 test("paused-exit handoff requires confirmed cleanup and settles a pending resume once", () => {
   using db = new Database(":memory:", { strict: true });
   const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
@@ -249,6 +270,72 @@ test("a persisted Slack control takes precedence over restart escalation", () =>
     deliveries.settleDelivery(row.id, { kind: "sent", ts: "20." + notices.length });
   }
   expect(notices).toHaveLength(4);
+});
+
+test("an explicit resume sent while the pause awaits confirmation runs after the pause", async () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const commands = new TaskCommands(db, deliveries, inbox.tasks, "lead");
+  const { id } = delegate(inbox, "pause then resume");
+  expect(inbox.tasks.claim()?.id).toBe(id);
+  const pauseStarted = Promise.withResolvers<void>();
+  const pauseConfirmed = Promise.withResolvers<void>();
+  const executed: string[] = [];
+  // Like the scheduler, the task stays running until the worker confirms it stopped.
+  const execute = async (task: string, action: string) => {
+    executed.push(action);
+    if (action === "pause") {
+      pauseStarted.resolve();
+      await pauseConfirmed.promise;
+      return inbox.tasks.setPaused(task, "running") ? "작업이 일시정지됐습니다." : "작업 상태가 변경됐습니다.";
+    }
+    if (inbox.tasks.controlPhase(task) !== "paused") return "일시정지된 작업만 재개할 수 있습니다.";
+    return inbox.tasks.setResumePending(task) && inbox.tasks.claimResumed(task) ? "작업이 재개됐습니다." : "작업 상태가 변경됐습니다.";
+  };
+  const send = (key: string, ts: string, text: string) =>
+    commands.enqueue({ key, channel: "DROOM", threadTs: null, ts, text }, "UBOT");
+  expect(send("pause", "15.0", `작업 일시정지 ${id}`)).toBe(true);
+  const settled = runUntilIdle(commands, execute);
+  await pauseStarted.promise;
+  expect(inbox.tasks.controlPhase(id)).toBe("running");
+  expect(send("resume", "16.0", `작업 재개 ${id}`)).toBe(true);
+  pauseConfirmed.resolve();
+  await settled;
+  expect(executed).toEqual(["pause", "resume"]);
+  expect(inbox.tasks.controlPhase(id)).toBe("running");
+  expect(sentTexts(deliveries)).toEqual(["작업이 일시정지됐습니다.", "작업이 재개됐습니다."]);
+});
+
+test("explicit task commands still need this conversation and answer a transition refused when they run", async () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const commands = new TaskCommands(db, deliveries, inbox.tasks, "lead");
+  const others = new TaskCommands(db, deliveries, new AttachedInbox(db, deliveries, "other").tasks, "other");
+  const { id } = delegate(inbox, "owned in the room");
+  const done = delegate(inbox, "already cancelled", null, "11.000001");
+  expect(inbox.tasks.cancelTask(done.id)).toBe(true);
+  const queued = () => db.query<{n: number}, []>("SELECT count(*) AS n FROM slack_task_commands").get()!.n;
+  const message = (key: string, channel: string, ts: string, text: string) => ({ key, channel, threadTs: null, ts, text });
+  expect(commands.enqueue(message("elsewhere", "DOTHER", "15.0", `작업 재개 ${id}`), "UBOT")).toBe(true);
+  expect(others.enqueue(message("other session", "DROOM", "15.1", `작업 재개 ${id}`), "UBOT")).toBe(true);
+  expect(commands.enqueue(message("before request", "DROOM", "9.0", `작업 재개 ${id}`), "UBOT")).toBe(true);
+  expect(queued()).toBe(0);
+  expect(commands.enqueue(message("resume", "DROOM", "16.0", `작업 재개 ${id}`), "UBOT")).toBe(true);
+  expect(commands.enqueue(message("cancel again", "DROOM", "16.1", `작업 취소 ${done.id}`), "UBOT")).toBe(true);
+  expect(queued()).toBe(2);
+  await runUntilIdle(commands, async (task, action) => {
+    const phase = inbox.tasks.controlPhase(task);
+    if (action === "cancel") return phase === "cancelled" ? "이미 취소된 작업입니다." : "unexpected";
+    return phase === "paused" ? "unexpected" : "일시정지된 작업만 재개할 수 있습니다.";
+  });
+  expect(queued()).toBe(0);
+  expect(inbox.tasks.controlPhase(id)).toBe("pending");
+  const texts = sentTexts(deliveries);
+  expect(texts.filter(text => text === "이 대화에서 해당 명령을 적용할 작업이 없습니다.")).toHaveLength(3);
+  expect(texts).toContain("일시정지된 작업만 재개할 수 있습니다.");
+  expect(texts).toContain("이미 취소된 작업입니다.");
 });
 
 test("failure to queue budget approval rolls back the usage sample and hold together", () => {

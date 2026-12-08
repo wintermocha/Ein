@@ -29,6 +29,7 @@ cmp "$root/docs/task-verification/README.md" "$archive/docs/task-verification/RE
 grep -Fq '(share/herdr-voice/README.md)' "$archive/README.md"
 grep -Fq '(../share/herdr-voice/README.md)' "$archive/docs/voice.md"
 if grep -Fq 'examples/herdr-voice/README.md' "$archive/README.md" "$archive/docs/voice.md"; then exit 1; fi
+"$bun_bin" "$root/scripts/bundle-links.ts" check "$archive" "$(git -C "$root" rev-parse HEAD)"
 voice=share/herdr-voice
 for asset in README.md VALIDATION.md config.example.json config.agy.example.json config.codex.example.json \
     config.gemini.example.json config.openai.example.json; do

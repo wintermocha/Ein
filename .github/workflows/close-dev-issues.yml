@@ -72,88 +72,27 @@ jobs:
 
             const escapedRepo = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             const reference = `(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+(?:(?:https:\\/\\/github\\.com\\/${escapedRepo}\\/issues\\/)|(?:${escapedRepo}#)|#)(\\d+)(?![0-9A-Za-z_])`;
-            // Only a declaration that opens its own line (optionally a list item)
-            // closes issues; quotes, indented code and keywords in prose do not.
+            // Only the declaration lines that open the body close issues. Each starts
+            // its line (optionally as a list item); blank lines before them are
+            // skipped, and the first blank or other line after them ends them. Text
+            // after a declaration may open code or a comment that runs onto the next
+            // line, so it ends them after its own line. The rest of the body is never
+            // read, so quotes, code, HTML and examples there cannot close issues.
             const declaration = new RegExp(`^ {0,3}(?:(?:[-*+]|\\d+[.)])\\s+)?${reference}(?:\\s*,?\\s*(?:and\\s+)?${reference})*`, "i");
             const pattern = new RegExp(reference, "gi");
 
-            // Fenced code follows CommonMark: only the same character at least as
-            // long closes it, and an unclosed fence runs to the end of the body.
-            const fenceOpen = /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}(?!.*`)|~{3,})/;
-            const fenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-            // A code span or comment may continue onto later lines of its paragraph,
-            // so both are matched across the whole paragraph. They become a mark
-            // rather than a space, so the text after them never starts a line.
-            const inlineSpans = /<!--[\s\S]*?-->|(?<!`)(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g;
-            // A paragraph ends at a blank line or where a fence, heading, rule, quote,
-            // list item or comment starts. As in CommonMark, an ordered item numbered
-            // other than 1 only ends a paragraph inside a quote or inside a list item
-            // that it is not indented under.
-            const blankLine = /^(?: {0,3}>)*[ \t]*$/;
-            const ruleLine = /^ {0,3}(?:([-*_])(?:[ \t]*\1){2,}|=+|-+)[ \t]*$/;
-            const headingLine = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-            const quoteLine = /^ {0,3}>/;
-            const itemLine = /^( {0,3})(?:[-*+]|(\d{1,9})[.)])[ \t]+(?=\S)/;
-            const endsParagraph = (line, first) => {
-              if ([blankLine, fenceOpen, ruleLine, headingLine, /^ {0,3}<!--/].some((start) => start.test(line))) return true;
-              if (quoteLine.test(line)) return !quoteLine.test(first);
-              const item = itemLine.exec(line);
-              if (!item) return false;
-              if (!item[2] || Number(item[2]) === 1) return true;
-              const parent = itemLine.exec(first);
-              return quoteLine.test(first) || (parent !== null && item[1].length < parent[0].length);
-            };
-            const rawBody = typeof pr.body === "string" ? pr.body : "";
-            let fence = "";
-            let inComment = false;
-            let paragraph = [];
-            // A quote continues onto later lines of its paragraph even without a
-            // marker, so no line of a paragraph that opens inside a quote closes.
-            const quotedLine = /^(?: {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)* {0,3}>/;
-            const flush = () => {
-              const quoted = paragraph.length > 0 && quotedLine.test(paragraph[0]);
-              let text = paragraph.join("\n").replace(inlineSpans, "_");
-              paragraph = [];
-              const comment = text.indexOf("<!--");
-              if (comment >= 0) {
-                text = text.slice(0, comment) + "_";
-                inComment = true;
+            const lines = (typeof pr.body === "string" ? pr.body : "").split(/\r?\n/);
+            let first = 0;
+            while (first < lines.length && !lines[first].trim()) first++;
+            for (const line of lines.slice(first)) {
+              const head = declaration.exec(line)?.[0];
+              if (!head) break;
+              for (const match of head.matchAll(pattern)) {
+                const num = Number(match[1]);
+                if (Number.isInteger(num) && num > 0) issues.add(num);
               }
-              if (quoted) return;
-              for (const line of text.split("\n")) {
-                const head = declaration.exec(line)?.[0] ?? "";
-                for (const match of head.matchAll(pattern)) {
-                  const num = Number(match[1]);
-                  if (Number.isInteger(num) && num > 0) issues.add(num);
-                }
-              }
-            };
-            for (let line of rawBody.split(/\r?\n/)) {
-              if (fence) {
-                const close = fenceClose.exec(line)?.[1] ?? "";
-                if (close[0] === fence[0] && close.length >= fence.length) fence = "";
-                continue;
-              }
-              if (!inComment && paragraph.length && endsParagraph(line, paragraph[0])) flush();
-              if (inComment) {
-                const end = line.indexOf("-->");
-                if (end < 0) continue;
-                line = "_" + line.slice(end + 3);
-                inComment = false;
-              } else {
-                const open = fenceOpen.exec(line);
-                if (open) {
-                  fence = open[1];
-                  continue;
-                }
-                // Blank lines and rules carry no text, and an indented line that does
-                // not continue a paragraph is an indented code block.
-                if (blankLine.test(line) || ruleLine.test(line) || (!paragraph.length && /^(?: {4}| {0,3}\t)/.test(line))) continue;
-              }
-              paragraph.push(line);
-              if (headingLine.test(line)) flush();
+              if (line.slice(head.length).replace(/[\s.]/g, "")) break;
             }
-            flush();
 
             const sorted = [...issues].sort((a, b) => a - b);
             if (sorted.length) console.log(sorted.join("\n"));

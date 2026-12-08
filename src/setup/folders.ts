@@ -36,12 +36,15 @@ export function snifferJSON(args: string[], cwd = process.cwd(), input?: string)
 }
 
 export async function snifferJSONWithin(args: string[], timeout: number, signal?: AbortSignal): Promise<unknown> {
+  signal?.throwIfAborted();
   const { file, env } = snifferCommand();
-  const { stdout } = await promisify(execFile)(file, args, {
-    env, ...(signal && { signal }), timeout, killSignal: "SIGKILL", maxBuffer: snifferMaxBuffer,
-  }).catch((error: unknown) => {
-    // Cancellation stays an AbortError so callers can tell it apart from a failed lookup.
-    if (!(error instanceof Error) || error.name === "AbortError") throw error;
+  const run = promisify(execFile)(file, args, { env, timeout, killSignal: "SIGKILL", maxBuffer: snifferMaxBuffer });
+  // Cancellation kills Sniffer here so the call settles only after it exits, then rethrows the abort reason.
+  const cancel = () => run.child.kill("SIGKILL");
+  signal?.addEventListener("abort", cancel, { once: true });
+  const { stdout } = await run.catch((error: unknown) => {
+    signal?.throwIfAborted();
+    if (!(error instanceof Error)) throw error;
     const stderr = "stderr" in error && typeof error.stderr === "string" ? error.stderr.trim() : "";
     if ("code" in error && typeof error.code === "number") {
       throw new SetupError(stderr || "기억 엔진 명령이 중단됐습니다.");
@@ -50,7 +53,7 @@ export async function snifferJSONWithin(args: string[], timeout: number, signal?
       throw new SetupError("기억 엔진이 제한 시간 안에 응답하지 않았습니다.");
     }
     throw new SetupError("기억 엔진을 실행할 수 없습니다. Ein 설치와 폴더를 확인하세요.");
-  });
+  }).finally(() => signal?.removeEventListener("abort", cancel));
   return JSON.parse(stdout);
 }
 

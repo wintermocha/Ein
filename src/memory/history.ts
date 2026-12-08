@@ -11,7 +11,7 @@ const searchable = (text: string) => text.normalize("NFC").toLowerCase();
 const terminalText = (text: string) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu,
   ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
 
-export async function historyCommand(args: string[]) {
+export async function historyCommand(args: string[], signal: AbortSignal) {
   if ((args.length === 1 && args[0] === "--help") || (args.length === 2 && args[0] === "search" && args[1] === "--help")) {
     console.log(usage);
     return;
@@ -20,17 +20,21 @@ export async function historyCommand(args: string[]) {
   if (args.length !== 3 || command !== "search" || option !== "--query" || !query?.trim()) {
     throw new PublicSetupError(usage);
   }
-  const current = binding.parse(await snifferJSONWithin(["delegate"], scopeBudgetMs)).projectId;
+  const current = binding.parse(await snifferJSONWithin(["delegate"], scopeBudgetMs, signal)).projectId;
   const membership = new Map<string, boolean>();
   const needle = searchable(query.trim());
-  const matches = (body: string) => searchable(body).includes(needle);
+  // Checked per body so shutdown ends a long scan before any result is shown or folder is looked up.
+  const matches = (body: string) => {
+    signal.throwIfAborted();
+    return searchable(body).includes(needle);
+  };
   let found = false;
   for (const tool of ["codex", "claude"] as const) {
     for (const item of await readHistory(tool, matches)) {
       if (!item.folder) continue;
       if (!membership.has(item.folder)) {
         try {
-          const candidate = binding.safeParse(await snifferJSONWithin(["delegate", "--cwd", item.folder], scopeBudgetMs));
+          const candidate = binding.safeParse(await snifferJSONWithin(["delegate", "--cwd", item.folder], scopeBudgetMs, signal));
           membership.set(item.folder, candidate.data?.projectId === current);
         } catch (error) {
           if (!(error instanceof SetupError || error instanceof SyntaxError)) throw error;

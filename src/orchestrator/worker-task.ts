@@ -204,10 +204,11 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     const result = Promise.all([closed, output]);
     const [[code, exitSignal], reply] = guard
       ? await Promise.race([result, interrupted.promise, guard.lost]) : await result;
+    // Confirm the group is gone before judging the run, so a cancellation or timeout that
+    // arrives while cleanup is pending still fails it and no descendant outlives success.
+    if (!observer) await terminate();
     if (stopped || code !== 0) throw new SetupError(`${runner} task failed (${exitSignal ?? code}).`);
     if (!reply.trim()) throw new SetupError(`${runner} returned no final reply.`);
-    // Never report success while part of the worker's process group may still run.
-    if (!observer) await terminate();
     return reply;
   } catch (error) {
     if (!observer) {

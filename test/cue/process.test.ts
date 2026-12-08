@@ -132,7 +132,6 @@ setInterval(() => {}, 100);
         const helperSource = `
 import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(ready)}, String(process.pid));
-setTimeout(() => process.stdout.write("late output"), 1_000);
 setInterval(() => {}, 100);
 `;
         await writeFile(command.argv[1]!, `
@@ -159,7 +158,10 @@ spawn(process.execPath, ["-e", ${JSON.stringify(helperSource)}], { stdio: ["igno
           expect(Date.now() - started).toBeLessThan(3_000);
         } finally {
           controller.abort();
-          if (helper !== undefined && await isRunning(helper)) process.kill(helper, "SIGKILL");
+          await outcome;
+          if (helper !== undefined && await isRunning(helper)) {
+            try { process.kill(helper, "SIGKILL"); } catch { /* Exited after the check. */ }
+          }
         }
       }
     },

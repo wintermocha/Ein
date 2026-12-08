@@ -32,6 +32,8 @@ type WorkerRequest = {
   readonly cwd: string;
   readonly task: string;
   readonly signal: AbortSignal;
+  // Only the interactive `ein task` command shows worker diagnostics; receiver paths discard them unread.
+  readonly showStderr?: boolean;
 };
 
 async function workerArgs({ purpose, runner, model, effort, cwd, signal, access, observer }: WorkerRequest, executable: string,
@@ -84,7 +86,7 @@ export async function workerTask(args: string[]) {
     const cwd = realpathSync(process.cwd());
     if (options.worktree) worktree = await createTaskWorktree(cwd, controller.signal);
     const reply = await runWorker({ ...options, purpose: "task", cwd: worktree ? await worktreeCwd(worktree.cwd) : cwd,
-      task, signal: controller.signal, ...(worktree && { env: worktreeEnvironment() }) });
+      task, signal: controller.signal, showStderr: true, ...(worktree && { env: worktreeEnvironment() }) });
     process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
   } finally {
     if (worktree) await reportTaskWorktree(worktree);
@@ -112,7 +114,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     "-c", 'IFS= read -r ready && exec "$@"', "ein-worker", executable, ...argv,
   ] : argv, {
     cwd: realpathSync(cwd), env,
-    stdio: ["pipe", "pipe", "inherit"], detached: true,
+    stdio: ["pipe", "pipe", request.showStderr ? "inherit" : "ignore"], detached: true,
   });
   const closed = once(child, "close").catch(() => {
     throw new SetupError(`Could not start the ${runner} worker. Check its executable on PATH.`);

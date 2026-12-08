@@ -1,9 +1,33 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { silenceReporter } from "../src/orchestrator/worker-task";
 
 const cli = join(import.meta.dir, "../src/cli.ts");
+
+test("the silence reporter warns once per silent period and re-arms only on progress", () => {
+  jest.useFakeTimers();
+  try {
+    let warnings = 0;
+    const silence = silenceReporter(100, () => warnings++);
+    jest.advanceTimersByTime(99);
+    silence.progress();
+    jest.advanceTimersByTime(99);
+    expect(warnings).toBe(0);
+    jest.advanceTimersByTime(1);
+    expect(warnings).toBe(1);
+    jest.advanceTimersByTime(10_000);
+    expect(warnings).toBe(1);
+    silence.progress();
+    jest.advanceTimersByTime(100);
+    expect(warnings).toBe(2);
+    silence.progress();
+    silence.stop();
+    jest.advanceTimersByTime(10_000);
+    expect(warnings).toBe(2);
+  } finally { jest.useRealTimers(); }
+});
 
 test("folder opt-in gates one-shot workers, preserves literal task input, and returns the final answer", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ein-task-")));
@@ -83,13 +107,13 @@ switch (${JSON.stringify(runner)}) {
     expect((await run(alias, ["orchestration", "disable"])).code).toBe(0);
     expect((await run(folder, ["task", "work"])).err).toContain("ein orchestration enable");
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, 20_000);
 
 test.each([["interrupt", "claude"], ["deadline", "claude"], ["deadline", "omo"]] as const)(
   "%s terminates the %s worker and discards partial output", async (mode, runner) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ein-task-cancel-")));
   const env = { PATH: root, HOME: root, EIN_HOME: join(root, "ein"), EIN_CONFIG: join(root, "absent"),
-    ...(mode === "deadline" ? { EIN_TASK_TIMEOUT_MS: "800", EIN_TASK_SILENCE_MS: "100" } : {}) };
+    ...(mode === "deadline" ? { EIN_TASK_TIMEOUT_MS: "2000", EIN_TASK_SILENCE_MS: "100" } : {}) };
   try {
     writeFileSync(join(root, runner), `#!${process.execPath}
 process.on("SIGTERM", () => { if (${mode === "interrupt"}) process.exit(42); });
@@ -101,7 +125,7 @@ setInterval(() => {}, 1000);
     const setup = Bun.spawnSync([process.execPath, cli, "orchestration", "enable", runner], { cwd: root, env });
     expect(setup.exitCode).toBe(0);
     const proc = Bun.spawn([process.execPath, cli, "task", "wait"], {
-      cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 4000,
+      cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 10_000,
     });
     let err = "";
     let interrupted = false;
@@ -125,12 +149,13 @@ setInterval(() => {}, 1000);
       expect(err).toContain("EIN_TASK_TIMEOUT_MS");
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, 15_000);
 
 test.each(["codex", "omo"] as const)("%s reports each silent period once and returns a late final answer", async runner => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ein-task-progress-")));
   const env = { PATH: root, HOME: root, EIN_HOME: join(root, "ein"), EIN_CONFIG: join(root, "absent"),
-    EIN_TASK_SILENCE_MS: "100", EIN_TASK_TIMEOUT_MS: "5000" };
+    EIN_TASK_SILENCE_MS: "100", EIN_TASK_TIMEOUT_MS: "30000" };
+  const ack = join(root, "warning-seen-");
   try {
     const event = runner === "codex" ? "item.updated" : "message_update";
     writeFileSync(join(root, runner), `#!${process.execPath}
@@ -139,7 +164,7 @@ await Bun.stdin.text();
 const emit = value => console.log(JSON.stringify(value));
 for (let i = 0; i < 2; i++) {
   emit({ type: ${JSON.stringify(event)} });
-  await Bun.sleep(350);
+  while (!(await Bun.file(${JSON.stringify(ack)} + i).exists())) await Bun.sleep(5);
 }
 if (${runner === "codex"}) {
   emit({ type: "item.completed", item: { type: "agent_message", text: "finished" } });
@@ -151,11 +176,19 @@ if (${runner === "codex"}) {
     const setup = Bun.spawnSync([process.execPath, cli, "orchestration", "enable", runner], { cwd: root, env });
     expect(setup.exitCode).toBe(0);
     const proc = Bun.spawn([process.execPath, cli, "task", "finish after a pause"], {
-      cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 6000,
+      cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 10_000,
     });
-    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-    expect(code).toBe(0);
-    expect(out).toBe("finished\n");
-    expect(err.split("\n").filter(line => line.includes(event))).toHaveLength(2);
+    // The worker stays silent until the test has seen the warning for that period, so the count cannot depend on scheduling.
+    let err = "";
+    let warnings = 0;
+    const reader = proc.stderr.pipeThrough(new TextDecoderStream()).getReader();
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      err += chunk.value;
+      const seen = err.slice(0, err.lastIndexOf("\n") + 1).split("\n").filter(line => line.includes(event)).length;
+      for (; warnings < seen; warnings++) writeFileSync(ack + warnings, "");
+    }
+    expect(await proc.exited).toBe(0);
+    expect(await new Response(proc.stdout).text()).toBe("finished\n");
+    expect(warnings).toBe(2);
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, 15_000);

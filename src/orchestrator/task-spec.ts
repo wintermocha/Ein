@@ -21,8 +21,9 @@ const withinBudget = (spec: object) => Buffer.byteLength(JSON.stringify(spec)) <
 export const projectTask = fields.omit({ project: true }).extend({
   mode: z.enum(["read", "write"]).default("read"), checks: z.array(fileCheck).max(20).default([]),
 }).refine(checksComplete).refine(withinBudget, { message: taskSpecTooLarge });
-export const taskSpec = fields.extend(taskBudgetFields).refine(s => checksComplete(s) && (!s.memoryQuery || s.project !== undefined))
-  .refine(withinBudget, { message: taskSpecTooLarge });
+/** Rows already accepted keep the contract they were stored under, so the budget cannot strand them in the queue. */
+export const storedTaskSpec = fields.extend(taskBudgetFields).refine(s => checksComplete(s) && (!s.memoryQuery || s.project !== undefined));
+export const taskSpec = storedTaskSpec.refine(withinBudget, { message: taskSpecTooLarge });
 export type TaskSpec = z.infer<typeof taskSpec>;
 
 export const submission = z.strictObject({

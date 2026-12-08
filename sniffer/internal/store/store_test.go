@@ -192,7 +192,9 @@ func TestConcurrentWritersAndRevisionConflict(t *testing.T) {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
-			_, err := s.Save(context.Background(), fixtureMemory(id, "global"), "new", id)
+			m := fixtureMemory(id, "global")
+			m.Key = "payments.retry." + strings.TrimPrefix(id, "m-")
+			_, err := s.Save(context.Background(), m, "new", id)
 			errs <- err
 		}(id)
 	}
@@ -273,6 +275,7 @@ func TestWholeAndPartialPromotion(t *testing.T) {
 	r = save(t, s, m, "new", "save-local")
 	shared := fixtureMemory("m-shared", "group:payments")
 	shared.Body = "같은 결제 요청은 같은 멱등 키로 재시도한다."
+	shared.Key = "payments.retry.shared"
 	p := &Partial{New: shared, RemainingBody: "로컬 지연은 150 ms다."}
 	result, err = s.Promote(context.Background(), m.ID, "group:payments", r.Revision, "partial-local", p, false)
 	if err != nil {
@@ -290,6 +293,39 @@ func TestWholeAndPartialPromotion(t *testing.T) {
 	if got := gitTest(t, s, "diff-tree", "--no-commit-id", "--name-only", "-r", result.Commit); len(strings.Split(got, "\n")) != 2 {
 		t.Fatalf("partial promotion not one two-file commit: %s", got)
 	}
+}
+
+func TestKeyIsUniqueWithinScope(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	addScope(t, s, "group:payments", "global")
+	addScope(t, s, "project:alpha", "group:payments")
+	first := save(t, s, fixtureMemory("m-first", "project:alpha"), "new", "save-first")
+	if _, err := s.Save(ctx, fixtureMemory("m-second", "project:alpha"), "new", "save-second"); err == nil || !strings.Contains(err.Error(), "m-first") {
+		t.Fatalf("duplicate key in one scope: %v", err)
+	}
+	// The same key in another tier is an override, not a conflict.
+	upper := save(t, s, fixtureMemory("m-upper", "group:payments"), "new", "save-upper")
+	shared := fixtureMemory("m-shared", "group:payments")
+	shared.Body = "같은 결제 요청은 같은 멱등 키로 재시도한다."
+	partial := &Partial{New: shared, RemainingBody: "로컬 지연은 150 ms다."}
+	for _, dryRun := range []bool{true, false} {
+		if _, err := s.Promote(ctx, "m-first", "group:payments", first.Revision, "promote-first", nil, dryRun); err == nil {
+			t.Fatalf("whole promotion created a duplicate key (dry run %v)", dryRun)
+		}
+		if _, err := s.Promote(ctx, "m-first", "group:payments", first.Revision, "partial-first", partial, dryRun); err == nil {
+			t.Fatalf("partial promotion created a duplicate key (dry run %v)", dryRun)
+		}
+	}
+	if status := gitTest(t, s, "status", "--porcelain", "--untracked-files=all"); snapshot(t, s).Commit != upper.Commit || status != "" {
+		t.Fatalf("rejected writes changed the store: %s", status)
+	}
+	edited := fixtureMemory("m-first", "project:alpha")
+	edited.Body = "같은 결제 요청은 같은 멱등 키로 두 번까지 재시도한다."
+	save(t, s, edited, first.Revision, "edit-first")
+	second := fixtureMemory("m-second", "project:alpha")
+	second.Key = "payments.retry.local"
+	save(t, s, second, "new", "save-second-renamed")
 }
 
 func TestRecoveryAtCommitBoundaries(t *testing.T) {
@@ -536,6 +572,7 @@ func TestProvenanceRequiresMatchingStoredBlob(t *testing.T) {
 	original := fixtureMemory("m-original", "global")
 	r := save(t, s, original, "new", "save-original")
 	derived := fixtureMemory("m-derived", "global")
+	derived.Key = "payments.retry.derived"
 	derived.DerivedFrom = &model.Provenance{ID: "m-original", Revision: strings.Repeat("a", 40)}
 	if _, err := s.Save(context.Background(), derived, "new", "invalid-provenance"); err == nil {
 		t.Fatal("accepted nonexistent provenance blob")
@@ -561,7 +598,9 @@ func TestLostCompletionReceiptAfterLaterCommit(t *testing.T) {
 	}
 	s.fault = nil
 	firstCommit := snapshot(t, s).Commit
-	save(t, s, fixtureMemory("m-later", "global"), "new", "later-write")
+	later := fixtureMemory("m-later", "global")
+	later.Key = "payments.retry.later"
+	save(t, s, later, "new", "later-write")
 	laterCommit := snapshot(t, s).Commit
 	r := save(t, s, m, "new", "lost-receipt")
 	if r.Commit != firstCommit || snapshot(t, s).Commit != laterCommit {

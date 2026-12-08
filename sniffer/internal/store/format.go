@@ -141,5 +141,10 @@ func Render(m model.Memory) ([]byte, error) {
 	}
 	result := append([]byte("---\n"), header...)
 	result = append(result, []byte("---\n"+m.Body+"\n")...)
+	// Fields can each fit their limit while the rendered header or document does not.
+	// Never hand a writer a document that the next snapshot would reject.
+	if _, err := Parse(result); err != nil {
+		return nil, fmt.Errorf("rendered memory exceeds the readable format: %w", err)
+	}
 	return result, nil
 }

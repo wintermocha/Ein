@@ -146,6 +146,6 @@ sh test/package.sh; sh test/install-release.sh
 
 ## 참고
 
-- `scripts/package.sh`는 배포 번들을 만들 때 `docs/voice.md`와 `examples/herdr-voice/README.md`의 링크를 재작성하고, `test/package.sh`가 이를 검사한다.
+- `scripts/package.sh`는 배포 번들에 복사한 문서의 상대 링크를 `scripts/bundle-links.ts`로 재작성한다. 번들에 들어 있는 대상은 번들 안 경로로, 빠진 소스는 배포 커밋의 GitHub 소스로 연결하며, `test/package.sh`가 남은 로컬 링크의 파일과 앵커를 검사한다. 번들에서 문서 위치를 바꾸는 복사를 추가하면 스크립트의 `moved` 목록도 함께 고친다.
 - `@slack/socket-mode`를 업그레이드할 때는 `patches/`의 패치를 다시 작성해야 한다. 패치 대상은 패키지 내부 `dist/src/SlackWebSocket.js`이며 버전은 `3.2.0`으로 정확히 고정한다.
 - 릴리스의 `/latest` 태그가 늦게 끝난 이전 실행으로 되돌아가면 안 된다(`.github/workflows/release.yml` 참고).

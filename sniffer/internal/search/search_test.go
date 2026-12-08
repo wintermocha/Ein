@@ -170,6 +170,27 @@ func TestExplicitKeyOverridesAreSpecificAndRelevant(t *testing.T) {
 	}
 }
 
+func TestStoredKeyConflictOnlyFailsSearchesThatReachIt(t *testing.T) {
+	s := fixture()
+	s.Memories = append(s.Memories,
+		model.Memory{SchemaVersion: 1, ID: "m-freeze-a", ScopeID: "global", Description: "deploy freeze window", Key: "deploy.freeze", Body: "Freeze on Fridays."},
+		model.Memory{SchemaVersion: 1, ID: "m-freeze-b", ScopeID: "global", Description: "deploy freeze window", Key: "deploy.freeze", Body: "Freeze on Mondays."},
+	)
+	hits, err := Find(s, "folder-1", "code review", 20)
+	if err != nil || !reflect.DeepEqual(hitIDs(hits), []string{"m-review"}) {
+		t.Fatalf("unrelated search = %v, %v", hitIDs(hits), err)
+	}
+	if _, err := Find(s, "folder-1", "deploy freeze", 20); err == nil || !strings.Contains(err.Error(), "m-freeze-a, m-freeze-b") {
+		t.Fatalf("conflicting key did not name its memories: %v", err)
+	}
+	s.Memories = append(s.Memories, model.Memory{SchemaVersion: 1, ID: "m-freeze-local", ScopeID: "project:folder-1",
+		Description: "deploy freeze window", Key: "deploy.freeze", Body: "No freeze here."})
+	hits, err = Find(s, "folder-1", "deploy freeze", 20)
+	if err != nil || !reflect.DeepEqual(hitIDs(hits), []string{"m-freeze-local"}) {
+		t.Fatalf("nearer override = %v, %v", hitIDs(hits), err)
+	}
+}
+
 func TestDeterministicTieBreakAndReadOnlySnapshot(t *testing.T) {
 	s := fixture()
 	s.Memories = []model.Memory{

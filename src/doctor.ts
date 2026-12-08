@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import ky from "ky";
 import { z } from "zod";
 import { einCommand, standalone } from "./cli-invocation";
-import { loadConfig, mainHost, token, type Config } from "./config";
+import { loadConfig, mainHost, token, TokenFileError, type Config } from "./config";
 import { expandPath } from "./cue/config";
 import { childEnvironment, runCommand } from "./cue/process";
 import { debugTrace } from "./debug";
@@ -49,17 +49,12 @@ async function checkSlack(kind: "app" | "bot", config: Config | undefined, repor
   const label = app ? "Slack 앱 토큰" : "Slack 봇 토큰";
   const variable = app ? "EIN_APP_TOKEN" : "EIN_BOT_TOKEN";
   const file = app ? config?.appTokenFile : config?.botTokenFile;
-  if (!process.env[variable]?.trim() && file) {
-    const { info, error } = fileInfo(file);
-    if (!info?.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1 || (info.mode & 0o077) !== 0) {
-      report("실패", label, "토큰 파일 경로와 소유자를 확인하고 chmod 600으로 읽기 권한을 제한하세요.", error);
-      return;
-    }
-  }
   let secret: string;
   try { secret = token(kind, file); }
   catch (error) {
-    report("실패", label, `${variable} 또는 설정의 ${kind}TokenFile에 유효한 토큰을 지정하세요.`, error);
+    report("실패", label, error instanceof TokenFileError
+      ? "토큰 파일 경로와 소유자를 확인하고 chmod 600으로 읽기 권한을 제한하세요."
+      : `${variable} 또는 설정의 ${kind}TokenFile에 유효한 토큰을 지정하세요.`, error);
     return;
   }
   try {

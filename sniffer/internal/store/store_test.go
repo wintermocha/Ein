@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -289,6 +290,44 @@ func TestWholeAndPartialPromotion(t *testing.T) {
 	}
 	if got := gitTest(t, s, "diff-tree", "--no-commit-id", "--name-only", "-r", result.Commit); len(strings.Split(got, "\n")) != 2 {
 		t.Fatalf("partial promotion not one two-file commit: %s", got)
+	}
+}
+
+func TestPromotionRejectsHeaderBeyondReadLimit(t *testing.T) {
+	s := newStore(t)
+	addScope(t, s, "group:payments", "global")
+	addScope(t, s, "project:alpha", "group:payments")
+	m := fixtureMemory("m-local", "project:alpha")
+	r := save(t, s, m, "new", "save-local")
+	shared := fixtureMemory("m-shared", "group:payments")
+	shared.Body = "같은 결제 요청은 같은 멱등 키로 재시도한다."
+	shared.Aliases, shared.Tags = make([]string, 32), make([]string, 32)
+	for i := range shared.Aliases {
+		shared.Aliases[i] = fmt.Sprintf("alias-%02d-%s", i, strings.Repeat("a", 247))
+		shared.Tags[i] = fmt.Sprintf("tag-%02d-%s", i, strings.Repeat("t", 249))
+	}
+	if err := model.ValidateMemory(shared); err != nil {
+		t.Fatalf("fixture must satisfy every field limit: %v", err)
+	}
+	p := &Partial{New: shared, RemainingBody: "로컬 지연은 150 ms다."}
+	for _, dryRun := range []bool{true, false} {
+		if _, err := s.Promote(context.Background(), m.ID, "group:payments", r.Revision, "partial-oversized", p, dryRun); err == nil {
+			t.Fatalf("accepted a header beyond the read limit (dry run %v)", dryRun)
+		}
+	}
+	snap := snapshot(t, s)
+	if _, exists := findMemory(snap, shared.ID); snap.Commit != r.Commit || exists {
+		t.Fatal("rejected promotion changed HEAD")
+	}
+	if status := gitTest(t, s, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("rejected promotion left working files: %s", status)
+	}
+	p.New.Aliases, p.New.Tags = p.New.Aliases[:8], p.New.Tags[:8]
+	if _, err := s.Promote(context.Background(), m.ID, "group:payments", r.Revision, "partial-within", p, false); err != nil {
+		t.Fatal(err)
+	}
+	if promoted, exists := findMemory(snapshot(t, s), shared.ID); !exists || len(promoted.Tags) != 8 {
+		t.Fatalf("accepted promotion is not readable: %+v", promoted)
 	}
 }
 

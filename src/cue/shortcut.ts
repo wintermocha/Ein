@@ -106,33 +106,48 @@ function reload(binary: string, target: string[]): void {
     throw new SetupError("실행 중인 Herdr에 F8 설정을 적용하지 못했습니다. 서버 상태를 확인하고 다시 실행하세요.");
 }
 
-export async function setVoiceShortcut(enabled: boolean): Promise<void> {
+// Writes the config and reloads every running server, undoing both if any reload fails.
+function applyConfig(binary: string | null, path: string, before: string | undefined, after: string | undefined): void {
+  const targets = binary ? activeServers(binary) : [];
+  if (before !== after) replaceConfig(path, before, after);
+  const applied: string[][] = [];
+  try {
+    if (binary) for (const target of targets) {
+      reload(binary, target);
+      applied.push(target);
+    }
+  }
+  catch (error) {
+    if (before !== after) {
+      replaceConfig(path, after, before);
+      if (binary) for (const target of applied) reload(binary, target);
+    }
+    throw error;
+  }
+}
+
+export type VoiceShortcutChange = { path: string; before: string | undefined; after: string };
+
+/** Returns the config it replaced so a caller can put it back exactly; undefined when nothing changed. */
+export async function setVoiceShortcut(enabled: boolean): Promise<VoiceShortcutChange | undefined> {
   const path = configPath();
   if (!enabled) {
     const current = readConfig(path) ?? "";
-    if (current === updateBinding(current, false)) return;
+    if (current === updateBinding(current, false)) return undefined;
   }
-  await withWorkspaceLock("voice-shortcut:" + path, new AbortController().signal, async () => {
+  return withWorkspaceLock("voice-shortcut:" + path, new AbortController().signal, async () => {
     const before = readConfig(path);
     const after = updateBinding(before ?? "", enabled);
-    if (!enabled && after === (before ?? "")) return;
+    if (!enabled && after === (before ?? "")) return undefined;
     const binary = herdrBinary();
     if (enabled) validate(binary, after);
-    const targets = binary ? activeServers(binary) : [];
-    if (before !== after) replaceConfig(path, before, after);
-    const applied: string[][] = [];
-    try {
-      if (binary) for (const target of targets) {
-        reload(binary, target);
-        applied.push(target);
-      }
-    }
-    catch (error) {
-      if (before !== after) {
-        replaceConfig(path, after, before);
-        if (binary) for (const target of applied) reload(binary, target);
-      }
-      throw error;
-    }
+    applyConfig(binary, path, before, after);
+    return before === after ? undefined : { path, before, after };
   });
+}
+
+/** Restores the exact config a change replaced, including a file that did not exist. */
+export async function revertVoiceShortcut(change: VoiceShortcutChange): Promise<void> {
+  await withWorkspaceLock("voice-shortcut:" + change.path, new AbortController().signal, async () =>
+    applyConfig(herdrBinary(), change.path, change.after, change.before));
 }

@@ -186,6 +186,17 @@ for (const entry of ["README", "ein update"]) {
     });
 }
 
+test("refuses to update before downloading while the release public key is unconfigured", async () => {
+  expect(readFileSync("src/release-public-key.txt", "utf8").trim()).toBe("UNCONFIGURED_EIN_RELEASE_PUBLIC_KEY");
+
+  const result = update([process.execPath, "src/cli.ts", "update"]);
+  expect(result.exitCode).not.toBe(0);
+  expect(existsSync(join(dir, "downloads"))).toBe(false);
+  expect(existsSync(join(dir, "executed"))).toBe(false);
+  expect(readFileSync(binary, "utf8")).toBe(oldBinary);
+  expect(readFileSync(marker, "utf8")).toBe(previous + "\n");
+});
+
 test("requires an existing installation before downloading an update", async () => {
   rmSync(binary);
   rmSync(marker);

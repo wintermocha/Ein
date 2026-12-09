@@ -198,7 +198,7 @@ export class TaskRunner {
     const candidate = parseWorkerResult(output);
     const receipt = attemptEvidence(revision, memory, []);
     if (!candidate) {
-      if (task.spec.criteria.length) this.rework(task, '완료했으면 {"reply":"…","evidence":["…"]}, 사용자 결정이 필요하면 {"kind":"ask","question":"…"} JSON으로 제출하세요.', receipt);
+      if (task.spec.criteria.length) await this.rework(task, '완료했으면 {"reply":"…","evidence":["…"]}, 사용자 결정이 필요하면 {"kind":"ask","question":"…"} JSON으로 제출하세요.', receipt);
       else this.store.escalate(task.id, task.attempt, "워커 응답에서 완료 여부를 확인할 수 없습니다. 작업 상태와 승인 필요 여부를 확인하세요.", receipt);
       return;
     }
@@ -210,7 +210,7 @@ export class TaskRunner {
       ? this.store.commandApprovals.requiredCommands(task, [...task.spec.checks.filter(check => "command" in check), ...candidate.commands])
       : [];
     if (commands.length + task.spec.checks.filter(check => "path" in check).length > 20) {
-      this.rework(task, "명세와 실행 중 추가한 검사를 합해 20개 이내로 제출하세요.", receipt);
+      await this.rework(task, "명세와 실행 중 추가한 검사를 합해 20개 이내로 제출하세요.", receipt);
       return;
     }
     if (this.store instanceof VerificationStore) {
@@ -223,7 +223,7 @@ export class TaskRunner {
 
   private rework(task: VerificationTask, feedback: string, receipt: VerificationEvidence) {
     if (task.attempt >= maxAttempts || feedback === task.feedback) return this.store.escalate(task.id, task.attempt, feedback, receipt);
-    this.store.retry(task, feedback, receipt);
+    return this.store.retry(task, feedback, receipt);
   }
 
   private async review(verifier: ReturnType<typeof selectVerifier>, cwd: string, inputs: {criteria: string[]; [key: string]: unknown}) {

@@ -39,20 +39,21 @@ type Handoff struct {
 	CostUSD        float64 `json:"cost_usd"`
 }
 type Config struct {
-	einProjects   map[string]bool
-	SessionModels map[string]string    `json:"-"`
-	SchemaVersion int                  `json:"schema_version"`
-	Folders       []FolderRegistration `json:"folders,omitempty"`
-	Projects      []Project            `json:"projects"`
-	Agents        map[string]HostAgent `json:"agents"`
-	Recall        Recall               `json:"recall"`
-	Handoff       Handoff              `json:"handoff"`
+	einProjects     map[string]bool
+	SessionModels   map[string]string    `json:"-"`
+	SchemaVersion   int                  `json:"schema_version"`
+	Folders         []FolderRegistration `json:"folders,omitempty"`
+	Projects        []Project            `json:"projects"`
+	Agents          map[string]HostAgent `json:"agents"`
+	Recall          Recall               `json:"recall"`
+	LessonThreshold int                  `json:"lesson_threshold"`
+	Handoff         Handoff              `json:"handoff"`
 }
 
 func Defaults() Config {
 	return Config{SchemaVersion: 1, Projects: []Project{}, Agents: map[string]HostAgent{
 		"claude": {Executable: "claude"}, "codex": {Executable: "codex"}, "agy": {Executable: "agy", Agent: "sniffer-memory-agent"},
-	}, Recall: Recall{3, 12 * 1024, 1000, 60}, Handoff: Handoff{Enabled: true, ContextPercent: 80, ContextTokens: 200_000}}
+	}, Recall: Recall{3, 12 * 1024, 1000, 60}, LessonThreshold: 2, Handoff: Handoff{Enabled: true, ContextPercent: 80, ContextTokens: 200_000}}
 }
 
 func Locate(override string) (Paths, error) {
@@ -140,6 +141,9 @@ func ValidID(id string) bool { return slug.MatchString(id) }
 func Validate(c Config) error {
 	if c.SchemaVersion != 1 {
 		return errors.New("unsupported config schema")
+	}
+	if c.LessonThreshold < 2 {
+		return errors.New("lesson_threshold는 2 이상이어야 합니다")
 	}
 	for _, h := range []string{"claude", "codex", "agy"} {
 		if _, ok := c.Agents[h]; !ok {

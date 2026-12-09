@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { createRunTurn } from "../src/orchestrator/agent-turn";
-import type { RunTurn } from "../src/orchestrator/turn-contract";
+import { JobQueue } from "../src/orchestrator/job-queue";
+import type { RunTurn, TurnRequest } from "../src/orchestrator/turn-contract";
+import { trackCorrections } from "../src/orchestrator/turn-corrections";
 import { createHarness } from "./fixtures/dispatch";
+import { installLessonRecorder, isolateLessonEnvironment } from "./fixtures/lesson-recorder";
 
 const header = z.object({ jobId: z.number(), attempt: z.number(), resultFile: z.string() });
 type Frame = z.infer<typeof header>;
@@ -76,5 +80,53 @@ test("a Slack correction reaches the reserved running turn once before the next 
   } finally {
     await h.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  { outcome: "confirmed", scope: "project", records: true },
+  { outcome: "pending", scope: "project", records: false },
+  { outcome: "confirmed", scope: "workspace", records: false },
+] as const)("$outcome correction in $scope scope records only a project lesson without an inferred domain", async ({ outcome, scope, records }) => {
+  const directory = mkdtempSync(join(tmpdir(), "ein-correction-lesson-"));
+  const restore = isolateLessonEnvironment(directory);
+  using db = new Database(":memory:");
+  try {
+    const output = installLessonRecorder(directory);
+    const queue = new JobQueue(db);
+    const session = { id: "session-1", runner: "codex", cwd: directory } as const;
+    const input = { channel: "C", threadTs: "1.0", user: "owner" };
+    queue.enqueue({ ...input, key: "original", ts: "1.0", text: "Update the layout", conversation: "thread", source: "mention" });
+    const [job] = queue.ready();
+    const running = job && queue.advance(job.id, job.attempt, { stage: "running/main", sessionId: session.id });
+    if (!job || !running) throw new Error("Missing running fixture job");
+    const correction = { ...input, key: "correction", ts: "2.0", text: "Keep the screen layout stable" };
+    queue.corrections.submit(job.id, correction);
+    const memoryScope: TurnRequest["memoryScope"] = scope === "project" ? {
+      kind: "project", projectId: "web", projectRoot: directory, workingDirectory: directory,
+      command: { executable: "fake", env: {
+        EIN_HOME: directory, EIN_CONFIG: join(directory, "config.json"),
+        EIN_SNIFFER_EXPECT_PROJECT: "web", EIN_SNIFFER_DELEGATION: "assigned",
+      } },
+    } : { kind: "workspace" };
+    const inspect = trackCorrections(queue.corrections, { async steer() { return outcome; } }, {
+      jobId: job.id, attempt: running.attempt, session, role: "conversation", memoryScope,
+      input: job.text, projects: ["web"], canAssign: false, canEscalate: false,
+    });
+
+    await inspect(session, "nonce", new AbortController().signal, false);
+
+    expect(await Bun.file(output).exists()).toBe(records);
+    if (records) {
+      const [project, payload] = (await Bun.file(output).text()).split("\n");
+      expect(project).toBe("web");
+      expect(JSON.parse(payload ?? "")).toEqual({
+        kind: "correction", source: { session: session.id, message: correction.key, task: String(job.id) },
+        reasons: [{ feedback: correction.text }],
+      });
+    }
+  } finally {
+    restore();
+    rmSync(directory, { recursive: true, force: true });
   }
 });

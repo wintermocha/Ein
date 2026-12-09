@@ -61,7 +61,9 @@ async function main(args: readonly string[]): Promise<number> {
   }
 
   const checkedIn = baselineSchema.parse(await Bun.file(join(root, baselinePath)).json());
-  const sha = git(["rev-parse", "--verify", "--end-of-options", `${ref ?? "origin/dev"}^{commit}`]).trim();
+  // Locally, compare with the fork point so baselines lowered on dev later do not fail an unrebased branch.
+  const sha = ref === undefined ? git(["merge-base", "HEAD", "origin/dev"]).trim()
+    : git(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim();
   // Only the first rollout to a branch has no previous baseline.
   const hasBaseline = git(["ls-tree", "--name-only", sha, "--", baselinePath]).trim() === baselinePath;
   const previous = hasBaseline ? baselineSchema.parse(JSON.parse(git(["show", `${sha}:${baselinePath}`]))) : checkedIn;

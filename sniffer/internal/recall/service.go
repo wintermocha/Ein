@@ -342,7 +342,7 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	}
 	if len(memories) == 0 {
 		result.Status = "none_selected"
-		return result, nil
+		return finish(result)
 	}
 	if len(memories) > s.Config.Recall.OutputCount {
 		memories = memories[:s.Config.Recall.OutputCount]

@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { agentEinCommand } from "../cli-invocation";
-import { modelId, runnerSchema, sessionModel, sessionModels, SetupError, taskWorktreesSchema, type Runner } from "../config";
+import { loadConfig, modelId, runnerSchema, sessionModel, sessionModels, SetupError, taskWorktreesSchema, type Runner } from "../config";
 import { snifferEnvironment } from "../memory/sniffer";
 
 const usage = "Usage: ein orchestration enable [codex|claude|omo] | disable | status";
@@ -87,6 +87,12 @@ export function worktreeSettings() {
     if (!(error instanceof Error)) throw error;
     throw new SetupError("EIN_CONFIG에서 taskWorktrees 설정을 읽을 수 없습니다.", { cause: error });
   }
+}
+
+/** The receiver's resolved config, so a worktree excludes the same private paths; undefined when none is configured. */
+export function worktreeConfig() {
+  const file = snifferEnvironment().EIN_CONFIG;
+  return existsSync(file) ? loadConfig(file) : undefined;
 }
 
 export const taskUsage = "Usage: ein task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT] (or pipe text to stdin)";

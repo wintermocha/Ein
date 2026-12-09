@@ -32,8 +32,8 @@ function repository() {
     return { code, out, err };
   };
   const ein = (args: string[], bunFlags: string[] = []) => result(spawn([...bunFlags, cli, ...args]));
-  const settings = (taskWorktrees: object) => writeFileSync(config, JSON.stringify({
-    team: "TTEST", appId: "ATEST", botUser: "UBOT", ownerUser: "UOWNER", watchChannels: [], stateFile, taskWorktrees,
+  const settings = (taskWorktrees: object, extra: object = {}) => writeFileSync(config, JSON.stringify({
+    team: "TTEST", appId: "ATEST", botUser: "UBOT", ownerUser: "UOWNER", watchChannels: [], stateFile, taskWorktrees, ...extra,
   }));
   const task = async (goal = "noop", bunFlags: string[] = []) =>
     ein(["task", "--runner", "claude", "--worktree", goal], bunFlags);
@@ -98,6 +98,24 @@ test.skipIf(process.platform !== "darwin")("an APFS worktree runs a child check 
   expect(response.code, response.err).toBe(0);
   expect(response.out.trim()).toBe("ready");
   expect(readFileSync(join(repo.cwd, "node_modules", "fixture", "index.js"), "utf8")).toContain("already installed");
+});
+
+test("ein task --worktree does not clone configured receiver state or token files found in a dependency directory", async () => {
+  using repo = repository();
+  localDependencies(repo.cwd);
+  const stateFile = join(repo.cwd, ".cache", "build", "state.sqlite");
+  const botTokenFile = join(repo.cwd, ".cache", "build", "bot-token");
+  writeFileSync(stateFile, "state");
+  writeFileSync(botTokenFile, "xoxb-fixture");
+  repo.settings({ dependencyDirs: [".cache/build"], fallbackCopy: true }, { stateFile, botTokenFile });
+
+  const response = await repo.task();
+
+  expect(response.code, response.err).toBe(0);
+  const copied = join(repo.tree(response.out.trim()), ".cache", "build");
+  expect(readFileSync(join(copied, "marker"), "utf8")).toBe("cached");
+  expect(existsSync(join(copied, "state.sqlite"))).toBe(false);
+  expect(existsSync(join(copied, "bot-token"))).toBe(false);
 });
 
 test.each([false, true])("without APFS, copying existing dependencies is opt-in (fallbackCopy=%s)", async fallbackCopy => {

@@ -10,7 +10,7 @@ import { z } from "zod";
 import agentPrinciples from "../../docs/AGENT-PRINCIPLES.md" with { type: "text" };
 import { SetupError, type Runner } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
-import { orchestrationRunner, parseTask, taskUsage, worktreeSettings, type CodexEffort } from "./task-options";
+import { orchestrationRunner, parseTask, taskUsage, worktreeConfig, type CodexEffort } from "./task-options";
 import { createTaskWorktree, reportTaskWorktree, worktreeCwd, worktreeEnvironment } from "./git-worktree";
 import { cleanUsage } from "./worktree-clean";
 import { cloneWorktreeDependencies } from "./worktree-dependencies";
@@ -90,9 +90,9 @@ export async function workerTask(args: string[]) {
     if (options.selection) console.error(`Ein: requested ${options.selection}`);
     const cwd = realpathSync(process.cwd());
     if (options.worktree) {
-      const settings = worktreeSettings();
+      const config = worktreeConfig();
       worktree = await createTaskWorktree(cwd, controller.signal);
-      await cloneWorktreeDependencies(worktree.root, worktree.directory, { settings, signal: controller.signal });
+      await cloneWorktreeDependencies(worktree.root, worktree.directory, { settings: config?.taskWorktrees, config, signal: controller.signal });
     }
     const reply = await runWorker({ ...options, purpose: "task", cwd: worktree ? await worktreeCwd(worktree.cwd) : cwd,
       task, signal: controller.signal, showStderr: true, ...(worktree && { env: worktreeEnvironment() }) });

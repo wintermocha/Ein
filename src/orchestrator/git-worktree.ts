@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { SetupError } from "../config";
@@ -21,10 +21,27 @@ export async function git(cwd: string, args: string[], signal?: AbortSignal) {
   return result.stdout.replace(/\n$/, "");
 }
 
-export async function taskWorktreeDirectory(id: string) {
+export async function taskWorktreeRoot() {
   const root = join(snifferEnvironment().EIN_HOME, "task-worktrees");
   await mkdir(dirname(root), { recursive: true, mode: 0o700 });
-  return join(await realpath(ensurePrivateDirectory(root)), id);
+  return realpath(ensurePrivateDirectory(root));
+}
+
+export async function taskWorktreeDirectory(id: string) {
+  return join(await taskWorktreeRoot(), id);
+}
+
+export async function addTaskWorktree(root: string, worktree: {
+  readonly directory: string; readonly branch: string; readonly base: string; readonly ledger?: string | null;
+}) {
+  const { directory, branch, base, ledger } = worktree;
+  const sourceRef = await git(root, ["symbolic-ref", "--quiet", "HEAD"]).catch(error => {
+    if (error instanceof Error && "code" in error && error.code === 1) return null;
+    throw error;
+  });
+  await git(root, ["worktree", "add", "-b", branch, directory, base]);
+  await writeFile(directory + ".owner", JSON.stringify({ pid: process.pid, base, sourceRef, ledger }),
+    { mode: 0o600, flag: "wx" });
 }
 
 export async function createTaskWorktree(cwd: string, signal: AbortSignal) {
@@ -40,8 +57,8 @@ export async function createTaskWorktree(cwd: string, signal: AbortSignal) {
   const branch = "codex/ein-task-" + id;
   const directory = await taskWorktreeDirectory(id);
   // Finish registering this worktree before observing cancellation so it can always be reported.
-  await git(root, ["worktree", "add", "-b", branch, directory, base]);
-  return { branch, base, directory, cwd: join(directory, relative(root, cwd)) };
+  await addTaskWorktree(root, { branch, base, directory });
+  return { branch, base, root, directory, cwd: join(directory, relative(root, cwd)) };
 }
 
 export async function worktreeCwd(cwd: string) {

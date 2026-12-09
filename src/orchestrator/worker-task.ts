@@ -9,8 +9,7 @@ import { z } from "zod";
 import agentPrinciples from "../../docs/AGENT-PRINCIPLES.md" with { type: "text" };
 import { SetupError, type Runner } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
-import { orchestrationRunner, parseTask, taskUsage, type CodexEffort } from "./task-options";
-import { createTaskWorktree, reportTaskWorktree, worktreeCwd, worktreeEnvironment } from "./git-worktree";
+import type { CodexEffort } from "./task-options";
 
 function durationMs(key: string, fallback: number): number {
   const raw = process.env[key];
@@ -34,6 +33,7 @@ type WorkerRequest = {
   readonly signal: AbortSignal;
   // Only the interactive `ein task` command shows worker diagnostics; receiver paths discard them unread.
   readonly showStderr?: boolean;
+  readonly worktree?: boolean;
 };
 
 async function workerArgs({ purpose, runner, model, effort, cwd, signal, access, observer }: WorkerRequest, executable: string,
@@ -66,35 +66,6 @@ async function workerArgs({ purpose, runner, model, effort, cwd, signal, access,
   }
 }
 
-export async function workerTask(args: string[]) {
-  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(taskUsage + "\n--effort sets the Codex worker's reasoning effort for this task.");
-    return;
-  }
-  const folderRunner = orchestrationRunner();
-  if (!folderRunner) throw new SetupError("Run ein orchestration enable in this directory first.");
-  const options = parseTask(args, folderRunner);
-  const task = options.task ?? (process.stdin.isTTY ? "" : await Bun.stdin.text());
-  if (!task.trim()) throw new SetupError("Provide task text as one argument or on stdin.");
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
-  process.on("SIGTERM", cancel);
-  process.on("SIGINT", cancel);
-  let worktree: Awaited<ReturnType<typeof createTaskWorktree>> | undefined;
-  try {
-    if (options.selection) console.error(`Ein: requested ${options.selection}`);
-    const cwd = realpathSync(process.cwd());
-    if (options.worktree) worktree = await createTaskWorktree(cwd, controller.signal);
-    const reply = await runWorker({ ...options, purpose: "task", cwd: worktree ? await worktreeCwd(worktree.cwd) : cwd,
-      task, signal: controller.signal, showStderr: true, ...(worktree && { env: worktreeEnvironment() }) });
-    process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
-  } finally {
-    if (worktree) await reportTaskWorktree(worktree);
-    process.off("SIGTERM", cancel);
-    process.off("SIGINT", cancel);
-  }
-}
-
 /** Reports each silent period once: after `ms` without progress, and again only after new progress. */
 export function silenceReporter(ms: number, report: () => void) {
   const timer = setTimeout(report, ms);
@@ -116,7 +87,8 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   signal.throwIfAborted();
   // Hold the worker until the independent crash guard is listening. EOF before the
   // handshake makes this shell exit, including a receiver crash during startup.
-  const child = spawn(observer ? "/bin/sh" : executable, observer ? [
+  const guarded = Boolean(observer || request.worktree);
+  const child = spawn(guarded ? "/bin/sh" : executable, guarded ? [
     "-c", 'IFS= read -r ready && exec "$@"', "ein-worker", executable, ...argv,
   ] : argv, {
     cwd: realpathSync(cwd), env,
@@ -128,7 +100,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   void closed.catch(() => {});
   // A CLI may exit before reading stdin, for example if it rejects an option.
   child.stdin.on("error", () => {});
-  const guard = observer && child.pid ? guardWorker(child.pid) : undefined;
+  const guard = guarded && child.pid ? guardWorker(child.pid) : undefined;
   const interrupted = Promise.withResolvers<never>();
   void interrupted.promise.catch(() => {});
   const pid = child.pid;
@@ -205,7 +177,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
       // Output remains observable if the OS loses the watch while a task is running.
       files.on("error", () => files?.close());
     }
-    child.stdin.end(observer ? "ready\n" + task : task);
+    child.stdin.end(guarded ? "ready\n" + task : task);
     output = finalReply(runner, child.stdout, progress, observer);
     const result = Promise.all([closed, output]);
     // A cleanup failure after the leader exits rejects interrupted even without an observer,
@@ -236,7 +208,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     silence?.stop();
     signal.removeEventListener("abort", cancel);
     files?.close();
-    if (observer) {
+    if (guarded) {
       let confirmed = false;
       try {
         child.stdout.destroy();
@@ -253,7 +225,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
         } catch (cause) {
           throw new WorkerCleanupError(cause);
         } finally {
-          if (confirmed) observer.process(undefined);
+          if (confirmed) observer?.process(undefined);
         }
       }
     }

@@ -39,6 +39,12 @@ export const mainSession = z.strictObject({ runner: mainHost, model: modelId.opt
 export type MainSession = z.infer<typeof mainSession>;
 const voiceString = z.string().trim().min(1).regex(/^[^\x00-\x1f\x7f]+$/u);
 const whisperLanguage = z.string().regex(/^(?:auto|[a-z]{2,3})$/);
+export const taskWorktreesSchema = z.strictObject({
+  dependencyDirs: z.array(z.string().regex(/^[\w.@-]+(?:\/[\w.@-]+)*$/u)
+    .refine(path => !path.split("/").some(part => [".", "..", ".git"].includes(part.toLowerCase())))).optional(),
+  fallbackCopy: z.boolean().optional(),
+  graceDays: z.number().int().min(0).max(36500).optional(),
+});
 export const slackVoiceSchema = z.strictObject({
   enabled: z.boolean(),
   voiceConfig: voiceString.optional(),
@@ -68,6 +74,7 @@ const configSchema = z.strictObject({
   taskVerification: z.strictObject({
     ...taskBudgetFields, enabled: z.boolean(), verifierModel: modelId.optional(), verifierRunner: runnerSchema.optional(),
   }).partial({ maxMinutes: true, maxTokens: true }).optional(),
+  taskWorktrees: taskWorktreesSchema.optional(),
   slackVoice: slackVoiceSchema.optional(),
   projects: projectsSchema.optional(),
 });

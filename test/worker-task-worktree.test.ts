@@ -38,9 +38,11 @@ test("concurrent worktree tasks preserve a dirty parent and report reviewable ch
     mkdirSync(cwd);
     mkdirSync(bin);
     git(cwd, "init", "-q", "-b", "parent");
+    git(cwd, "config", "user.name", "Ein");
+    git(cwd, "config", "user.email", "ein@example.test");
     writeFileSync(join(cwd, "tracked.txt"), "base\n");
     git(cwd, "add", "tracked.txt");
-    git(cwd, "-c", "user.name=Ein", "-c", "user.email=ein@example.test", "commit", "-qm", "base");
+    git(cwd, "commit", "-qm", "base");
     writeFileSync(join(cwd, "tracked.txt"), "parent index\n");
     git(cwd, "add", "tracked.txt");
     writeFileSync(join(cwd, "tracked.txt"), "parent working copy\n");

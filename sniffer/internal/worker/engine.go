@@ -233,12 +233,24 @@ func (e *Engine) handle(ctx context.Context, v host.Event) (Response, error) {
 		e.mu.Unlock()
 		return Response{Status: "stale"}, nil
 	}
-	s.job = nil
-	e.mu.Unlock()
 	if current.err != nil {
+		s.job = nil
+		e.mu.Unlock()
 		return Response{Status: "agent_failed"}, nil
 	}
-	return e.Core.Complete(ctx, current.binding, current.decision)
+	e.mu.Unlock()
+	out, err = e.Core.Complete(ctx, current.binding, current.decision)
+	// A completion cut off by the deadline keeps its finished job, so the next hook
+	// for the same observation revalidates the result instead of dropping it.
+	if err != nil && ctx.Err() != nil {
+		return Response{}, err
+	}
+	e.mu.Lock()
+	if s.job == current {
+		s.job = nil
+	}
+	e.mu.Unlock()
+	return out, err
 }
 
 // prepare is serialized by the conversation gate. The engine mutex protects

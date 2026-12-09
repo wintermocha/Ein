@@ -289,13 +289,19 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	if err != nil {
 		return Response{}, err
 	}
-	a.Finished = true
-	if err = writeActive(path, a); err != nil {
-		return Response{}, err
+	// Finish the request only with its final outcome. A completion cut off before
+	// then stays retryable; the claim is keyed by request ID, so a retry never
+	// delivers the same batch twice.
+	finish := func(r Response) (Response, error) {
+		a.Finished = true
+		if err := writeActive(path, a); err != nil {
+			return Response{}, err
+		}
+		return r, nil
 	}
 	if d.Decision == "none" {
 		result.Status = "none_selected"
-		return result, nil
+		return finish(result)
 	}
 	snap, err := s.Snapshot(ctx)
 	if err != nil {
@@ -304,7 +310,7 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	anc, err := snap.AccessChain(project)
 	if err != nil || strings.Join(anc, "\x00") != strings.Join(a.Ancestors, "\x00") {
 		result.Status = "stale_scope"
-		return result, nil
+		return finish(result)
 	}
 	memories := []model.Memory{}
 	distance := map[string]int{}
@@ -315,7 +321,7 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 		m, e := search.Read(snap, project, ref.ID)
 		if e != nil || m.Revision != ref.Revision {
 			result.Status = "stale_memory"
-			return result, nil
+			return finish(result)
 		}
 		// Scope precedence is deterministic storage policy, not relevance ranking.
 		// A newly added project override invalidates an older inherited selection.
@@ -323,7 +329,7 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 			for _, other := range snap.Memories {
 				if n, allowed := distance[other.ScopeID]; allowed && other.Key == m.Key && n < distance[m.ScopeID] {
 					result.Status = "stale_memory"
-					return result, nil
+					return finish(result)
 				}
 			}
 		}
@@ -335,7 +341,7 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	memories = Bound(memories, s.Config.Recall.OutputBytes)
 	if len(memories) == 0 {
 		result.Status = "output_budget"
-		return result, nil
+		return finish(result)
 	}
 	base.Epoch = epoch
 	delivery, err := s.Ledger.ClaimContext(ctx, base, "session-"+key, b.RequestID, memories, false)
@@ -344,13 +350,13 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	}
 	if len(delivery.Memories) == 0 {
 		result.Status = "duplicate"
-		return result, nil
+		return finish(result)
 	}
 	result.Status = "claimed"
 	result.Context = Format(delivery.Memories)
 	result.DeliveryID = delivery.ID
 	result.Snapshot = snap.Commit
-	return result, nil
+	return finish(result)
 }
 
 func (s *Service) Ack(b Binding, id string, epoch int, outcome string) error {

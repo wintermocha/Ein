@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import ky from "ky";
@@ -13,6 +12,7 @@ import { taskSpec } from "../src/orchestrator/task-spec";
 import { deliverNext } from "../src/slack/sender";
 
 import { cli, readTurn, sessionFixture, wire } from "./fixtures/attached-session";
+import { installFixtureGit } from "./fixtures/git";
 
 function seedHeldReview(folder: string) {
   const session = JSON.stringify(["UOWNER", folder, "session:lead"]);
@@ -350,12 +350,10 @@ test.each(["checks", "default verifier", "configured verifier", "Claude main", "
   const fixture = readFileSync(join(import.meta.dir, "fixtures/verification-codex.ts"), "utf8");
   writeFileSync(join(bin, "codex"), "#!" + process.execPath + "\n" + fixture, { mode: 0o700 });
   if (expectedRunner !== "codex") writeFileSync(join(bin, expectedRunner), "#!" + process.execPath + "\n" + fixture, { mode: 0o700 });
-  const git = (args: string[]) => execFileSync("git", args, { cwd: project, encoding: "utf8" }).trim();
-  if (checks) {
-    symlinkSync(Bun.which("git")!, join(bin, "git"));
-    git(["init", "--quiet"]);
-    git(["-c", "user.name=Fixture", "-c", "user.email=test@localhost", "-c", "core.hooksPath=/dev/null",
-      "commit", "--no-gpg-sign", "--allow-empty", "-m", "base"]);
+  const git = checks ? installFixtureGit(bin) : undefined;
+  if (git) {
+    git(project, "init", "--quiet");
+    git(project, "commit", "--allow-empty", "-m", "base");
   }
   const next = () => success(["slack", "next", "--session", "lead"]);
   const receiver = connect(undefined, 2, true);
@@ -398,11 +396,11 @@ test.each(["checks", "default verifier", "configured verifier", "Claude main", "
     const calls = readFileSync(join(folder, "calls"), "utf8").trim().split("\n").map(line =>
       z.object({ reviewer: z.boolean(), runner: z.string(), model: z.string(), attempt: z.number() }).parse(JSON.parse(line)));
     expect(calls.filter(c => !c.reviewer).map(c => c.attempt)).toEqual([1, 2]);
-    if (checks) {
+    if (git) {
       expect(calls.some(c => c.reviewer)).toBe(false);
       expect(posted.text).toContain("result.txt · ready 확인");
       expect(posted.text).not.toContain("Unverified worker claim");
-      expect(git(["show", "codex/ein-task-" + id + ":result.txt"])).toBe("ready");
+      expect(git(project, "show", "codex/ein-task-" + id + ":result.txt")).toBe("ready");
       expect(existsSync(join(project, "result.txt"))).toBe(false);
     } else {
       const verifierCalls = calls.filter(c => c.reviewer).map(c => [c.runner, c.model]);

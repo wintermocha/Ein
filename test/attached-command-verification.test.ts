@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { readTurn, sessionFixture } from "./fixtures/attached-session";
+import { installFixtureGit } from "./fixtures/git";
 
 const checkProgram = `#!${process.execPath}
 import { existsSync, writeFileSync } from "node:fs";
@@ -16,13 +16,10 @@ if ((await Bun.file("state.txt").text()) === "incomplete") process.exit(1);
 const proposed = ["check-state", "--verify"];
 
 function commitProject(project: string, bin: string) {
-  const git = Bun.which("git");
-  if (!git) throw new Error("Git is required for the project fixture");
-  symlinkSync(git, join(bin, "git"));
-  execFileSync(git, ["init", "--quiet", project]);
-  execFileSync(git, ["-C", project, "add", "."]);
-  execFileSync(git, ["-C", project, "-c", "user.name=Test", "-c", "user.email=t@example.test", "-c",
-    "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-qm", "base"]);
+  const git = installFixtureGit(bin);
+  git(project, "init", "--quiet");
+  git(project, "add", ".");
+  git(project, "commit", "-qm", "base");
 }
 
 const commandTest = process.platform === "darwin" ? test : test.skip;
@@ -34,12 +31,7 @@ commandTest.each(["investigation", "edit", "denial", "paused check exit"])("%s c
   if (kind === "edit") commitProject(project, bin);
   const config = JSON.parse(readFileSync(configFile, "utf8"));
   writeFileSync(configFile, JSON.stringify({ ...config, projects: { sample: { path: project } }, taskVerification: { enabled: true } }));
-  const pausedCheck = `#!${process.execPath}
-import { renameSync } from "node:fs";
-await Bun.write("check.pid.tmp", String(process.pid));
-renameSync("check.pid.tmp", "check.pid");
-await Bun.sleep(30000);
-`;
+  const pausedCheck = `#!${process.execPath}\n${readFileSync(join(import.meta.dir, "fixtures", "paused-check.ts"), "utf8")}`;
   writeFileSync(join(bin, "check-state"), kind === "paused check exit" ? pausedCheck : checkProgram, { mode: 0o700 });
   writeFileSync(join(bin, "codex"), `#!${process.execPath}
 import { appendFileSync } from "node:fs";

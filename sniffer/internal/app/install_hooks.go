@@ -110,14 +110,15 @@ func prepareHooks(profile, template, binary, host string) (hookEdit, error) {
 			hooks[event] = current
 		}
 	case "agy":
-		group, ok := entries["sniffer-memory"].(map[string]any)
-		if !ok {
-			return edit, errors.New("invalid agy template")
+		for name, group := range entries {
+			if _, ok := group.(map[string]any); !ok {
+				return edit, errors.New("invalid agy template")
+			}
+			if original, exists := opts[name]; exists && !reflect.DeepEqual(original, group) {
+				return edit, fmt.Errorf("existing %s hook differs; see the integration guide", name)
+			}
+			opts[name] = group
 		}
-		if original, exists := opts["sniffer-memory"]; exists && !reflect.DeepEqual(original, group) {
-			return edit, errors.New("existing sniffer-memory hook differs; see the integration guide")
-		}
-		opts["sniffer-memory"] = group
 	default:
 		return edit, fmt.Errorf("unknown hook host %q", host)
 	}

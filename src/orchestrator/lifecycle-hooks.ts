@@ -37,7 +37,8 @@ export class LifecycleHooks {
         ON CONFLICT(transition) DO NOTHING`).run(key, token);
       if (!inserted.changes) return;
     } catch (error) {
-      if (error instanceof Error) return; // An unavailable claim must not allow an untracked execution.
+      // lint-ratchet: fail-open -- An unavailable claim must not allow an untracked execution.
+      if (error instanceof Error) return;
       throw error;
     }
     // The caller can be inside nested SQLite transactions. Only a committed
@@ -67,7 +68,8 @@ export class LifecycleHooks {
       });
       await processHandle.exited;
     } catch (error) {
-      if (error instanceof Error) return; // Never leak command arguments or interrupt Slack delivery.
+      // lint-ratchet: fail-open -- Never leak command arguments or interrupt Slack delivery.
+      if (error instanceof Error) return;
       throw error;
     }
   }

@@ -190,9 +190,12 @@ export abstract class TaskControlStore extends VerificationLedger {
   }
 
   private withdrawConfirmation(id: string) {
+    // Keep sent receipts, but discard unconfirmed handoffs so neither a late settlement
+    // nor a future history scan can reopen the approval or block later replies.
     this.db.query(`UPDATE slack_deliveries SET status = 'held', terminal = 1, text = NULL, reason = 'task_cancelled'
-      WHERE status = 'queued' AND (id = ? OR id IN (SELECT 'check-approval:' || id
-        FROM command_requests WHERE task = ? AND decision = 'waiting'))`).run("task-confirm:" + id, id);
+      WHERE terminal = 0 AND ((id = ? AND status != 'sent') OR (status = 'queued' AND id IN (
+        SELECT 'check-approval:' || id FROM command_requests WHERE task = ? AND decision = 'waiting'
+      )))`).run("task-confirm:" + id, id);
   }
 
   holdForApproval(id: string, reason: string): boolean {

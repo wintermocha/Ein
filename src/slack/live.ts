@@ -124,7 +124,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
     }
   }
   function wakeVoice() {
-    if (!config.slackVoice?.enabled || voiceSignal.aborted) return;
+    if (voiceSignal.aborted) return;
     if (voiceWork) { voiceWakePending = true; return; }
     voiceWakePending = false;
     voiceWork = processSlackVoice(state, config, {
@@ -139,7 +139,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
   function receive(event: unknown) {
     const tracked = state.consume(event, config);
     deliverReady();
-    wakeVoice();
+    if (config.slackVoice?.enabled) wakeVoice();
     return tracked;
   }
   const now = () => (Date.now() / 1000).toFixed(6);
@@ -182,6 +182,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
         .catch(failLocal);
     }
     wakeBookmarks();
+    // Even with voice disabled, settle any reservations left by the previous run.
     wakeVoice();
     if (typeof mode !== "string" && !signal.aborted) {
       const { serveAttached } = await import("./session");

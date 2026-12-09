@@ -21,7 +21,9 @@ if (reviewer) {
     { criterion: 0, met, evidence: met ? "inventory checked" : "missing count" }], feedback: met ? "" : "Count the inventory." });
   if (model === "malformed-verifier") text = '{"decision":"pass","findings":[],"feedback":""}';
 } else {
-  while (!existsSync(join(home, "continue"))) await Bun.sleep(10);
+  const deadline = Date.now() + 30_000;
+  while (!existsSync(join(home, "continue")) && Date.now() < deadline) await Bun.sleep(10);
+  if (!existsSync(join(home, "continue"))) process.exit(7);
   if (!input.criteria.length) {
     await Bun.write("result.txt", input.attempt === 1 ? "incomplete" : "ready");
   } else {

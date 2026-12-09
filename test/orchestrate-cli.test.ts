@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { ReceiverState } from "../src/state";
 import { waitFor } from "./fixtures/sdk-peer";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import { SessionRouting } from "../src/orchestrator/session-routing";
 import { turnFiles } from "../src/orchestrator/turn-files";
 import type { projectTask } from "../src/orchestrator/task-spec";
 import type { z } from "zod";
+import { installFixtureGit } from "./fixtures/git";
 
 function installRunner(bin: string) {
   mkdirSync(bin);
@@ -220,12 +221,10 @@ test.each(["criteria", "files"])("orchestrate posts one verified reply in the or
     assign(files
       ? { goal: "Prepare inventory", mode: "write", checks: [{ path: "result.txt", contains: "ready" }] }
       : { goal: "Report inventory", checks: [{ path: "inventory.txt" }], criteria: ["Count ready inventory"] }, "resumed-model");
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: project, encoding: "utf8" }).trim();
-    if (files) {
-      symlinkSync(Bun.which("git")!, join(bin, "git"));
-      git("init", "--quiet");
-      git("-c", "user.name=Fixture", "-c", "user.email=test@localhost", "-c", "core.hooksPath=/dev/null",
-        "commit", "--no-gpg-sign", "--allow-empty", "-m", "base");
+    const git = files ? installFixtureGit(bin) : undefined;
+    if (git) {
+      git(project, "init", "--quiet");
+      git(project, "commit", "--allow-empty", "-m", "base");
     } else {
       writeFileSync(join(project, "inventory.txt"), "ready");
     }
@@ -236,12 +235,12 @@ test.each(["criteria", "files"])("orchestrate posts one verified reply in the or
     expect(posts[0]).toMatchObject({ channel: "CPROJECT", thread_ts: "1000000000.000001" });
     const calls = rows("calls");
     expect(calls.filter(call => !call.reviewer).map(call => call.attempt)).toEqual([1, 2]);
-    if (files) {
+    if (git) {
       expect(calls.filter(call => call.reviewer)).toHaveLength(0);
       expect(posts[0].text).toContain("result.txt · ready 확인");
       const revision = posts[0].text.match(/Git: ([0-9a-f]{40}) \(codex\/ein-task-/u)?.[1];
       expect(revision).toBeDefined();
-      expect(git("show", revision + ":result.txt")).toBe("ready");
+      expect(git(project, "show", revision + ":result.txt")).toBe("ready");
       expect(existsSync(join(project, "result.txt"))).toBe(false);
     } else {
       expect(calls.filter(call => call.reviewer).map(call => [call.attempt, call.model, call.sandbox]))

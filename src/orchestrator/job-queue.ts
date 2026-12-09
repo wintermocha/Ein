@@ -95,6 +95,10 @@ export class JobQueue extends DeliveryStore {
     return this.db.query<Job, [number]>("SELECT * FROM jobs WHERE id = ?").get(id) ?? undefined;
   }
 
+  hasAmbiguousDelivery(sessionId: string): boolean {
+    return !!this.db.query("SELECT 1 FROM jobs WHERE sessionId = ? AND status = 'held' AND reason = 'DELIVERY-AMBIGUOUS' LIMIT 1").get(sessionId);
+  }
+
   advance(id: number, attempt: number, step: Step): Job | undefined {
     return this.db.transaction(() => {
       const current = this.editable(id, attempt);

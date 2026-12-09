@@ -187,10 +187,16 @@ for (const entry of ["README", "ein update"]) {
 }
 
 test("refuses to update before downloading while the release public key is unconfigured", async () => {
-  expect(readFileSync("src/release-public-key.txt", "utf8").trim()).toBe("UNCONFIGURED_EIN_RELEASE_PUBLIC_KEY");
-
-  const result = update([process.execPath, "src/cli.ts", "update"]);
-  expect(result.exitCode).not.toBe(0);
+  const unpinned = mkdtempSync(join(tmpdir(), "ein-test-unpinned-"));
+  try {
+    cpSync("src", join(unpinned, "src"), { recursive: true });
+    for (const name of ["docs", "sniffer", "node_modules"]) symlinkSync(resolve(name), join(unpinned, name));
+    writeFileSync(join(unpinned, "src/release-public-key.txt"), "UNCONFIGURED_EIN_RELEASE_PUBLIC_KEY\n");
+    const result = update([process.execPath, join(unpinned, "src/cli.ts"), "update"]);
+    expect(result.exitCode).not.toBe(0);
+  } finally {
+    rmSync(unpinned, { recursive: true, force: true });
+  }
   expect(existsSync(join(dir, "downloads"))).toBe(false);
   expect(existsSync(join(dir, "executed"))).toBe(false);
   expect(readFileSync(binary, "utf8")).toBe(oldBinary);

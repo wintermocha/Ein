@@ -2,11 +2,14 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,9 +33,9 @@ func KillDenial(ctx context.Context, script string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	pid, role := protectedMatch(targets, table, os.Getpid())
+	pid, role, err := protectedMatch(targets, table, os.Getpid())
 	if pid == 0 {
-		return "", nil
+		return "", err
 	}
 	return fmt.Sprintf("Ein이 보호하는 %s(PID %d)에 종료 신호를 보낼 수 없습니다.", role, pid), nil
 }
@@ -94,14 +97,21 @@ func processFields(line string, count int) ([]int, string) {
 	return nums, strings.TrimSpace(line)
 }
 
-func protectedMatch(targets []termination, table map[int]process, hookPID int) (int, string) {
+// protectedMatch reports the lowest matching protected PID so repeated checks
+// of one command give the same reason.
+func protectedMatch(targets []termination, table map[int]process, hookPID int) (int, string, error) {
+	self, ok := table[hookPID]
+	if !ok {
+		// Without the hook's own uid and group the ownership filter cannot apply.
+		return 0, "", errors.New("process snapshot has no hook process")
+	}
 	ancestor := map[int]bool{}
-	for p := table[hookPID]; p.pid > 1 && !ancestor[p.pid]; p = table[p.parent] {
+	for p := self; p.pid > 1 && !ancestor[p.pid]; p = table[p.parent] {
 		ancestor[p.pid] = true
 	}
-	self := table[hookPID]
 	delete(ancestor, hookPID)
-	for _, p := range table {
+	for _, pid := range slices.Sorted(maps.Keys(table)) {
+		p := table[pid]
 		if p.pid <= 1 || p.pid == hookPID || p.uid != self.uid && self.uid != 0 {
 			continue
 		}
@@ -111,11 +121,11 @@ func protectedMatch(targets []termination, table map[int]process, hookPID int) (
 		}
 		for _, target := range targets {
 			if target.matches(p, self, ancestor[p.pid]) {
-				return p.pid, role
+				return p.pid, role, nil
 			}
 		}
 	}
-	return 0, ""
+	return 0, "", nil
 }
 
 func (target termination) matches(p, self process, ancestor bool) bool {
@@ -141,7 +151,7 @@ func (target termination) matches(p, self process, ancestor bool) bool {
 
 func protectedRole(p process, table map[int]process, ancestor map[int]bool) string {
 	args := strings.Fields(p.args)
-	if p.name == "herdr" && len(args) >= 2 && args[1] == "server" {
+	if herdrServer(p) {
 		return "herdr 서버"
 	}
 	if receiverProcess(p, args) {
@@ -152,13 +162,30 @@ func protectedRole(p process, table map[int]process, ancestor map[int]bool) stri
 	}
 	if p.group > 0 && p.group == p.foreground && paneAgent(p, args) {
 		for parent, steps := table[p.parent], 0; parent.pid > 1 && steps < len(table); parent, steps = table[parent.parent], steps+1 {
-			fields := strings.Fields(parent.args)
-			if parent.name == "herdr" && len(fields) >= 2 && fields[1] == "server" {
+			if herdrServer(parent) {
 				return "활성 pane 에이전트"
 			}
 		}
 	}
 	return ""
+}
+
+// herdrServer skips global options such as Ein's `herdr --session ein server`
+// before reading the subcommand.
+func herdrServer(p process) bool {
+	if p.name != "herdr" {
+		return false
+	}
+	args := strings.Fields(p.args)
+	for i := 1; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "--session" || arg == "--socket-path":
+			i++
+		case !strings.HasPrefix(arg, "-"):
+			return arg == "server"
+		}
+	}
+	return false
 }
 
 func receiverProcess(p process, args []string) bool {

@@ -4,7 +4,8 @@ import "strings"
 
 // literalCommands scans simple commands delimited by shell control operators.
 // Quoted text remains data. Unknown words use the empty string as a sentinel.
-// Here-documents and nested expansion syntax require a full shell parser.
+// Substitutions and subshells are skipped as dynamic words: their contents are
+// never read as top-level commands. Here-documents require a full shell parser.
 func literalCommands(script string) [][]string {
 	var commands [][]string
 	var words []string
@@ -83,10 +84,16 @@ func literalCommands(script string) [][]string {
 			if i+1 < len(script) && (script[i+1] == c || script[i+1] == '&') {
 				i++
 			}
-		case '(', ')', '`':
-			// Don't misread tokens inside substitutions or grouping as top-level
-			// commands. Already completed commands remain inspectable.
-			return commands
+		case '(', '`':
+			if i = nestedEnd(script, i); i == len(script) {
+				return commands
+			}
+			present, dynamic = true, true
+		case ')':
+			// An unmatched close, such as a case pattern, ends the current words.
+			flush()
+			commands = append(commands, words)
+			words, redirect = nil, false
 		default:
 			present = true
 			dynamic = dynamic || strings.ContainsRune("$*?[~", rune(c))
@@ -98,4 +105,35 @@ func literalCommands(script string) [][]string {
 		commands = append(commands, words)
 	}
 	return commands
+}
+
+// nestedEnd returns the index closing the substitution or subshell opened at
+// start, or len(script) when it is unterminated.
+func nestedEnd(script string, start int) int {
+	depth := 0
+	var quote byte
+	for i := start; i < len(script); i++ {
+		c := script[i]
+		switch {
+		case c == '\\' && quote != '\'':
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case script[start] == '`':
+			if c == '`' && i > start {
+				return i
+			}
+		case c == '(':
+			depth++
+		case c == ')':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(script)
 }

@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { AudioAttachment } from "./routing";
 
 export type VoiceSource = "dm" | "dm-thread" | "mention" | "thread-mention" | "own-thread";
+export type VoiceReceiver = "listen" | "orchestrate" | { readonly session: string };
 
 export type PendingVoiceInput = {
   readonly id: number;
@@ -32,7 +33,12 @@ type EnqueueVoiceInput = {
 };
 
 export class VoiceStore {
-  constructor(private readonly db: Database) {
+  private readonly mode: "listen" | "orchestrate" | "attached";
+  private readonly session: string;
+
+  constructor(private readonly db: Database, receiver: VoiceReceiver) {
+    this.mode = typeof receiver === "string" ? receiver : "attached";
+    this.session = typeof receiver === "string" ? "" : receiver.session;
     db.exec(`
       CREATE TABLE IF NOT EXISTS slack_voice_inputs (
         id INTEGER PRIMARY KEY,
@@ -45,16 +51,26 @@ export class VoiceStore {
         caption TEXT,
         filesJson TEXT,
         phase TEXT NOT NULL DEFAULT 'pending' CHECK(phase IN ('pending', 'done', 'failed')),
-        error TEXT
+        error TEXT,
+        receiveMode TEXT,
+        receiveSession TEXT
       );
       CREATE INDEX IF NOT EXISTS slack_voice_pending ON slack_voice_inputs(user, id) WHERE phase = 'pending';
     `);
+    db.transaction(() => {
+      const columns = db.query<{ name: string }, []>("PRAGMA table_info(slack_voice_inputs)").all();
+      // NULL scope on existing rows is unknown, not the empty session of a non-attached receiver.
+      for (const name of ["receiveMode", "receiveSession"]) {
+        if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE slack_voice_inputs ADD COLUMN ${name} TEXT`);
+      }
+    }).immediate();
   }
 
   enqueue(input: EnqueueVoiceInput): void {
     this.db.query(`
-      INSERT OR IGNORE INTO slack_voice_inputs (eventKey, channel, threadTs, ts, source, user, caption, filesJson)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT OR IGNORE INTO slack_voice_inputs
+        (eventKey, channel, threadTs, ts, source, user, caption, filesJson, receiveMode, receiveSession)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       input.key,
       input.channel,
@@ -64,6 +80,8 @@ export class VoiceStore {
       input.user,
       input.caption,
       JSON.stringify(input.files),
+      this.mode,
+      this.session,
     );
   }
 
@@ -71,26 +89,27 @@ export class VoiceStore {
     return Boolean(this.db.query(`
       SELECT 1 FROM slack_voice_inputs
       WHERE channel = ? AND threadTs = ? AND source IN ('mention', 'thread-mention') AND phase IN ('pending', 'done')
+        AND receiveMode = ? AND receiveSession = ?
       LIMIT 1
-    `).get(channel, threadTs));
+    `).get(channel, threadTs, this.mode, this.session));
   }
 
   next(ownerUser: string): PendingVoiceInput | undefined {
-    const row = this.db.query<VoiceRow, [string]>(`
+    const row = this.db.query<VoiceRow, [string, string, string]>(`
       SELECT id, eventKey, channel, threadTs, ts, source, user, caption, filesJson
       FROM slack_voice_inputs
-      WHERE user = ? AND phase = 'pending'
+      WHERE user = ? AND phase = 'pending' AND receiveMode = ? AND receiveSession = ?
       ORDER BY id LIMIT 1
-    `).get(ownerUser);
+    `).get(ownerUser, this.mode, this.session);
     return row ? this.decode(row) : undefined;
   }
 
   getPending(id: number): PendingVoiceInput | undefined {
-    const row = this.db.query<VoiceRow, [number]>(`
+    const row = this.db.query<VoiceRow, [number, string, string]>(`
       SELECT id, eventKey, channel, threadTs, ts, source, user, caption, filesJson
       FROM slack_voice_inputs
-      WHERE id = ? AND phase = 'pending'
-    `).get(id);
+      WHERE id = ? AND phase = 'pending' AND receiveMode = ? AND receiveSession = ?
+    `).get(id, this.mode, this.session);
     return row ? this.decode(row) : undefined;
   }
 

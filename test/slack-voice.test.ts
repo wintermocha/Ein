@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ky from "ky";
 import type { Config } from "../src/config";
+import { deliverNext } from "../src/slack/sender";
 import { processSlackVoice } from "../src/slack/voice-worker";
 import { ReceiverState } from "../src/state";
 
@@ -70,6 +73,19 @@ function openState(mode: "listen" | "orchestrate" | { readonly session: string }
   const state = new ReceiverState(dbPath, baseConfig.team, baseConfig.botUser, mode);
   states.push(state);
   return state;
+}
+
+const scopedVoice = {
+  type: "message",
+  channel: "DDM",
+  user: baseConfig.ownerUser,
+  ts: "1730000061.000001",
+  text: "",
+  files: [{ name: "scoped.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/scoped.wav" }],
+};
+
+function attachedSession(cwd: string) {
+  return { session: JSON.stringify([baseConfig.ownerUser, cwd, "pane-1"]) };
 }
 
 describe("Slack voice transcription worker", () => {
@@ -453,8 +469,11 @@ echo "로컬 위스퍼 전사 성공"
     expect(emptyNotice?.text).not.toMatch(/[\r\n]/);
     state.jobs.settleDelivery(emptyNotice!.id, { kind: "sent", ts: "1730000050.000003" });
 
-    // Listen mode calls onFailureNotice with safe single-line message when Whisper fails.
-    const listenState = openState("listen");
+    // Listen mode queues the same safe notice with the failure, so a restart still delivers it.
+    const listenPath = join(dir, "listen-failure.sqlite");
+    const listenState = openState("listen", listenPath);
+    // A delivery an earlier `slack connect` left unsent in the same database, such as an approval prompt.
+    listenState.jobs.queueDelivery("attached-ask:left", "attached:left", "DDM", "1730000040.000001", "LEFTOVER-APPROVAL");
     listenState.consume({
       type: "message",
       channel: "DDM",
@@ -463,7 +482,6 @@ echo "로컬 위스퍼 전사 성공"
       text: "",
       files: [{ name: "err.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/err.wav" }],
     }, baseConfig);
-    const notices: Array<{ channel: string; threadTs: string; text: string }> = [];
     await processSlackVoice(listenState, baseConfig, {
       botToken: "xoxb-secret-abc",
       signal: AbortSignal.timeout(5000),
@@ -472,17 +490,42 @@ echo "로컬 위스퍼 전사 성공"
       transcribe: async () => {
         throw new Error("whisper-cli crashed\nwith Bearer secret-123 at /private/path");
       },
-      onFailureNotice: (notice) => { notices.push(notice); },
     });
     const outboxLines: string[] = [];
     listenState.drain(line => outboxLines.push(line));
     expect(outboxLines).toEqual([]);
-    expect(notices).toHaveLength(1);
-    expect(notices[0]?.channel).toBe("DDM");
-    expect(notices[0]?.threadTs).toBe("1730000051.000001");
-    expect(notices[0]?.text).not.toMatch(/[\r\n]/);
-    expect(notices[0]?.text).not.toContain("/private/path");
-    expect(notices[0]?.text).not.toContain("secret-123");
+    listenState.close();
+
+    const restarted = openState("listen", listenPath);
+    const posts: string[] = [];
+    const bodies: string[] = [];
+    const http = ky.create({
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        posts.push(new URL(request.url).pathname);
+        bodies.push(await request.text());
+        return Response.json({ ok: false, error: "ratelimited" }, { status: 429, headers: { "retry-after": "30" } });
+      },
+    });
+    const before = Date.now();
+    expect(await deliverNext({ queue: restarted.voiceNotices, botUser: baseConfig.botUser, botToken: "xoxb-secret-abc",
+      signal: AbortSignal.timeout(5000), http })).toBe(true);
+    expect(posts).toEqual(["/api/chat.postMessage"]);
+    expect(bodies[0]).toContain("1730000051.000001");
+    expect(bodies[0]).not.toContain("LEFTOVER");
+    // After 429 the notice waits for the requested time instead of being dropped.
+    expect(restarted.voiceNotices.claimDelivery(before + 1_000)).toBeNull();
+    const notice = restarted.voiceNotices.claimDelivery(before + 31_000);
+    expect(notice?.channel).toBe("DDM");
+    expect(notice?.threadTs).toBe("1730000051.000001");
+    expect(notice?.text).toContain("음성 전사에 실패했습니다:");
+    expect(notice?.text).not.toMatch(/[\r\n]/);
+    expect(notice?.text).not.toContain("/private/path");
+    expect(notice?.text).not.toContain("secret-123");
+    restarted.voiceNotices.settleDelivery(notice!.id, { kind: "sent", ts: "1730000051.000002" });
+    // The earlier mode's delivery stays queued for its own sender.
+    expect(restarted.voiceNotices.claimDelivery(before + 31_000)).toBeNull();
+    expect(restarted.jobs.claimDelivery(before + 31_000)?.id).toBe("attached-ask:left");
     expect(readdirSync(tempRoot)).toEqual([]);
   });
 
@@ -530,4 +573,158 @@ echo "로컬 위스퍼 전사 성공"
     expect(second.nextVoice(baseConfig.ownerUser)).toBeUndefined();
     expect(second.jobs.ready().map(j => j.text)).toEqual(["재시작 후 전사 완료"]);
   });
+
+  test.each(["another attached session", "listen", "orchestrate"] as const)(
+    "keeps accepted voice away from %s and delivers once after its session reconnects",
+    async other => {
+      const dbPath = join(dir, "scoped.sqlite");
+      const session = attachedSession(join(dir, "a"));
+      const first = openState(session, dbPath);
+      first.consume(scopedVoice, baseConfig);
+      const controller = new AbortController();
+      const wav = new Uint8Array(makePcm16kMonoWav(0.5));
+      let downloads = 0;
+      let transcriptions = 0;
+      let delivered = 0;
+      const deps = {
+        botToken: "xoxb-fixture",
+        tempRoot,
+        fetch: Object.assign(async () => {
+          downloads++;
+          return new Response(wav, { headers: { "content-type": "audio/wav" } });
+        }, { preconnect: globalThis.fetch.preconnect }),
+        transcribe: async () => {
+          transcriptions++;
+          return "세션 A의 음성 요청";
+        },
+        onDelivered: () => { delivered++; },
+      };
+      await processSlackVoice(first, baseConfig, {
+        ...deps,
+        signal: controller.signal,
+        transcribe: async () => {
+          controller.abort();
+          return "종료 중에는 전달하지 않음";
+        },
+      });
+      expect(controller.signal.aborted).toBe(true);
+      expect(first.inbox?.claim(false)).toBeUndefined();
+      expect(downloads).toBe(1);
+      first.close();
+
+      const wrong = openState(other === "another attached session" ? attachedSession(join(dir, "b")) : other, dbPath);
+      // Replaying a previously accepted event must not reassign it to this receiver.
+      wrong.consume(scopedVoice, baseConfig);
+      const signal = AbortSignal.timeout(5000);
+      await processSlackVoice(wrong, baseConfig, { ...deps, signal });
+      const lines: string[] = [];
+      wrong.drain(line => lines.push(line));
+      expect({
+        downloads: downloads - 1, transcriptions, delivered,
+        inbox: wrong.inbox?.claim(false)?.text, jobs: wrong.jobs.ready().map(job => job.text), lines,
+      }).toEqual({ downloads: 0, transcriptions: 0, delivered: 0, inbox: undefined, jobs: [], lines: [] });
+      wrong.close();
+
+      const resumed = openState(session, dbPath);
+      await processSlackVoice(resumed, baseConfig, { ...deps, signal });
+      expect(resumed.inbox?.claim(false)?.text).toBe("세션 A의 음성 요청");
+      resumed.close();
+
+      const restarted = openState(session, dbPath);
+      restarted.consume(scopedVoice, baseConfig);
+      await processSlackVoice(restarted, baseConfig, { ...deps, signal });
+      expect(restarted.inbox?.claim(false)).toBeUndefined();
+      expect({ downloads, transcriptions, delivered }).toEqual({ downloads: 2, transcriptions: 1, delivered: 1 });
+    },
+  );
+
+  test("rejects completion of a voice request by a different attached session even with its pending ID", () => {
+    const dbPath = join(dir, "completion.sqlite");
+    const session = attachedSession(join(dir, "a"));
+    const first = openState(session, dbPath);
+    first.consume(scopedVoice, baseConfig);
+    const pending = first.nextVoice(baseConfig.ownerUser);
+    if (!pending) throw new Error("접수된 음성 요청이 없습니다.");
+    first.close();
+
+    const wrong = openState(attachedSession(join(dir, "b")), dbPath);
+    expect(wrong.completeVoice(pending.id, "잘못된 세션의 전사", baseConfig)).toBe(false);
+    wrong.failVoice(pending.id, "잘못된 세션의 실패 알림");
+    expect(wrong.inbox?.claim(false)).toBeUndefined();
+    expect(wrong.voiceNotices.claimDelivery(Date.now())).toBeNull();
+    wrong.close();
+
+    const resumed = openState(session, dbPath);
+    expect(resumed.completeVoice(pending.id, "원래 세션의 전사", baseConfig)).toBe(true);
+    expect(resumed.inbox?.claim(false)?.text).toBe("원래 세션의 전사");
+  });
+
+  test.each(["another attached session", "orchestrate"] as const)(
+    "keeps follow-ups in an unanswered channel voice mention thread away from %s",
+    other => {
+      const dbPath = join(dir, "mention.sqlite");
+      const session = attachedSession(join(dir, "a"));
+      const root = "1730000071.000001";
+      const followUp = (ts: string) =>
+        ({ type: "message", channel: "CWATCH", user: baseConfig.ownerUser, ts, thread_ts: root, text: "후속 요청" });
+      const first = openState(session, dbPath);
+      first.consume({ type: "app_mention", channel: "CWATCH", user: baseConfig.ownerUser, ts: root, text: "<@UBOT>",
+        files: [{ name: "mention.wav", mimetype: "audio/wav", url_private_download: "https://files.slack.com/mention.wav" }] },
+        baseConfig);
+      first.close();
+
+      // The pending voice mention alone makes the thread A's; another receiver must not take its follow-up.
+      const wrong = openState(other === "orchestrate" ? other : attachedSession(join(dir, "b")), dbPath);
+      wrong.consume(followUp("1730000072.000001"), baseConfig);
+      expect({ inbox: wrong.inbox?.claim(false)?.text, jobs: wrong.jobs.ready().map(job => job.text) })
+        .toEqual({ inbox: undefined, jobs: [] });
+      wrong.close();
+
+      const resumed = openState(session, dbPath);
+      resumed.consume(followUp("1730000073.000001"), baseConfig);
+      expect(resumed.inbox?.claim(false)?.text).toBe("후속 요청");
+    },
+  );
+
+  test.each(["legacy schema", "one existing scope column"] as const)(
+    "holds unscoped pending voice while migrating a database with %s",
+    schema => {
+      const dbPath = join(dir, "legacy.sqlite");
+      writeFileSync(dbPath, "", { mode: 0o600 });
+      {
+        using db = new Database(dbPath);
+        db.exec(`CREATE TABLE slack_voice_inputs (
+          id INTEGER PRIMARY KEY, eventKey TEXT NOT NULL UNIQUE, channel TEXT NOT NULL,
+          threadTs TEXT NOT NULL, ts TEXT NOT NULL, source TEXT NOT NULL, user TEXT NOT NULL,
+          caption TEXT, filesJson TEXT,
+          phase TEXT NOT NULL DEFAULT 'pending' CHECK(phase IN ('pending', 'done', 'failed')),
+          error TEXT
+        )`);
+        db.query(`INSERT INTO slack_voice_inputs
+          (id, eventKey, channel, threadTs, ts, source, user, caption, filesJson)
+          VALUES (42, 'legacy', 'DDM', ?, ?, 'dm', ?, '보류할 요청', '[]')`)
+          .run(scopedVoice.ts, scopedVoice.ts, baseConfig.ownerUser);
+        if (schema === "one existing scope column") {
+          db.exec("ALTER TABLE slack_voice_inputs ADD COLUMN receiveMode TEXT");
+          db.exec("UPDATE slack_voice_inputs SET receiveMode = 'listen' WHERE id = 42");
+        }
+      }
+      const receiver = openState("listen", dbPath);
+      expect(receiver.nextVoice(baseConfig.ownerUser)?.eventKey).toBeUndefined();
+      expect(receiver.completeVoice(42, "자동 배정하지 않음", baseConfig)).toBe(false);
+      receiver.failVoice(42, "보류 중인 행에는 실패 알림을 만들지 않음");
+      expect(receiver.voiceNotices.claimDelivery(Date.now())).toBeNull();
+
+      receiver.consume(scopedVoice, baseConfig);
+      const fresh = receiver.nextVoice(baseConfig.ownerUser);
+      if (!fresh) throw new Error("새 음성 요청이 없습니다.");
+      expect(receiver.completeVoice(fresh.id, "새 요청의 전사", baseConfig)).toBe(true);
+      receiver.close();
+      const restarted = openState("listen", dbPath);
+      expect(restarted.nextVoice(baseConfig.ownerUser)).toBeUndefined();
+      using db = new Database(dbPath, { readonly: true });
+      expect(db.query("SELECT phase, caption, filesJson FROM slack_voice_inputs WHERE id = 42").get())
+        .toEqual({ phase: "pending", caption: "보류할 요청", filesJson: "[]" });
+    },
+  );
 });

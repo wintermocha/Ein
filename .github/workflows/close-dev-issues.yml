@@ -70,22 +70,28 @@ jobs:
               }
             }
 
-            const rawBody = typeof pr.body === "string" ? pr.body : "";
-            const stripped = rawBody
-              .replace(/<!--[\s\S]*?-->/g, " ")
-              .replace(/```[\s\S]*?```/g, " ")
-              .replace(/~~~[\s\S]*?~~~/g, " ")
-              .replace(/`[^`\n]*`/g, " ");
-
             const escapedRepo = repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const pattern = new RegExp(
-              `(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+(?:(?:https:\\/\\/github\\.com\\/${escapedRepo}\\/issues\\/)|(?:${escapedRepo}#)|#)(\\d+)(?![0-9A-Za-z_])`,
-              "gi",
-            );
+            const reference = `(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+(?:(?:https:\\/\\/github\\.com\\/${escapedRepo}\\/issues\\/)|(?:${escapedRepo}#)|#)(\\d+)(?![0-9A-Za-z_])`;
+            // Only the declaration lines that open the body close issues. Each starts
+            // its line (optionally as a list item); blank lines before them are
+            // skipped, and the first blank or other line after them ends them. Text
+            // after a declaration may open code or a comment that runs onto the next
+            // line, so it ends them after its own line. The rest of the body is never
+            // read, so quotes, code, HTML and examples there cannot close issues.
+            const declaration = new RegExp(`^ {0,3}(?:(?:[-*+]|\\d+[.)])\\s+)?${reference}(?:\\s*,?\\s*(?:and\\s+)?${reference})*`, "i");
+            const pattern = new RegExp(reference, "gi");
 
-            for (const match of stripped.matchAll(pattern)) {
-              const num = Number(match[1]);
-              if (Number.isInteger(num) && num > 0) issues.add(num);
+            const lines = (typeof pr.body === "string" ? pr.body : "").split(/\r?\n/);
+            let first = 0;
+            while (first < lines.length && !lines[first].trim()) first++;
+            for (const line of lines.slice(first)) {
+              const head = declaration.exec(line)?.[0];
+              if (!head) break;
+              for (const match of head.matchAll(pattern)) {
+                const num = Number(match[1]);
+                if (Number.isInteger(num) && num > 0) issues.add(num);
+              }
+              if (line.slice(head.length).replace(/[\s.]/g, "")) break;
             }
 
             const sorted = [...issues].sort((a, b) => a - b);

@@ -186,6 +186,10 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
+func initialRegistry() model.Registry {
+	return model.Registry{SchemaVersion: 1, Scopes: []model.Scope{{ID: "global", Kind: "global"}}}
+}
+
 func (s *Store) Init(ctx context.Context) error {
 	unlock, err := s.lock(ctx)
 	if err != nil {
@@ -212,7 +216,7 @@ func (s *Store) Init(ctx context.Context) error {
 	if _, err := s.git(ctx, nil, nil, "init", "--initial-branch=main"); err != nil {
 		return err
 	}
-	registry, _ := json.MarshalIndent(model.Registry{SchemaVersion: 1, Scopes: []model.Scope{{ID: "global", Kind: "global"}}}, "", "  ")
+	registry, _ := json.MarshalIndent(initialRegistry(), "", "  ")
 	glossary, _ := json.MarshalIndent([][]string{{"기억", "memory"}, {"설정", "configuration", "config"}, {"인증", "authentication", "auth"}, {"재시도", "retry"}, {"멱등성", "idempotency"}, {"결제", "payment", "payments"}, {"테스트", "test", "testing"}, {"배포", "deploy", "deployment"}, {"오류", "error"}, {"언어", "language"}}, "", "  ")
 	for name, data := range map[string][]byte{markerName: []byte(markerBody), "scopes.json": append(registry, '\n'), "glossary.json": append(glossary, '\n')} {
 		if err := atomicWrite(filepath.Join(s.root, name), data, 0600); err != nil {

@@ -2,8 +2,15 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { taskSpec } from "../src/orchestrator/task-spec";
+import { taskSpec, taskSpecTooLarge } from "../src/orchestrator/task-spec";
 import { inspectChecks } from "../src/orchestrator/task-checks";
+
+test("attached delegation enforces the same UTF-8 budget as the turn file contract", () => {
+  const longest = "가".repeat(4000);
+  expect(taskSpec.safeParse({ project: "web", goal: longest, criteria: Array(4).fill(longest) }).success).toBe(true);
+  expect(taskSpec.safeParse({ project: "web", goal: longest, criteria: Array(5).fill(longest) }).error?.issues
+    .map(issue => issue.message)).toEqual([taskSpecTooLarge]);
+});
 
 test("require verifiable criteria and confine file checks and memory queries to the assigned project", () => {
   const goal = "Summarize the files";

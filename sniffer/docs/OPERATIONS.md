@@ -162,6 +162,8 @@ MCP는 newline-delimited JSON-RPC stdio만 지원합니다(`initialize` → `not
 sniffer memory recover --request-id ORIGINAL_REQUEST_ID
 ```
 
+복구 명령은 `ein run`·`sniffer run`으로 시작했거나 위임으로 프로젝트가 배정된 세션에서는 거부되므로, 그런 세션 밖의 일반 터미널에서 실행하세요.
+
 복구 과정에서 알 수 없는 외부 편집, 다른 프로세스의 `index.lock`, 예상치 못한 `HEAD` 변경이 감지되면 파일을 덮어쓰지 않고 멈춥니다. 이 경우 `store`와 `state`를 그대로 둔 채 [STORAGE.md](STORAGE.md)의 복구 조건을 참고해 상태를 확인하세요. `.git/index.lock`을 임의로 지우거나 `git reset --hard`를 자동으로 돌리지는 않습니다.
 
 백업할 때는 실행 중인 세션과 쓰기 작업을 모두 멈춘 상태에서 `~/.ein/` 디렉터리 전체를 복사하세요. Git 기억 저장소만 따로 복사하면 마크다운 원문은 남지만 로컬 프로젝트 경로 매핑, 전달 기록, 미완료 트랜잭션 저널은 빠집니다. 특히 저널은 원래 저장소의 절대 경로에 묶여 있으므로 미완료 쓰기 작업이 남아 있는 상태로 저장소 폴더를 옮기면 안 됩니다. Git 커밋 이력에는 과거 내용이 모두 남으므로 기억에 비밀키나 비밀번호를 적지 마세요.

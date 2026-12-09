@@ -325,10 +325,11 @@ export interface HerdrPaneEditor {
   cancel(signal?: AbortSignal): Promise<void>;
 }
 
+// Compare through the row that closes the composer, so input that wraps past the end is seen.
 function sameComposer(before: PaneFrame, after: PaneFrame, firstRow: number, lastRow: number): boolean {
   return before.width === after.width && before.height === after.height
     && before.x === after.x && before.y === after.y && before.left === after.left && before.right === after.right
-    && before.rows.slice(firstRow, lastRow + 1).every((row, index) => row === after.rows[firstRow + index]);
+    && before.rows.slice(firstRow, lastRow + 2).every((row, index) => row === after.rows[firstRow + index]);
 }
 
 // Match the insertion ending at the observed cursor. TUI soft wraps can add
@@ -350,11 +351,15 @@ function insertedAtCursor(frame: PaneFrame, prefix: string, text: string): numbe
   }
 }
 
-function suffixEndRow(frame: PaneFrame, suffix: string): number | undefined {
-  let remaining = suffix;
+// The original right side must still end the composer, followed by the same row that closed
+// it before the write. Anything after it is new user input, even when that side was empty or
+// filled its row, so a frame whose end cannot be confirmed never becomes the editor's baseline.
+function suffixEndRow(frame: PaneFrame, suffix: string, closing: string): number | undefined {
+  let remaining = suffix.trimEnd();
   for (let y = frame.y; y < frame.height; y++) {
-    const row = y === frame.y ? frame.right : (frame.rows[y] ?? "").trimStart();
-    if (row.startsWith(remaining)) return y;
+    // With no original right side, a dim one is the agent's placeholder, not composer text.
+    const row = y === frame.y ? (frame.dimRight && !remaining ? "" : frame.right) : (frame.rows[y] ?? "").trimStart();
+    if (row === remaining) return y + 1 < frame.height && frame.rows[y + 1] === closing ? y : undefined;
     if (!remaining.startsWith(row)) return;
     remaining = remaining.slice(row.length).trimStart();
   }
@@ -422,6 +427,9 @@ export async function createHerdrPaneEditor(target: HerdrTarget, signal?: AbortS
     try {
       await verify(stop);
       if (frame) {
+        // Without a visible row closing the composer, input past its end could not be seen,
+        // so neither another write nor a submit may proceed.
+        if (lastRow + 1 >= frame.height) throw changedComposer();
         const now = await observe(stop);
         if (!now || !sameComposer(frame, now, firstRow, lastRow)) throw changedComposer();
       } else if (await visible(stop) !== screen) throw changedComposer();
@@ -446,6 +454,12 @@ export async function createHerdrPaneEditor(target: HerdrTarget, signal?: AbortS
         || graphemes(next + suffix).length !== following.length + graphemes(suffix).length)) {
       throw changedComposer();
     }
+    // guard() confirmed that the row closing the composer is visible; its echo check needs it.
+    const closing = frame?.rows[lastRow + 1];
+    if (closing === undefined) {
+      closed = true;
+      throw changedComposer();
+    }
     const payload = "\x7f".repeat(remove) + (insert ? "\x1b[200~" + insert + "\x1b[201~" : "");
     // When a write may have reached the PTY, seal the editor until an echo
     // confirms its new span. Never replay a failed write, including on cancel.
@@ -456,7 +470,7 @@ export async function createHerdrPaneEditor(target: HerdrTarget, signal?: AbortS
     do {
       const now = await observe();
       const start = now && insertedAtCursor(now, prefix, next);
-      const end = now && suffixEndRow(now, suffix);
+      const end = now && suffixEndRow(now, suffix, closing);
       if (now && start !== undefined && end !== undefined) {
         frame = now;
         firstRow = start;

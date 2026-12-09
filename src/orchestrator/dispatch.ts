@@ -4,10 +4,10 @@ import { SessionRouting, nonOwnerReply, role, type Target } from "./session-rout
 import { AmbiguousWorkspaceError, RunnerError, type SessionRef } from "../herdr/runners";
 import { DispatchHold, turnResultSchema, type RunTurn } from "./turn-contract";
 import { TaskRunner } from "./task-runner";
-import { SessionLostError, TurnError } from "./turn-files";
+import { SessionLostError, TurnError, TurnLimitError } from "./turn-files";
 
 function holdReason(error: unknown, runner: Runner): string {
-  if (error instanceof SessionLostError) return error.message;
+  if (error instanceof SessionLostError || error instanceof TurnLimitError) return error.message;
   if (error instanceof DispatchHold || error instanceof AmbiguousWorkspaceError) return error.message;
   if (error instanceof RunnerError) {
     for (const executable of [runner, "herdr"]) {

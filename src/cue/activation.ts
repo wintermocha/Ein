@@ -7,7 +7,7 @@ import { SetupError } from "../config";
 import { withWorkspaceLock } from "../herdr/herdr-workspace-lock";
 import { snifferEnvironment } from "../memory/sniffer";
 import { prepareVoiceDependencies } from "./dependencies";
-import { checkVoiceShortcut, setVoiceShortcut } from "./shortcut";
+import { checkVoiceShortcut, revertVoiceShortcut, setVoiceShortcut } from "./shortcut";
 
 type Decision = "enabled" | "disabled";
 type Action = "setup" | "enable" | "disable" | "status";
@@ -42,9 +42,10 @@ function showDecision(decision?: Decision) {
     ` 켜려면 ${cueInvocation} enable 명령을 실행하세요.`);
 }
 
+// F8 can outlive an interrupted enable, so only a saved approval opens the microphone.
 export async function checkShortcutActivation() {
-  if (await readDecision(decisionPath()) === "disabled")
-    throw new SetupError(`Ein Cue 단축키가 꺼져 있습니다. 켜려면 ${cueInvocation} enable 명령을 실행하세요.`);
+  if (await readDecision(decisionPath()) !== "enabled")
+    throw new SetupError(`Ein Cue 단축키가 켜져 있지 않습니다. 켜려면 ${cueInvocation} enable 명령을 실행하세요.`);
 }
 
 // The public installer can arrive on stdin through curl | sh.
@@ -76,7 +77,8 @@ export async function configureVoice(action: Action) {
   await withWorkspaceLock("voice-activation:" + path, new AbortController().signal, async () => {
     const previous = await readDecision(path);
     if (action === "setup" && previous) {
-      if (previous === "enabled") await setVoiceShortcut(true);
+      // Reconcile F8 with the saved decision, removing one left by an interrupted change.
+      await setVoiceShortcut(previous === "enabled");
       showDecision(previous);
       return;
     }
@@ -99,8 +101,17 @@ export async function configureVoice(action: Action) {
         process.off("SIGTERM", cancel);
       }
     }
-    await setVoiceShortcut(decision === "enabled");
-    await saveDecision(path, decision);
+    const change = await setVoiceShortcut(decision === "enabled");
+    try {
+      await saveDecision(path, decision);
+    } catch (error) {
+      // Put back the exact F8 that goes with the decision that is still saved.
+      if (change) try { await revertVoiceShortcut(change); }
+      catch {
+        throw new SetupError(`Ein Cue 설정을 저장하지 못했고 F8 단축키도 이전 상태로 되돌리지 못했습니다. ${path} 쓰기 권한을 확인한 뒤 ${cueInvocation} ${decision === "enabled" ? "enable" : "disable"}을 다시 실행하세요.`);
+      }
+      throw error;
+    }
     showDecision(decision);
   });
 }

@@ -65,7 +65,11 @@ test.each(["cancel", "stop"])("%s terminates an in-flight Whisper process and su
   const ready = join(directory, "started");
   const { audio, binary, config } = setup(`
     process.on("SIGTERM", () => { console.log("late text"); process.exit(0); });
-    fs.writeFileSync(${JSON.stringify(ready)}, String(process.pid)); setInterval(() => {}, 1000);
+    const readyFile = ${JSON.stringify(ready)};
+    const readyTmp = readyFile + ".tmp." + process.pid;
+    fs.writeFileSync(readyTmp, String(process.pid));
+    fs.renameSync(readyTmp, readyFile);
+    setInterval(() => {}, 1000);
   `);
   const controller = new AbortController();
   const partials: string[] = [];
@@ -79,7 +83,8 @@ test.each(["cancel", "stop"])("%s terminates an in-flight Whisper process and su
     if (action === "cancel") await expect(recording).rejects.toThrow("취소");
     else await recording;
   }
-  const pid = Number(readFileSync(ready, "utf8"));
+  const pid = Number(readFileSync(ready, "utf8").trim());
+  expect(Number.isInteger(pid) && pid > 0).toBe(true);
   expect(() => process.kill(pid, 0)).toThrow();
   expect(partials).toEqual([]);
   expect(readdirSync(directory).some(path => path.startsWith(".preview-"))).toBe(false);

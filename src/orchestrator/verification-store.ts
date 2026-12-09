@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { SetupError, type MainSession, type Runner } from "../config";
-import { taskSpec, type TaskSpec } from "./task-spec";
+import { storedTaskSpec, type TaskSpec } from "./task-spec";
 import type { VerificationEvidence, VerificationTask } from "./verification-ledger";
 import { CommandApprovals } from "./command-approvals";
 import { TaskControlStore } from "./task-control-store";
@@ -18,7 +18,7 @@ export class VerificationStore extends TaskControlStore {
       const existing = this.db.query<{id: string; spec: string}, [string, string]>(
         "SELECT id, spec FROM verified_tasks WHERE session = ? AND receipt = ?").get(this.session, receipt);
       if (existing) {
-        const { mode: _legacyMode, ...stored } = taskSpec.parse(JSON.parse(existing.spec));
+        const { mode: _legacyMode, ...stored } = storedTaskSpec.parse(JSON.parse(existing.spec));
         if (JSON.stringify(stored) !== body) throw new SetupError("이미 다른 기준으로 위임한 요청입니다.");
         return existing.id;
       }

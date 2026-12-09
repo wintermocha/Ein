@@ -10,6 +10,7 @@ export type CorrectionResult = "pending" | "confirmed" | "uncertain" | "unsuppor
 type Status = Exclude<CorrectionResult, "pending"> | "waiting" | "claimed" | "awaiting" | "invalid" | "rejected";
 type Source = Pick<JobInput, "key" | "channel" | "threadTs" | "ts" | "user" | "text">;
 type Receipt = { key: string; jobId: number | null; status: Status };
+type Settlement = Receipt & { sessionId: string | null; text: string | null };
 
 const labels: Record<Status, [ProgressPhase, string]> = {
   waiting: ["received", "정정 반영 대기 · 다음 입력 시점에 전달합니다."],
@@ -90,12 +91,13 @@ export class JobCorrections {
 
   settle(id: number, result: CorrectionResult) {
     const status = result === "pending" ? "awaiting" : result;
-    this.db.transaction(() => {
-      const row = this.db.query<Receipt, [Status, Status, number, Status]>(`UPDATE job_corrections
+    return this.db.transaction(() => {
+      const row = this.db.query<Settlement, [Status, Status, number, Status]>(`UPDATE job_corrections
         SET status=?, text=CASE WHEN ? IN ('awaiting','confirmed') THEN text ELSE NULL END
         WHERE id=? AND status IN ('claimed','awaiting') AND status != ?
-        RETURNING key,jobId,status`).get(status, status, id, status);
+        RETURNING key,jobId,status,sessionId,text`).get(status, status, id, status);
       if (row) this.publish(row);
+      return row;
     }).immediate();
   }
 

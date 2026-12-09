@@ -49,11 +49,14 @@ type Delivery struct {
 	State    string         `json:"state"`
 }
 
-type Ledger struct{ dir string }
+type Ledger struct {
+	dir string
+	now func() time.Time
+}
 
 // New does not touch the filesystem. In particular, constructing a ledger for
 // a read-only command does not create a cache, lock, or session record.
-func New(dir string) *Ledger { return &Ledger{dir: filepath.Clean(dir)} }
+func New(dir string) *Ledger { return &Ledger{dir: filepath.Clean(dir), now: time.Now} }
 
 // Receipts intentionally omit descriptions, bodies, paths and authentication
 // data. Content hashes are recomputed from canonical memory content, rather than
@@ -408,6 +411,12 @@ func (l *Ledger) FilterUnseen(session Session, memories []model.Memory) ([]model
 	return out, nil
 }
 
+type ClaimRequest struct {
+	Owner    string
+	EventID  string
+	Memories []model.Memory
+}
+
 // Claim atomically reserves a batch before any payload leaves the worker. The
 // caller must emit Memories only when this call returns a nonempty slice. A
 // repeated event returns its receipt/status with no payload, including when the
@@ -417,14 +426,28 @@ func (l *Ledger) Claim(session Session, owner, eventID string, memories []model.
 }
 
 func (l *Ledger) ClaimContext(ctx context.Context, session Session, owner, eventID string, memories []model.Memory, force bool) (Delivery, error) {
+	return l.claim(ctx, session, ClaimRequest{Owner: owner, EventID: eventID, Memories: memories}, claimPolicy{force: force})
+}
+
+// ClaimAutomatic excludes memories that have expired by the time the claim lock is held.
+func (l *Ledger) ClaimAutomatic(ctx context.Context, session Session, request ClaimRequest) (Delivery, error) {
+	return l.claim(ctx, session, request, claimPolicy{activeOnly: true})
+}
+
+type claimPolicy struct {
+	force      bool
+	activeOnly bool
+}
+
+func (l *Ledger) claim(ctx context.Context, session Session, request ClaimRequest, policy claimPolicy) (Delivery, error) {
 	key, err := baseKey(session)
 	if err != nil {
 		return Delivery{}, err
 	}
-	if !validToken(owner, 256) || !validToken(eventID, 2048) {
+	if !validToken(request.Owner, 256) || !validToken(request.EventID, 2048) {
 		return Delivery{}, errors.New("owner and event ID are required")
 	}
-	unique, receipts, err := candidates(memories)
+	unique, receipts, err := candidates(request.Memories)
 	if err != nil {
 		return Delivery{}, err
 	}
@@ -440,7 +463,7 @@ func (l *Ledger) ClaimContext(ctx context.Context, session Session, owner, event
 	if session.Epoch != s.Epoch {
 		return Delivery{}, ErrStaleEpoch
 	}
-	event := digest(strconv.Itoa(session.Epoch), eventID)
+	event := digest(strconv.Itoa(session.Epoch), request.EventID)
 	if id, ok := s.Events[event]; ok {
 		if id == "" {
 			return Delivery{State: "suppressed"}, nil
@@ -448,10 +471,14 @@ func (l *Ledger) ClaimContext(ctx context.Context, session Session, owner, event
 		return Delivery{ID: id, State: s.Deliveries[id].State}, nil
 	}
 	known := seen(s, session.Epoch)
+	claimedAt := l.now()
 	selected := []model.Memory{}
 	chosen := []receipt{}
 	for i, m := range unique {
-		if !force && known[digest(receipts[i].ID, receipts[i].Hash)] {
+		if policy.activeOnly && m.ExpiredAt(claimedAt) {
+			continue
+		}
+		if !policy.force && known[digest(receipts[i].ID, receipts[i].Hash)] {
 			continue
 		}
 		selected = append(selected, m)
@@ -472,8 +499,8 @@ func (l *Ledger) ClaimContext(ctx context.Context, session Session, owner, event
 	if _, exists := s.Deliveries[id]; exists {
 		return Delivery{}, errors.New("delivery ID collision")
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	r := record{ID: id, Owner: owner, Event: event, Epoch: session.Epoch, State: "claimed", CreatedAt: now, UpdatedAt: now, Memories: chosen}
+	now := claimedAt.UTC().Format(time.RFC3339Nano)
+	r := record{ID: id, Owner: request.Owner, Event: event, Epoch: session.Epoch, State: "claimed", CreatedAt: now, UpdatedAt: now, Memories: chosen}
 	s.Events[event] = id
 	s.Deliveries[id] = r
 	if err = l.write(ctx, key, s); err != nil {

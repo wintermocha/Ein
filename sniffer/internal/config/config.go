@@ -30,19 +30,20 @@ type Recall struct {
 	TimeoutSeconds int `json:"timeout_seconds"`
 }
 type Config struct {
-	einProjects   map[string]bool
-	SessionModels map[string]string    `json:"-"`
-	SchemaVersion int                  `json:"schema_version"`
-	Folders       []FolderRegistration `json:"folders,omitempty"`
-	Projects      []Project            `json:"projects"`
-	Agents        map[string]HostAgent `json:"agents"`
-	Recall        Recall               `json:"recall"`
+	einProjects     map[string]bool
+	SessionModels   map[string]string    `json:"-"`
+	SchemaVersion   int                  `json:"schema_version"`
+	Folders         []FolderRegistration `json:"folders,omitempty"`
+	Projects        []Project            `json:"projects"`
+	Agents          map[string]HostAgent `json:"agents"`
+	Recall          Recall               `json:"recall"`
+	LessonThreshold int                  `json:"lesson_threshold"`
 }
 
 func Defaults() Config {
 	return Config{SchemaVersion: 1, Projects: []Project{}, Agents: map[string]HostAgent{
 		"claude": {Executable: "claude"}, "codex": {Executable: "codex"}, "agy": {Executable: "agy", Agent: "sniffer-memory-agent"},
-	}, Recall: Recall{3, 12 * 1024, 1000, 60}}
+	}, Recall: Recall{3, 12 * 1024, 1000, 60}, LessonThreshold: 2}
 }
 
 func Locate(override string) (Paths, error) {
@@ -130,6 +131,9 @@ func ValidID(id string) bool { return slug.MatchString(id) }
 func Validate(c Config) error {
 	if c.SchemaVersion != 1 {
 		return errors.New("unsupported config schema")
+	}
+	if c.LessonThreshold < 2 {
+		return errors.New("lesson_threshold는 2 이상이어야 합니다")
 	}
 	for _, h := range []string{"claude", "codex", "agy"} {
 		if _, ok := c.Agents[h]; !ok {

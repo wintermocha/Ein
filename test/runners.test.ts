@@ -74,6 +74,7 @@ switch (command) {
     }
     result = { agent: { ...agent, agent_status, agent_session: agent.reportsNativeId && data.nativeId ? { agent: agent.agent, kind: "id", value: data.nativeId } : null } };
     if (data.replaceAfterGet) agent.name = "other-live-agent";
+    if (data.sessionAfterGet) data.nativeId = data.sessionAfterGet;
     break;
   }
   case "agent prompt": {
@@ -120,7 +121,7 @@ type Data = {
   agents: {pane_id: string; name: string; agent: string; agent_status?: string;
     interactive_ready?: boolean; reportsNativeId?: boolean; agent_session?: {agent: string; kind: string; value: string}}[];
   launches: {kind: string; target: string; nativeArgs: string[]}[];
-  replaceAfterGet?: boolean; renameNativeId?: string; suppressResumeReport?: boolean; shell?: boolean; disconnect?: boolean;
+  replaceAfterGet?: boolean; sessionAfterGet?: string; renameNativeId?: string; suppressResumeReport?: boolean; shell?: boolean; disconnect?: boolean;
   workspaces: { workspace_id: string; label: string }[];
   memory?: string[];
   nativeId: string | null; busyReads: number; status: string; messages: string[][]; paneRuns: string[];
@@ -326,9 +327,18 @@ test("a manual resend cannot use a matching disk index instead of a live Codex i
   const resend = { ...original, requireLiveSession: true as const };
   await expect(client.prompt(resend, "manual resend", signal)).rejects.toThrow("identity");
   expect(load().messages).toEqual(messages);
-  patch({ nativeId });
-  await client.prompt(resend, "manual resend", signal);
-  expect(load().messages).toEqual([...messages, ["p1", "manual resend"]]);
+});
+
+test("a manual resend never types into a replacement native session with the same pane and agent name", async () => {
+  const client = adapter();
+  const original = await client.ensure(reservation(), signal, nop);
+  expect(original.nativeId).toBe(nativeId);
+  const replacement = crypto.randomUUID();
+  const resend = await client.ensure({ ...original, requireLiveSession: true }, signal, nop);
+  patch({ sessionAfterGet: replacement });
+  await expect(client.prompt(resend, "manual resend", signal)).rejects.toThrow();
+  expect(load().nativeId).toBe(replacement);
+  expect(load().messages).toEqual([]);
 });
 
 test("a new pane occupant cannot receive input if the old agent exits between verification and submit", async () => {

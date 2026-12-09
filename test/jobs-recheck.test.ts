@@ -66,7 +66,7 @@ function holdOutgoing() {
 
 test.each(["drop", "resend"])("jobs %s resolves only the specified ambiguous attempt once", async verb => {
   enqueue(1);
-  const ref = state.jobs.reserveSession({ id: "session", cwd: dir, runner: "codex", paneId: "p1" });
+  const ref = state.jobs.reserveSession({ id: "session", cwd: dir, runner: verb === "resend" ? "omo" : "codex", paneId: "p1" });
   state.jobs.advance(1, 0, { stage: "running/main", sessionId: ref.id });
   state.jobs.hold(1, 1, "DELIVERY-AMBIGUOUS");
   expect((await jobs(verb, 1, "2", "--pane-cleared")).code).toBe(1);
@@ -80,6 +80,15 @@ test.each(["drop", "resend"])("jobs %s resolves only the specified ambiguous att
   expect(state.jobs.get(1)).toMatchObject(verb === "drop" ? { status: "done", attempt: 1 } :
     { status: "active", stage: "running/main", attempt: 2, sessionId: ref.id });
   expect((await jobs(verb, 1, "1", "--pane-cleared")).code).toBe(1);
+});
+
+test.each(["codex", "claude"] as const)("jobs resend leaves the original %s attempt held even with a recorded ID", async runner => {
+  enqueue(1);
+  const ref = state.jobs.reserveSession({ id: "session", cwd: dir, runner, paneId: "p1", nativeId: crypto.randomUUID() });
+  state.jobs.advance(1, 0, { stage: "running/main", sessionId: ref.id });
+  state.jobs.hold(1, 1, "DELIVERY-AMBIGUOUS");
+  expect((await jobs("resend", 1, "1", "--pane-cleared")).code).toBe(1);
+  expect(state.jobs.get(1)).toMatchObject({ status: "held", reason: "DELIVERY-AMBIGUOUS", attempt: 1 });
 });
 
 test("concurrent and repeated rechecks confirm the original reply once and unblock later replies in order", async () => {

@@ -74,7 +74,7 @@ async function readIndex(path: string, keep: (item: SourceItem) => void, workspa
         offsets.some(([, pos], i) => pos >= bytes.length || (i > 0 && pos <= (offsets[i-1]?.[1] ?? 0)))) continue;
       for (const [i, [step, start]] of offsets.entries()) {
         const body = userText(bytes.subarray(start, offsets[i + 1]?.[1]).toString("utf8"));
-        if (body) keep({ tool: "agy", kind: "conversation", body, source: path + "#" + r.conversation_id + "/step/" + step, ...(folder && { folder }) });
+        if (body) keep({ tool: "agy", kind: "conversation", body, sessionId: r.conversation_id, source: path + "#" + r.conversation_id + "/step/" + step, ...(folder && { folder }) });
       }
     }
   } catch (error) {
@@ -133,7 +133,7 @@ export async function readAgy(folders: readonly string[], mode: "all" | "convers
           const body = userText(row.content);
           if (!body || !matches(body) || seen.has(body)) continue;
           seen.add(body);
-          output.push({ tool: "agy", kind: "conversation", source: path + "#" + line, body, ...(folder && { folder }) });
+          output.push({ tool: "agy", kind: "conversation", sessionId: entry.name, source: path + "#" + line, body, ...(folder && { folder }) });
         }
       }
     }

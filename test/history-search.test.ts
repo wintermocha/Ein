@@ -78,6 +78,27 @@ test("history search returns project-scoped agy requests and skips unreadable hi
   ]));
 });
 
+test("history search prints an agy request once and prefers the native transcript line (#78)", () => {
+  using f = fixture(`console.log(JSON.stringify({ projectId: "current" }));`);
+  const profile = ".gemini/antigravity-cli";
+  const index = `${profile}/conversation_summaries.db`;
+  const transcript = `${profile}/brain/local/.system_generated/logs/transcript.jsonl`;
+  const folder = pathToFileURL(join(f.home, "project")).href;
+  f.put(transcript, jsonl({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "Needle shared request" }));
+  f.put(index, "");
+  {
+    using db = new Database(join(f.home, index));
+    db.exec("CREATE TABLE conversation_summaries (conversation_id, workspace_uris)");
+    db.exec("CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id, chunk_index UNINDEXED, user_body, user_step_byte_offsets UNINDEXED)");
+    db.query("INSERT INTO conversation_summaries VALUES (?, ?)").run("local", JSON.stringify([folder]));
+    db.query("INSERT INTO conversations_fts VALUES (?, 0, ?, '[[7,0]]')").run("local", "Needle shared request");
+  }
+
+  const result = f.run();
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString().trim().split("\n\n")).toEqual([`[agy] ${join(f.home, transcript)}#1\nNeedle shared request`]);
+});
+
 async function created(path: string) {
   const ready = Promise.withResolvers<void>();
   const watcher = watch(dirname(path), () => { if (existsSync(path)) ready.resolve(); });

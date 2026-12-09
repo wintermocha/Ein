@@ -135,16 +135,20 @@ Ein/
 ```bash
 bun install --frozen-lockfile
 bun run ein <args>      # 소스에서 CLI 실행 (배포본은 ein <args>)
+bun run lint:ratchet    # 파일별 테스트 플레이크·우회 정적 검사
 bun run typecheck       # tsc --noEmit
 bun test                # TS 전체
 bun run test:voice      # bun test ./test/cue
 bun run test:sniffer    # go test -mod=vendor -race ./... + node --test (claude-mod hook)
-bun run verify          # typecheck + bun test + test:sniffer
+bun run verify          # lint:ratchet + typecheck + bun test + test:sniffer
 bun run package         # scripts/package.sh -> dist/ 번들
 sh test/package.sh; sh test/install-release.sh
 ```
 
 ## 참고
+
+- 린트 래칫은 `src/`·`test/`의 JS/TS 구문에서 고정 대기, 실패 은폐, 모듈 모킹, 검사 비활성화 주석을 집계한다. 위반을 제거했다면 `bun run lint:ratchet --print`의 건수를 `scripts/lint-ratchet-baseline.json`에 반영한다. 기준선은 파일·규칙별로 낮출 수만 있으며, 로컬 비교 기준은 `origin/dev`다. 다른 기준 커밋은 `--base <커밋>`으로 지정한다.
+- 짧은 준비 상태 폴링에는 상태 확인과 시간 또는 반복 상한이 모두 필요하다. 타임아웃·취소를 검증하는 지연은 테스트 픽스처, 지연 응답 핸들러, `argv`의 Bun 인라인 자식 코드에서 바로 위에 `// lint-ratchet: delay-fixture -- <근거>`를 적은 경우에만 예외다. 일반 문자열 속 코드는 검사하지 않는다.
 
 - `scripts/package.sh`는 배포 번들에 복사한 문서의 상대 링크를 `scripts/bundle-links.ts`로 재작성한다. 번들에 들어 있는 대상은 번들 안 경로로, 빠진 소스는 배포 커밋의 GitHub 소스로 연결하며, `test/package.sh`가 남은 로컬 링크의 파일과 앵커를 검사한다. 번들에서 문서 위치를 바꾸는 복사를 추가하면 스크립트의 `moved` 목록도 함께 고친다.
 - `@slack/socket-mode`를 업그레이드할 때는 `patches/`의 패치를 다시 작성해야 한다. 패치 대상은 패키지 내부 `dist/src/SlackWebSocket.js`이며 버전은 `3.2.0`으로 정확히 고정한다.

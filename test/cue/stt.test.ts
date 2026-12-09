@@ -232,13 +232,21 @@ describe("input and request boundaries", () => {
 
   test("cancels a pending API request at its deadline", async () => {
     const { audio } = await fixture();
-    const baseUrl = server(async () => { await Bun.sleep(100); return Response.json({ text: "late" }); });
+    const baseUrl = server(async () => {
+      // lint-ratchet: delay-fixture -- Keep the mock response pending past the request deadline.
+      await Bun.sleep(100);
+      return Response.json({ text: "late" });
+    });
     await expect(transcribe(audio, { kind: "openai", apiKeyEnv: KEY_NAME, baseUrl }, { timeoutMs: 20 })).rejects.toThrow("timed out");
   });
 
   test("honors pre-aborted and in-flight signals without exposing their reason", async () => {
     const { audio } = await fixture();
-    const baseUrl = server(async () => { await Bun.sleep(100); return Response.json({ text: "late" }); });
+    const baseUrl = server(async () => {
+      // lint-ratchet: delay-fixture -- Keep the mock response pending until the signal aborts.
+      await Bun.sleep(100);
+      return Response.json({ text: "late" });
+    });
     const controller = new AbortController();
     const result = transcribe(audio, { kind: "openai", apiKeyEnv: KEY_NAME, baseUrl }, { signal: controller.signal });
     const timer = setTimeout(() => controller.abort(TEST_SECRET), 20);

@@ -28,6 +28,7 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} orchestration enable [codex|claude|omo] | disable | status
   ${einCommand} task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT]
   ${einCommand} orchestrate
+  ${einCommand} service install|uninstall|status|restart|logs
   ${einCommand} project connect [--id ID] [--runner codex|claude|omo] [--channel CHANNEL_ID] [--yes]
   ${einCommand} project add --id ID --path DIRECTORY
   ${einCommand} folder bind --path DIRECTORY [--project ID]
@@ -84,6 +85,10 @@ async function main(args: string[], debug: boolean) {
   if (command === "update") {
     const { update } = await import("./update");
     return update(args.slice(1));
+  }
+  if (command === "service") {
+    const { serviceCommand } = await import("./service");
+    return serviceCommand(args.slice(1));
   }
   if (command === "slack") {
     const { slackSessionCommand } = await import("./slack/session");

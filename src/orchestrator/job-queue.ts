@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { DeliveryStore, type DeliverySettlement } from "../slack/delivery-store";
 import type { ProgressStore } from "../slack/progress-store";
-import { jobDeliveryId, jobsSchema, type Job, type JobInput } from "./job-schema";
+import { initializeJobRetention, jobDeliveryId, jobsSchema, type Job, type JobInput } from "./job-schema";
 import { redactCredentials } from "../redaction";
 import type { SessionRef } from "../herdr/runners";
 import { compareSlackTs } from "../slack/thread-history";
@@ -34,6 +34,7 @@ export class JobQueue extends DeliveryStore {
     super(db);
     this.progress = progress;
     db.exec(jobsSchema);
+    initializeJobRetention(db);
     this.verification = new JobVerification(db, this, () => this.progress);
     this.questions = new JobQuestions(db, () => this.progress);
     this.corrections = new JobCorrections(db, () => this.progress);
@@ -54,8 +55,9 @@ export class JobQueue extends DeliveryStore {
   enqueue(input: JobInput): "queued" | "clarification" | "duplicate" {
     return this.db.transaction(() => {
       const { key, conversation, channel, threadTs, ts, source, user, text } = input;
-      const result = this.db.query(`INSERT INTO jobs (key, conversation, channel, threadTs, ts, source, user, text)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`)
+      const result = this.db.query(`INSERT INTO jobs (id, key, conversation, channel, threadTs, ts, source, user, text)
+        VALUES (MAX(COALESCE((SELECT MAX(id) FROM jobs), 0), COALESCE((SELECT id FROM pruned_job_id), 0)) + 1,
+          ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`)
         .run(key, conversation, channel, threadTs, ts, source, user, text);
       if (!result.changes) return "duplicate";
       if (this.questions.receive(input, Number(result.lastInsertRowid))) return "clarification";

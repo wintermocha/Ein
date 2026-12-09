@@ -34,12 +34,7 @@ commandTest.each(["investigation", "edit", "denial", "paused check exit"])("%s c
   if (kind === "edit") commitProject(project, bin);
   const config = JSON.parse(readFileSync(configFile, "utf8"));
   writeFileSync(configFile, JSON.stringify({ ...config, projects: { sample: { path: project } }, taskVerification: { enabled: true } }));
-  const pausedCheck = `#!${process.execPath}
-import { renameSync } from "node:fs";
-await Bun.write("check.pid.tmp", String(process.pid));
-renameSync("check.pid.tmp", "check.pid");
-await Bun.sleep(30000);
-`;
+  const pausedCheck = `#!${process.execPath}\n${readFileSync(join(import.meta.dir, "fixtures", "paused-check.ts"), "utf8")}`;
   writeFileSync(join(bin, "check-state"), kind === "paused check exit" ? pausedCheck : checkProgram, { mode: 0o700 });
   writeFileSync(join(bin, "codex"), `#!${process.execPath}
 import { appendFileSync } from "node:fs";

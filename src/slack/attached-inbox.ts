@@ -5,7 +5,7 @@ import { retireSupersededQuestion, type DeliveryStore } from "./delivery-store";
 import type { ProgressStore } from "./progress-store";
 import { redactCredentials } from "../redaction";
 import { VerificationStore } from "../orchestrator/verification-store";
-import type { LifecycleHooks } from "../orchestrator/lifecycle-hooks";
+import type { LifecycleRecorder } from "../orchestrator/lifecycle-hooks";
 import { cancelChoicePrompt, ChoiceStore, registerChoicePrompt, type ChoicePrompt } from "./choice-store";
 import { MAX_SLACK_TEXT_LENGTH, sanitizeChoicePrompt, type ChoiceSpec } from "./choice-spec";
 import { compareSlackTs } from "./thread-history";
@@ -27,7 +27,7 @@ export class AttachedInbox {
   readonly tasks: VerificationStore;
   readonly sessionId: string;
   constructor(private readonly db: Database, private readonly deliveries: DeliveryStore,
-    private readonly session: string, private readonly progress?: ProgressStore, private readonly hooks?: LifecycleHooks) {
+    private readonly session: string, private readonly progress?: ProgressStore, private readonly hooks?: LifecycleRecorder) {
     this.sessionId = session;
     db.exec(`
       CREATE TABLE IF NOT EXISTS attached_inbox (
@@ -44,7 +44,7 @@ export class AttachedInbox {
     }
     db.exec(`CREATE INDEX IF NOT EXISTS attached_available ON attached_inbox(session, id)
       WHERE delegatedTask IS NULL AND answerHash IS NULL`);
-    this.tasks = new VerificationStore(db, deliveries, session, progress);
+    this.tasks = new VerificationStore(db, deliveries, session, progress, hooks);
   }
 
   enqueue(input: Incoming): string {
@@ -167,7 +167,8 @@ export class AttachedInbox {
       registerChoicePrompt(this.db, { deliveryId, targetKind: "attached", targetId: this.session,
         channel: message.channel, threadTs: message.threadTs, expectedUser, sourceReceipt: isReview ? receipt : null }, sanitized);
       if (!isReview) this.progress?.transition("attached:" + receipt, { phase: "completed" });
-      this.hooks?.record({ taskId: receipt, attempt: 1, project: null, status: "held", text: sanitized.question });
+      this.hooks?.record({ taskId: this.tasks.deliveryReceipt(receipt), attempt: 1, project: null, status: "held",
+        text: sanitized.question, ...(isReview && { transition: "review-question" }) });
     }).immediate();
   }
 

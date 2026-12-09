@@ -12,7 +12,7 @@ import { DispatchHold } from "./turn-contract";
 import { JobQuestions } from "./job-questions";
 import { JobVerification } from "./job-verification";
 import { JobCorrections } from "./job-corrections";
-import type { LifecycleHooks } from "./lifecycle-hooks";
+import type { LifecycleHooks, LifecycleRecorder } from "./lifecycle-hooks";
 
 export type { DeliverySettlement, OutgoingDelivery } from "../slack/delivery-store";
 export type { Job, JobInput } from "./job-schema";
@@ -36,7 +36,7 @@ export class JobQueue extends DeliveryStore {
   private progress: ProgressStore | undefined;
 
   constructor(private readonly db: Database, progress?: ProgressStore,
-    private readonly lifecycle?: { readonly hooks: LifecycleHooks; readonly ownerUser: string }) {
+    private readonly lifecycle?: { readonly hooks: LifecycleRecorder; readonly ownerUser: string }) {
     super(db);
     this.progress = progress;
     db.exec(jobsSchema);
@@ -112,7 +112,8 @@ export class JobQueue extends DeliveryStore {
         : "running";
       this.progress?.transition("job:" + current.key, { phase });
       const next = this.get(id);
-      if (next) this.record(step.report ? { ...next, project: step.report.project } : next,
+      // Claiming `running/<stage>` resumes the stage whose entry was already reported.
+      if (next && step.stage !== "running/" + current.stage) this.record(step.report ? { ...next, project: step.report.project } : next,
         { status: phase, text: step.report?.text ?? "" });
       return next;
     })();
@@ -172,6 +173,12 @@ export class JobQueue extends DeliveryStore {
   private editable(id: number, attempt: number): Job | undefined {
     const job = this.get(id);
     return job?.attempt === attempt && (job.status === "queued" || job.status === "active") ? job : undefined;
+  }
+
+  /** Verification attempts share one job attempt, so each attempt is its own transition. */
+  reportVerifying(key: string, verificationAttempt: number): void {
+    const job = this.db.query<JobHook, [string]>("SELECT id, user, project, attempt FROM jobs WHERE key = ?").get(key);
+    if (job) this.record(job, { status: "verifying", text: "", transition: "verification:" + verificationAttempt });
   }
 
   private record(job: JobHook, event: Pick<Parameters<LifecycleHooks["record"]>[0], "status" | "text" | "transition">): void {

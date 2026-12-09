@@ -80,3 +80,32 @@ func TestCodexHandoffNoticeDisabled(t *testing.T) {
 		t.Fatalf("disabled config showed %q", out.Notice)
 	}
 }
+
+func TestCodexHandoffNoticeIgnoresSamplesFromEarlierTurnsAndBeforeCompaction(t *testing.T) {
+	f := newEngineFixture(t, "codex", nil)
+	usage := func(id, turn string, tokens int64) host.Event {
+		v := f.event(id, "")
+		v.Name, v.TurnID, v.ContextTokens = "PostModelRequest", turn, tokens
+		return v
+	}
+	stop := func(id, turn string) host.Event {
+		v := f.event(id, "")
+		v.Name, v.TurnID, v.Cancel = "Stop", turn, true
+		return v
+	}
+	handleOK(t, f.e, usage("large-1", "turn-1", 250_000))
+	if out := handleOK(t, f.e, stop("stop-2", "turn-2")); out.Notice != "" {
+		t.Fatalf("an earlier turn's sample showed a notice: %q", out.Notice)
+	}
+	handleOK(t, f.e, usage("large-3", "turn-3", 250_000))
+	compact := f.event("compact", "")
+	compact.Name, compact.TurnID, compact.EpochReset = "PreCompact", "turn-3", true
+	handleOK(t, f.e, compact)
+	if out := handleOK(t, f.e, stop("stop-3", "turn-3")); out.Notice != "" {
+		t.Fatalf("a sample from before compaction showed a notice: %q", out.Notice)
+	}
+	handleOK(t, f.e, usage("large-4", "turn-4", 250_000))
+	if out := handleOK(t, f.e, stop("stop-4", "turn-4")); !strings.Contains(out.Notice, "ein handoff") {
+		t.Fatalf("the once-per-session notice was spent without being shown: %+v", out)
+	}
+}

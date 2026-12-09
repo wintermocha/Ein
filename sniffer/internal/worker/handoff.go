@@ -54,10 +54,14 @@ func (e *Engine) observeHandoff(v host.Event) string {
 		s = &handoffState{}
 		e.handoff[v.ConversationID] = s
 	}
-	if v.ContextTokens > 0 {
-		s.tokens = v.ContextTokens
+	// A sample only describes the turn that reported it: compaction discards it,
+	// and a turn without its own sample never reuses an earlier turn's occupancy.
+	if v.EpochReset {
+		s.tokens, s.turn = 0, ""
+	} else if v.ContextTokens > 0 {
+		s.tokens, s.turn = v.ContextTokens, v.TurnID
 	}
-	if s.shown || !canNotify(e.Host, v.Name) {
+	if s.shown || !canNotify(e.Host, v.Name) || s.turn != v.TurnID {
 		return ""
 	}
 	notice := HandoffNotice(e.Handoff, ContextUsage{Tokens: s.tokens})
@@ -67,5 +71,6 @@ func (e *Engine) observeHandoff(v host.Event) string {
 
 type handoffState struct {
 	tokens int64
+	turn   string
 	shown  bool
 }

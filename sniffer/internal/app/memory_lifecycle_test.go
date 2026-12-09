@@ -59,6 +59,31 @@ func TestCLIListsAndRenewsExpiredMemory(t *testing.T) {
 	}
 }
 
+func TestMCPReaderSearchSkipsExpiredMemory(t *testing.T) {
+	p, _, m := fixture(t)
+	searchMCP := func() string {
+		t.Helper()
+		input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"development port"}}}
+`
+		var out bytes.Buffer
+		if err := Run([]string{"--home", p.Home, "mcp", "--role", "reader", "--project", "app"}, strings.NewReader(input), &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if !strings.Contains(searchMCP(), `m-port`) {
+		t.Fatal("active memory missing from MCP search")
+	}
+	md := memoryCommand(t, p.Home, "", "read", "--project", "app", "--id", m.ID, "--format", "markdown")
+	md = strings.Replace(md, "\n---\n", "\nexpires: 2000-01-01T00:00:00Z\n---\n", 1)
+	memoryCommand(t, p.Home, md, "save", "--project", "app", "--input", "-", "--if-revision", m.Revision, "--request-id", "expire-for-mcp")
+	if out := searchMCP(); strings.Contains(out, `m-port`) {
+		t.Fatalf("expired memory returned by MCP search: %s", out)
+	}
+}
+
 func TestCLIAuditReportsOnlySameScopeDuplicateIDsWithoutWriting(t *testing.T) {
 	p, _, m := fixture(t)
 	s := store.New(p.Store, p.State)

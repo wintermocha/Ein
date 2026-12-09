@@ -9,6 +9,22 @@ import (
 	"ein.local/sniffer/internal/model"
 )
 
+func TestAutomaticRecallFinishesWhenEverySelectedMemoryExpired(t *testing.T) {
+	f := newRecallFixture(t)
+	f.box.change(func(s *model.Snapshot) { s.Memories[0].Expires = "2000-01-01T00:00:00Z" })
+	b, _ := beginRecall(t, f, "expired-only")
+	snap, err := f.box.read(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	completeRecall(t, f.s, b, chooseRecall(snap.Memories[0]), "none_selected")
+	// A finished request is not resumed for the same event; an unfinished one would be.
+	again, r := beginRecall(t, f, "expired-only")
+	if r.Status == "active" || again.RequestID == b.RequestID {
+		t.Fatalf("expired-only completion left the request unfinished: %+v", r)
+	}
+}
+
 func TestAutomaticRecallSkipsExpiredMemoryAndItsOverride(t *testing.T) {
 	f := newRecallFixture(t)
 	f.box.change(func(s *model.Snapshot) {

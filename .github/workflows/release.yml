@@ -49,6 +49,8 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    # The signing key is an Environment secret; the release Environment only allows main.
+    environment: release
     permissions:
       contents: write
     concurrency:

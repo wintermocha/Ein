@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"ein.local/sniffer/internal/config"
 	"ein.local/sniffer/internal/host"
@@ -524,6 +525,7 @@ func (a app) project(args []string) error {
 }
 
 func (a app) hook(args []string) error {
+	started := time.Now()
 	// Launcher-only activation also applies when the hook is installed globally.
 	if os.Getenv("EIN_SNIFFER_RUN_ID") == "" || os.Getenv("EIN_SNIFFER_ROLE") == "memory-agent" {
 		_, err := io.WriteString(a.out, "{}\n")
@@ -564,13 +566,22 @@ func (a app) hook(args []string) error {
 	if event.EventID == "" {
 		event.EventID = worker.RandomID()
 	}
+	c, err := config.Load(a.paths)
+	if err != nil {
+		return fail("recall configuration unavailable")
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), started.Add(worker.EventBudget(h, event, c.Recall.WaitMillis)))
+	defer cancel()
 	client, err := worker.ClientFromEnv()
 	if err != nil {
 		return fail("worker unavailable")
 	}
 	var response worker.Response
-	if err = client.Post(context.Background(), "/v1/event", event, &response); err != nil {
+	if err = client.Post(ctx, "/v1/event", event, &response); err != nil && ctx.Err() == nil {
 		return fail("recall unavailable")
+	}
+	if ctx.Err() != nil {
+		response = worker.Response{}
 	}
 	hookContext := response.Context
 	if (h == "codex" && event.Name == "SessionStart") || (h == "agy" && event.Name == "PreInvocation") {
@@ -587,7 +598,7 @@ func (a app) hook(args []string) error {
 			outcome = "uncertain"
 		}
 		var ignored any
-		_ = client.Post(context.Background(), "/v1/ack", worker.Ack{ConversationID: response.ConversationID, Epoch: response.Epoch, DeliveryID: response.DeliveryID, Outcome: outcome}, &ignored)
+		_ = client.Post(ctx, "/v1/ack", worker.Ack{ConversationID: response.ConversationID, Epoch: response.Epoch, DeliveryID: response.DeliveryID, Outcome: outcome}, &ignored)
 	}
 	return writeErr
 }

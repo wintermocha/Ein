@@ -13,6 +13,8 @@ import { runSender } from "./sender";
 import type { AttachedTarget } from "./session";
 import { processSlackVoice } from "./voice-worker";
 
+const dayMs = 24 * 60 * 60 * 1000;
+
 // One operator diagnostic per sustained outage. stdout belongs to the lead.
 class Outage {
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -104,6 +106,17 @@ export async function listen(config: Config, controller: AbortController, mode: 
   let orchestration: Orchestration | undefined;
   let attached: Awaited<ReturnType<typeof import("./session").serveAttached>> | undefined;
   let failure: SetupError | undefined;
+  let nextPrune = 0;
+  function maintainHistory() {
+    const now = Date.now();
+    if (now < nextPrune) return;
+    nextPrune = now + dayMs;
+    try { state.pruneHistory(now - (config.retentionDays ?? 30) * dayMs); }
+    catch (error) {
+      if (!(error instanceof Error && "code" in error && typeof error.code === "string" && error.code.startsWith("SQLITE_"))) throw error;
+      console.error("Ein: 이전 SQLite 이력을 정리하지 못했습니다. 다음 정리 주기에 다시 시도합니다.");
+    }
+  }
   function failLocal(cause?: unknown) {
     failure ??= new PublicSetupError(mode === "listen"
       ? "수신 기록을 저장하거나 출력할 수 없습니다. 상태 파일 권한과 출력 파이프를 확인하세요."
@@ -175,6 +188,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
   try {
     if (mode === "listen") state.drain(writeRecord);
     await verifyIdentity(config, botToken, signal);
+    if (!signal.aborted) maintainHistory();
     // Orchestrate and attached modes run their own sender. listen still owes voice-failure notices, and only those.
     if (mode === "listen") {
       sender = runSender({ queue: state.voiceNotices, botUser: config.botUser, botToken,
@@ -213,7 +227,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
         deliverReady();
       },
       onDisconnected: () => checkpoints.disconnected(),
-      onHealthy: () => { connection.clear(); checkpoints.tick(); },
+      onHealthy: () => { connection.clear(); checkpoints.tick(); maintainHistory(); },
       onIssue: reason => connection.fail(reason),
     });
   } finally {

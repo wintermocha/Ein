@@ -303,7 +303,7 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 		if err = allowedScope(snap, pid, m.ScopeID); err != nil {
 			return nil, err
 		}
-		w, err := a.writer(false)
+		w, err := a.writer()
 		if err != nil {
 			return nil, err
 		}
@@ -334,7 +334,7 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 		if err = allowedScope(snap, pid, p.To); err != nil {
 			return nil, err
 		}
-		w, err := a.writer(false)
+		w, err := a.writer()
 		if err != nil {
 			return nil, err
 		}

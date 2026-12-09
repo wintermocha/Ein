@@ -118,7 +118,6 @@ Usage: sniffer [--home DIRECTORY] COMMAND
   memory read --id MEMORY_ID [--format json|markdown] [--project app]
   memory save --input memory.md --if-revision new|BLOB --request-id ID [--project app | --global]
   memory promote --id ID --to group:work --if-revision BLOB --request-id ID --dry-run|--apply
-  memory human save|release ...      (person at a terminal only; by: human memories)
   memory recover --request-id ID
   memory recall --id ID [--force]     (inside a sniffer run session)
   doctor --host claude|codex|agy [--executable PATH]
@@ -149,14 +148,15 @@ func (a app) json(v any) error {
 }
 func (a app) st() *store.Store { return store.New(a.paths.Store, a.paths.State) }
 
-// writer returns a store that applies the caller's authorship rules and the
-// configured correction threshold to memory writes.
-func (a app) writer(human bool) (*store.Store, error) {
+// writer returns a store that applies agent authorship rules and the
+// configured correction threshold to memory writes. No command writes as a
+// human until an owner-approved path exists.
+func (a app) writer() (*store.Store, error) {
 	c, err := config.Load(a.paths)
 	if err != nil {
 		return nil, err
 	}
-	return a.st().As(store.Writer{Human: human, Threshold: c.LessonThreshold}), nil
+	return a.st().As(store.Writer{Threshold: c.LessonThreshold}), nil
 }
 func parse(f *flag.FlagSet, args []string) error {
 	if err := f.Parse(args); err != nil {
@@ -273,9 +273,7 @@ func (a app) memory(args []string) error {
 			return a.json(m)
 		}
 	case "save":
-		return a.saveMemory(ctx, "memory save", args[1:], false)
-	case "human":
-		return a.humanMemory(ctx, args[1:])
+		return a.saveMemory(ctx, "memory save", args[1:])
 	case "promote":
 		f := a.flags("memory promote")
 		project := f.String("project", "", "registered project ID")
@@ -322,7 +320,7 @@ func (a app) memory(args []string) error {
 		if err = allowedScope(snap, pid, *target); err != nil {
 			return err
 		}
-		w, err := a.writer(false)
+		w, err := a.writer()
 		if err != nil {
 			return err
 		}
@@ -343,9 +341,9 @@ func (a app) memory(args []string) error {
 	return fmt.Errorf("unknown memory command %q", args[0])
 }
 
-// saveMemory parses one Markdown memory and saves it in the selected scope.
-// Human saves stamp `by: human`; the store owns every agent authorship field.
-func (a app) saveMemory(ctx context.Context, name string, args []string, human bool) error {
+// saveMemory parses one Markdown memory and saves it in the selected scope;
+// the store owns every authorship field.
+func (a app) saveMemory(ctx context.Context, name string, args []string) error {
 	f := a.flags(name)
 	project := f.String("project", "", "registered project ID")
 	global := f.Bool("global", false, "save only global memory")
@@ -366,10 +364,7 @@ func (a app) saveMemory(ctx context.Context, name string, args []string, human b
 	if err != nil {
 		return err
 	}
-	if human {
-		m.By, m.Status = model.ByHuman, ""
-	}
-	s, err := a.writer(human)
+	s, err := a.writer()
 	if err != nil {
 		return err
 	}

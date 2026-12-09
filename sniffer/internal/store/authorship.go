@@ -7,8 +7,8 @@ import (
 	"ein.local/sniffer/internal/model"
 )
 
-// Writer identifies who requests a write. Only the human-only CLI sets Human;
-// every other caller, including agent tools, writes as an agent.
+// Writer identifies who requests a write. Every command writes as an agent;
+// Human is reserved for an owner-approved path that agents cannot produce.
 type Writer struct {
 	Human bool
 	// Threshold is the correction count that marks an agent memory needs-human; 0 disables it.
@@ -16,8 +16,8 @@ type Writer struct {
 }
 
 var (
-	errHumanOwned      = errors.New("사람이 작성한 기억(by: human)은 에이전트 도구로 수정·삭제·이동할 수 없습니다. 사람 전용 CLI(sniffer memory human)를 사용하세요")
-	errNeedsHuman      = errors.New("사용자 확인(needs-human)을 기다리는 기억은 에이전트 도구로 수정·이동할 수 없습니다. 사람 전용 CLI(sniffer memory human)로 확정하거나 해제하세요")
+	errHumanOwned      = errors.New("사람이 작성한 기억(by: human)은 에이전트 도구로 수정·삭제·이동할 수 없습니다")
+	errNeedsHuman      = errors.New("사용자 확인(needs-human)을 기다리는 기억은 에이전트 도구로 수정·이동할 수 없습니다")
 	errAgentMetadata   = errors.New("에이전트는 by: human, status, read_only를 지정할 수 없습니다")
 	errCorrectionCount = errors.New("누적 교정 횟수(n)는 Sniffer가 관리하며 에이전트가 바꾸거나 초기화할 수 없습니다")
 	errCountedExpiry   = errors.New("누적 교정 횟수가 있는 기억의 만료 시각은 에이전트가 바꿀 수 없습니다")
@@ -114,5 +114,5 @@ func (w Writer) shared(old, mem model.Memory) (model.Memory, error) {
 }
 
 func needsHumanNotice(m model.Memory) string {
-	return fmt.Sprintf("기억 %s의 누적 교정 횟수가 %d회에 도달해 사용자 확인(needs-human)으로 표시했습니다. 이후 에이전트는 이 기억을 바꿀 수 없으며, sniffer memory human save 또는 release로 확정하거나 해제하세요.", m.ID, m.N)
+	return fmt.Sprintf("기억 %s의 누적 교정 횟수가 %d회에 도달해 사용자 확인(needs-human)으로 표시했습니다. 이후 에이전트는 이 기억을 바꿀 수 없습니다.", m.ID, m.N)
 }

@@ -81,7 +81,7 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 | `updated_at` | 아니요 | RFC 3339 시각 문자열 |
 | `expires` | 아니요 | 시간대가 있는 RFC 3339 시각. 해당 시각부터 만료되며, 없으면 만료되지 않음 |
 | `derived_from` | 아니요 | 원본 `id`와 Git blob `revision` 객체 |
-| `by` | 아니요 | 작성 주체 `human` 또는 `agent`. 에이전트 저장은 Sniffer가 `agent`로 기록하고, `human`은 사람 전용 CLI만 기록한다 |
+| `by` | 아니요 | 작성 주체 `human` 또는 `agent`. 모든 저장 명령은 Sniffer가 `agent`로 기록한다. `human`을 기록하는 소유자 승인 경로는 [#203](https://github.com/wintermocha/Ein/issues/203)에서 추가한다 |
 | `n` | 아니요 | 0 이상의 정수. 에이전트 기억의 누적 교정 횟수로, Sniffer가 관리한다 |
 | `status` | 아니요 | `needs-human`만 허용. 누적 교정 횟수가 임계치에 도달한 에이전트 기억 |
 | `read_only` | 아니요 | 문자열 `"true"`만 허용. 사람 작성 기억과 같이 보호한다 |
@@ -106,7 +106,7 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 - **사람 작성 기억**: `by: human`, `read_only: "true"`, 그리고 `by`가 없는 레거시 합의 항목(`key`가 `agreement:`로 시작)은 사람 작성으로 봅니다. 에이전트 경로(`memory save`, `memory promote`, `memory lessons save`, MCP `memory_save`·`memory_promote`)는 이 기억의 수정·이동·부분 승격(미리보기 포함)을 HEAD를 바꾸지 않고 거부합니다. 에이전트는 새 기억에 `by: human`, `status`, `read_only`, `n`을 지정할 수 없습니다.
 - **누적 교정 횟수**: 기존 에이전트 기억의 `content_hash`를 바꾸는 저장은 `n`을 1 늘립니다. 에이전트는 `n`을 낮추거나 초기화할 수 없고, `n > 0`인 기억의 `expires`도 바꿀 수 없습니다(만료 후 재추가로 횟수를 비우지 못하게 함). Sniffer에는 기억 삭제 명령이 없으며, 전체 승격은 원본의 `n`을 그대로 옮깁니다. 부분 승격은 원본 본문을 다시 쓰므로 원본의 `n`을 1 늘리고(임계치에 도달하면 `needs-human`으로 표시), 새 공유 기억은 승격 직전 원본의 `n`을 이어받습니다.
 - **승격**: `n`이 `lesson_threshold`(기본 2)에 도달하면 `status: needs-human`으로 표시하고, 그 저장 결과에 `needs_human: true`와 `notice`를 한 번 돌려줍니다. 이후 에이전트의 수정·이동은 거부되므로 안내가 반복되지 않습니다. `memory audit`의 `needs_human`은 확인 대기 기억 ID를 보여 줍니다.
-- **사람 전용 CLI**: `memory human save|release`는 표준 입력이 대화형 터미널이고, 에이전트·바인딩 세션 환경변수(`EIN_SNIFFER_HOST`, `CLAUDECODE`, `CODEX_THREAD_ID`, `OMO_SESSION_ID` 등)가 하나도 없을 때만 실행됩니다. 에이전트도 PTY를 가질 수 있으므로 터미널만으로는 인정하지 않습니다. 이 검사는 에이전트가 실수로 사람 작성 기억을 바꾸는 것을 막는 장치이지 권한 경계가 아닙니다. 에이전트는 소유자와 같은 OS 사용자로 실행되므로 환경변수를 지우고 PTY를 만들면 같은 조건을 만들 수 있습니다. 에이전트가 만들 수 없는 소유자 승인 경로는 [#203](https://github.com/wintermocha/Ein/issues/203)에서 다룹니다.
+- **사람 작성 기록 경로**: 지금은 `by: human`을 기록하거나 사람 작성·`needs-human` 기억을 해제하는 명령이 없습니다. TTY나 환경변수 같은 실행 환경 검사로는 소유자 승인을 증명할 수 없으므로(에이전트도 소유자와 같은 OS 사용자로 실행됨), 에이전트가 만들 수 없는 소유자 승인 경로를 [#203](https://github.com/wintermocha/Ein/issues/203)에서 추가할 때까지 열지 않습니다.
 
 `memory audit [--project ID | --global] [--scope SCOPE]`는 보이는 범위 안에서 같은 범위에 속하며 정규화된 본문이 동일한 문서의 ID를 보고합니다. 만료 여부나 설명의 차이는 중복 판정에 영향을 주지 않습니다. 다른 범위는 함께 묶지 않으며, 본문을 출력하거나 문서를 변경하지 않습니다.
 

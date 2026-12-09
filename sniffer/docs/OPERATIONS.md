@@ -75,16 +75,7 @@ sniffer memory save --project folder-1 \
 
 ## 사람 작성 기억
 
-사람이 확정한 규칙은 에이전트 세션 밖의 터미널에서 직접 저장합니다. 저장된 기억은 `by: human`으로 표시되며, 에이전트 도구로는 수정·이동할 수 없습니다.
-
-```bash
-sniffer memory human save --project folder-1 \
-  --input /tmp/rule.md --if-revision new --request-id human-rule-001
-sniffer memory human release --project folder-1 --id m-rule \
-  --if-revision BLOB_REVISION --request-id release-rule-001
-```
-
-`release`는 사람 작성 기억이나 `needs-human` 기억을 `by: agent`, `n: 0`으로 되돌려 다시 에이전트가 고칠 수 있게 합니다. 전역 기억은 `--project` 대신 `--global`을 씁니다. 에이전트 세션 환경변수가 있거나 표준 입력이 터미널이 아니면 두 명령 모두 거부합니다. 이 검사는 실수 방지용이며 소유자 승인을 증명하지 않습니다. 보호 규칙은 [STORAGE.md](STORAGE.md#작성-주체-보호와-승격)를 참고하세요.
+`by: human`, `read_only: "true"`, 그리고 `by`가 없는 레거시 합의 항목(`key`가 `agreement:`로 시작)은 사람 작성 기억으로 보호되어 에이전트 도구로 수정·이동할 수 없습니다. 누적 교정 횟수가 임계치에 도달한 기억은 `needs-human`으로 표시되고 이후 에이전트가 바꿀 수 없습니다. 이런 기억을 만들거나 해제하는 소유자 승인 경로는 아직 없으며 [#203](https://github.com/wintermocha/Ein/issues/203)에서 추가합니다. 보호 규칙은 [STORAGE.md](STORAGE.md#작성-주체-보호와-승격)를 참고하세요.
 
 ## 반복 교훈 후보
 

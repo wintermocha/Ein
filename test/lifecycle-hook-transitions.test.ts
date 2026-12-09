@@ -71,6 +71,27 @@ test("an escalated task's review question is held under the delegated request's 
   expect(take()).toEqual([["review", 1, "held", "Proceed?", "review-question"]]);
 });
 
+test("an orchestrated question and its Slack rejection are held for the owner only", () => {
+  using db = new Database(":memory:", { strict: true });
+  const { events, hooks } = recorder();
+  const queue = new JobQueue(db, undefined, { hooks, ownerUser: "UOWNER" });
+  for (const [user, root] of [["UOWNER", "1"], ["UOTHER", "2"]] as const) {
+    queue.enqueue({ key: user, ts: root + ".000001", text: "check", conversation: JSON.stringify(["T", "C", root]),
+      channel: "C", threadTs: root, source: "mention", user });
+    const job = queue.ready().find(ready => ready.user === user)!;
+    const running = queue.advance(job.id, job.attempt, { stage: "main" })!;
+    queue.ask(running.id, running.attempt, "Which one?");
+    const question = queue.claimDelivery(Date.now())!;
+    queue.settleDelivery(question.id, { kind: "held", reason: "invalid_blocks", rejected: true });
+    expect(queue.get(job.id)?.status).toBe("held");
+  }
+  expect(events.map(({ taskId, status, text, transition }) => [taskId, status, text, transition])).toEqual([
+    ["1", "running", "", undefined],
+    ["1", "held", "Which one?", "waiting"],
+    ["1", "held", "Slack 질문 게시 실패 (invalid_blocks)", undefined],
+  ]);
+});
+
 test("orchestrated verification reports each verifying attempt and stays silent for other users", () => {
   using db = new Database(":memory:", { strict: true });
   const { events, hooks } = recorder();

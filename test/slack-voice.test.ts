@@ -160,6 +160,42 @@ describe("Slack voice conversation order (#111)", () => {
       expect(takeReady(state, mode)).toEqual(outcome === "success" ? ["첫 음성 요청", "범위 수정"] : ["범위 수정"]);
     });
   }
+
+  test("orders a later top-level DM behind a pending top-level DM voice but not another DM thread", () => {
+    const state = openState("orchestrate");
+    const topLevelVoice = { ...scopedVoice, ts: "1730000082.000001" };
+    const later = { type: "message", channel: topLevelVoice.channel, ts: "1730000082.000002", user: baseConfig.ownerUser, text: "추가 요청" };
+    state.consume(topLevelVoice, baseConfig);
+    state.consume(later, baseConfig);
+    state.consume(unrelated, baseConfig);
+    expect(takeReady(state, "orchestrate")).toEqual(["다른 스레드"]);
+    const pending = state.nextVoice(baseConfig.ownerUser);
+    if (!pending) throw new Error("최상위 DM 음성 요청이 없습니다.");
+    expect(state.completeVoice(pending.id, "첫 음성 요청", baseConfig)).toBe(true);
+    expect(takeReady(state, "orchestrate")).toEqual(["첫 음성 요청", "추가 요청"]);
+  });
+
+  test("releases held text without a notice when voice is off after a restart", async () => {
+    const path = join(dir, "disabled.sqlite");
+    const initial = openState("orchestrate", path);
+    initial.consume(firstVoice, baseConfig);
+    initial.consume(followUp, baseConfig);
+    expect(takeReady(initial, "orchestrate")).toEqual([]);
+    initial.close();
+
+    const state = openState("orchestrate", path);
+    const disabled: Config = { ...baseConfig, slackVoice: { enabled: false } };
+    await processSlackVoice(state, disabled, {
+      botToken: "xoxb-fixture",
+      signal: AbortSignal.timeout(3000),
+      tempRoot,
+      fetch: (async () => { throw new Error("음성을 내려받지 않아야 합니다."); }) as unknown as typeof globalThis.fetch,
+      transcribe: async () => { throw new Error("전사하지 않아야 합니다."); },
+    });
+    expect(state.nextVoice()).toBeUndefined();
+    expect(takeReady(state, "orchestrate")).toEqual(["범위 수정"]);
+    expect(state.voiceNotices.claimDelivery(Date.now())).toBeNull();
+  });
 });
 
 describe("Slack voice transcription worker", () => {

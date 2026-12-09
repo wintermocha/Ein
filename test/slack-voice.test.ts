@@ -88,6 +88,80 @@ function attachedSession(cwd: string) {
   return { session: JSON.stringify([baseConfig.ownerUser, cwd, "pane-1"]) };
 }
 
+describe("Slack voice conversation order (#111)", () => {
+  const modes = ["listen", "orchestrate", "attached"] as const;
+  const root = "1730000080.000001";
+  const firstVoice = { ...scopedVoice, thread_ts: root, ts: "1730000080.000002" };
+  const followUp = {
+    type: "message", channel: firstVoice.channel, thread_ts: root, ts: "1730000080.000003",
+    user: baseConfig.ownerUser, text: "범위 수정",
+  };
+  const unrelated = { ...followUp, thread_ts: "1730000081.000001", ts: "1730000081.000002", text: "다른 스레드" };
+
+  function takeReady(state: ReceiverState, mode: typeof modes[number]): string[] {
+    const texts: string[] = [];
+    if (mode === "listen") {
+      state.drain(line => texts.push(line.slice(line.indexOf('"') + 1, line.lastIndexOf('"'))));
+    } else if (mode === "orchestrate") {
+      for (let job = state.jobs.ready()[0]; job; job = state.jobs.ready()[0]) {
+        texts.push(job.text);
+        state.jobs.answer(job.id, job.attempt, "확인");
+      }
+    } else {
+      const inbox = state.inbox;
+      if (!inbox) throw new Error("연결된 수신함이 없습니다.");
+      for (let message = inbox.claim(false); message; message = inbox.claim(false)) {
+        texts.push(message.text);
+        inbox.reply(message.receipt, "확인");
+      }
+    }
+    return texts;
+  }
+
+  for (const mode of modes) {
+    test.each(["success", "failure"] as const)(`${mode}: orders text behind pending voice across restart (%s)`, async outcome => {
+      const scope = mode === "attached" ? attachedSession(dir) : mode;
+      const path = join(dir, "order.sqlite");
+      const initial = openState(scope, path);
+      initial.consume(firstVoice, baseConfig);
+      initial.consume(followUp, baseConfig);
+      initial.close();
+
+      const state = openState(scope, path);
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const voiceConfig = join(dir, "voice.json");
+      writeFileSync(voiceConfig, "{}");
+      const config = { ...baseConfig, slackVoice: { ...baseConfig.slackVoice, enabled: true, voiceConfig } };
+      // The WAV and transcriber are local fixtures; the handshake controls when the request resolves.
+      const work = processSlackVoice(state, config, {
+        botToken: "xoxb-fixture",
+        signal: AbortSignal.timeout(3000),
+        tempRoot,
+        fetch: Object.assign(async () => new Response(new Uint8Array(makePcm16kMonoWav(0.01))), {
+          preconnect: () => {},
+        }),
+        transcribe: async () => {
+          started.resolve();
+          await release.promise;
+          return outcome === "success" ? "첫 음성 요청" : "";
+        },
+      });
+      try {
+        await Promise.race([started.promise, work.then(() => { throw new Error("전사가 시작되지 않았습니다."); })]);
+        // Replayed events must not add a second request, and other threads can still run.
+        state.consume(followUp, config);
+        state.consume(unrelated, config);
+        expect(takeReady(state, mode)).toEqual(["다른 스레드"]);
+      } finally {
+        release.resolve();
+        await work;
+      }
+      expect(takeReady(state, mode)).toEqual(outcome === "success" ? ["첫 음성 요청", "범위 수정"] : ["범위 수정"]);
+    });
+  }
+});
+
 describe("Slack voice transcription worker", () => {
   test("ignores non-owner audio uploads and disabled slackVoice without downloading or transcribing", async () => {
     const state = openState("orchestrate");
@@ -649,7 +723,7 @@ echo "로컬 위스퍼 전사 성공"
 
     const wrong = openState(attachedSession(join(dir, "b")), dbPath);
     expect(wrong.completeVoice(pending.id, "잘못된 세션의 전사", baseConfig)).toBe(false);
-    wrong.failVoice(pending.id, "잘못된 세션의 실패 알림");
+    wrong.failVoice(pending.id, "잘못된 세션의 실패 알림", baseConfig);
     expect(wrong.inbox?.claim(false)).toBeUndefined();
     expect(wrong.voiceNotices.claimDelivery(Date.now())).toBeNull();
     wrong.close();
@@ -682,7 +756,13 @@ echo "로컬 위스퍼 전사 성공"
 
       const resumed = openState(session, dbPath);
       resumed.consume(followUp("1730000073.000001"), baseConfig);
-      expect(resumed.inbox?.claim(false)?.text).toBe("후속 요청");
+      const pending = resumed.nextVoice(baseConfig.ownerUser);
+      if (!pending || !resumed.inbox) throw new Error("원래 세션에 음성 요청이 없습니다.");
+      expect(resumed.completeVoice(pending.id, "원래 세션의 전사", baseConfig)).toBe(true);
+      const voice = resumed.inbox.claim(false);
+      if (!voice) throw new Error("전사된 요청이 없습니다.");
+      resumed.inbox.reply(voice.receipt, "확인");
+      expect(resumed.inbox.claim(false)?.key).toBe("m:CWATCH:1730000073.000001");
     },
   );
 
@@ -712,7 +792,7 @@ echo "로컬 위스퍼 전사 성공"
       const receiver = openState("listen", dbPath);
       expect(receiver.nextVoice(baseConfig.ownerUser)?.eventKey).toBeUndefined();
       expect(receiver.completeVoice(42, "자동 배정하지 않음", baseConfig)).toBe(false);
-      receiver.failVoice(42, "보류 중인 행에는 실패 알림을 만들지 않음");
+      receiver.failVoice(42, "보류 중인 행에는 실패 알림을 만들지 않음", baseConfig);
       expect(receiver.voiceNotices.claimDelivery(Date.now())).toBeNull();
 
       receiver.consume(scopedVoice, baseConfig);

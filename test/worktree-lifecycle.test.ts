@@ -118,6 +118,25 @@ test("ein task --worktree does not clone configured receiver state or token file
   expect(existsSync(join(copied, "bot-token"))).toBe(false);
 });
 
+test("ein task --worktree reads a config without Slack settings and resolves private paths beside it", async () => {
+  using repo = repository();
+  localDependencies(repo.cwd);
+  writeFileSync(join(repo.cwd, ".cache", "build", "state.sqlite"), "state");
+  writeFileSync(join(repo.cwd, ".cache", "build", "bot-token"), "xoxb-fixture");
+  writeFileSync(join(repo.home, "config.json"), JSON.stringify({
+    taskWorktrees: { dependencyDirs: [".cache/build"], fallbackCopy: true },
+    stateFile: "repo/.cache/build/state.sqlite", botTokenFile: "repo/.cache/build/bot-token",
+  }));
+
+  const response = await repo.task();
+
+  expect(response.code, response.err).toBe(0);
+  const copied = join(repo.tree(response.out.trim()), ".cache", "build");
+  expect(readFileSync(join(copied, "marker"), "utf8")).toBe("cached");
+  expect(existsSync(join(copied, "state.sqlite"))).toBe(false);
+  expect(existsSync(join(copied, "bot-token"))).toBe(false);
+});
+
 test.each([false, true])("without APFS, copying existing dependencies is opt-in (fallbackCopy=%s)", async fallbackCopy => {
   using repo = repository();
   localDependencies(repo.cwd);
@@ -209,6 +228,7 @@ test("cancellation preserves a clean worktree even after the configured grace pe
     const force = await repo.ein(["task", "clean", id, "--force"]);
     expect(force.code, force.err).toBe(0);
     expect(existsSync(repo.tree(id))).toBe(false);
+    expect(repo.git(["branch", "--list", "codex/ein-task-" + id])).toContain("codex/ein-task-" + id);
   } finally {
     if (task.exitCode === null) task.kill();
     await task.exited;

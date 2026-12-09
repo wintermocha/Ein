@@ -10,8 +10,10 @@ import { snifferEnvironment } from "../memory/sniffer";
 export const missingFile = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 const localSecrets = new Set([".git", ".ssh", ".aws", ".gnupg", ".codex", ".claude", ".ein", ".npmrc", ".netrc"]);
 
+export type PrivatePaths = Pick<Config, "stateFile" | "botTokenFile" | "appTokenFile">;
+
 /** Do not import receiver state or credentials even when the selected project contains EIN_HOME. */
-export async function privateInputs(config?: Config) {
+export async function privateInputs(config?: PrivatePaths) {
   const paths = snifferEnvironment();
   const excluded = [paths.EIN_CONFIG, paths.EIN_HOME, config?.stateFile, config?.botTokenFile, config?.appTokenFile]
     .filter((path): path is string => Boolean(path));

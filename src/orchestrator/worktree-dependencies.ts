@@ -3,11 +3,11 @@ import { lstat, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import type { Config } from "../config";
 import { git } from "./git-worktree";
-import { copyEntry, missingFile, privateInputs } from "./task-files";
+import { copyEntry, missingFile, privateInputs, type PrivatePaths } from "./task-files";
 
 type CopyOptions = {
   readonly settings: Config["taskWorktrees"];
-  readonly config?: Config | undefined;
+  readonly config?: PrivatePaths | undefined;
   readonly signal: AbortSignal;
 };
 

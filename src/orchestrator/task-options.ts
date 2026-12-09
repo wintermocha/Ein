@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { agentEinCommand } from "../cli-invocation";
-import { loadConfig, modelId, runnerSchema, sessionModel, sessionModels, SetupError, taskWorktreesSchema, type Runner } from "../config";
+import { defaultStateFile, modelId, pathFrom, runnerSchema, sessionModel, sessionModels, SetupError, taskWorktreesSchema, type Runner } from "../config";
 import { snifferEnvironment } from "../memory/sniffer";
 
 const usage = "Usage: ein orchestration enable [codex|claude|omo] | disable | status";
@@ -77,10 +77,23 @@ function workerModel(runner: Runner) {
   }
 }
 
-export function worktreeSettings() {
+const worktreeConfigSchema = z.object({
+  taskWorktrees: taskWorktreesSchema.optional(), stateFile: z.string().min(1).optional(),
+  botTokenFile: z.string().min(1).optional(), appTokenFile: z.string().min(1).optional(),
+});
+
+/**
+ * Worktree settings and the receiver's private paths, resolved like the receiver config but without
+ * requiring Slack settings; undefined when EIN_CONFIG does not exist.
+ */
+export function worktreeConfig() {
+  const file = pathFrom(process.cwd(), snifferEnvironment().EIN_CONFIG);
   try {
-    const input: unknown = JSON.parse(readFileSync(snifferEnvironment().EIN_CONFIG, "utf8"));
-    return z.object({ taskWorktrees: taskWorktreesSchema.optional() }).parse(input).taskWorktrees;
+    const input = worktreeConfigSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+    const relative = (path: string) => pathFrom(dirname(file), path);
+    return { taskWorktrees: input.taskWorktrees, stateFile: relative(input.stateFile ?? defaultStateFile),
+      ...(input.botTokenFile && { botTokenFile: relative(input.botTokenFile) }),
+      ...(input.appTokenFile && { appTokenFile: relative(input.appTokenFile) }) };
   } catch (error) {
     // lint-ratchet: fail-open -- A missing config file means no worktree settings; defaults apply.
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
@@ -89,10 +102,8 @@ export function worktreeSettings() {
   }
 }
 
-/** The receiver's resolved config, so a worktree excludes the same private paths; undefined when none is configured. */
-export function worktreeConfig() {
-  const file = snifferEnvironment().EIN_CONFIG;
-  return existsSync(file) ? loadConfig(file) : undefined;
+export function worktreeSettings() {
+  return worktreeConfig()?.taskWorktrees;
 }
 
 export const taskUsage = "Usage: ein task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT] (or pipe text to stdin)";

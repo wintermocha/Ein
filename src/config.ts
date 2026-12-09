@@ -94,7 +94,9 @@ export function selectVerifier(config: Config, main: MainSession): { runner: Run
   return { runner, model };
 }
 
-function pathFrom(base: string, path: string): string {
+export const defaultStateFile = "~/.local/state/ein/inbound.sqlite";
+
+export function pathFrom(base: string, path: string): string {
   if (path === "~") return homedir();
   return path.startsWith("~/") ? join(homedir(), path.slice(2)) : resolve(base, path);
 }
@@ -145,7 +147,7 @@ export function configSnapshot(file: string) {
       ? { binary: relative(config.slackVoice.binary) } : {}),
   };
   const resolved = { ...config, projects, blockedUsers: config.blockedUsers ?? [],
-    otherUserReplyRate: config.otherUserReplyRate ?? {}, stateFile: relative(config.stateFile ?? "~/.local/state/ein/inbound.sqlite"),
+    otherUserReplyRate: config.otherUserReplyRate ?? {}, stateFile: relative(config.stateFile ?? defaultStateFile),
     ...(slackVoice && { slackVoice }),
     ...(config.botTokenFile && { botTokenFile: relative(config.botTokenFile) }),
     ...(config.appTokenFile && { appTokenFile: relative(config.appTokenFile) }) };

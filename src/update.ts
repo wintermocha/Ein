@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
+import { verify } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { einCommand } from "./cli-invocation";
 import { SetupError } from "./config";
 import { snifferEnvironment } from "./memory/sniffer";
+import releasePublicKey from "./release-public-key.txt" with { type: "text" };
 
 const releases = "https://github.com/wintermocha/Ein/releases";
 const releaseTag = /^main-([1-9][0-9]*)-[0-9a-f]{7}$/;
@@ -50,10 +52,18 @@ export function update(args: string[]): void {
 
   const scratch = mkdtempSync(join(tmpdir(), "ein-update-"));
   try {
+    if (!releasePublicKey.startsWith("-----BEGIN PUBLIC KEY-----")) {
+      throw new SetupError("이 Ein에는 릴리스 공개 키가 설정되지 않아 업데이트할 수 없습니다.");
+    }
     const installer = join(scratch, "install-release.sh");
-    const download = spawnSync("curl", [...curlOptions, "--location", "--output", installer,
-      `${releases}/download/${latest}/install-release.sh`], { stdio: "inherit" });
-    if (download.status !== 0) throw new SetupError(`Ein ${latest} 설치기를 내려받지 못했습니다.`);
+    for (const asset of ["install-release.sh", "install-release.sh.sig"]) {
+      const download = spawnSync("curl", [...curlOptions, "--location", "--output", join(scratch, asset),
+        `${releases}/download/${latest}/${asset}`], { stdio: "inherit" });
+      if (download.status !== 0) throw new SetupError(`Ein ${latest}의 ${asset}을 내려받지 못했습니다.`);
+    }
+    if (!verify("sha256", readFileSync(installer), releasePublicKey, readFileSync(installer + ".sig"))) {
+      throw new SetupError(`Ein ${latest} 설치기의 서명이 일치하지 않아 업데이트를 중단했습니다.`);
+    }
     console.log(`Ein ${latest} 버전으로 업데이트합니다.`);
     const install = spawnSync("/bin/sh", [installer, "--update"], {
       env: { ...process.env, EIN_HOME: home, EIN_UPDATE_FROM: current, EIN_UPDATE_TO: latest },

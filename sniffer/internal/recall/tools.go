@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"time"
 
 	"ein.local/sniffer/internal/model"
 	"ein.local/sniffer/internal/native"
@@ -62,7 +63,7 @@ func ReadTool(ctx context.Context, snapshot func(context.Context) (model.Snapsho
 		if err != nil {
 			return nil, err
 		}
-		hits, err := search.Find(snap, project, p.Query, p.Limit)
+		hits, err := search.Find(snap.ActiveAt(time.Now()), project, p.Query, p.Limit)
 		if err != nil {
 			return nil, err
 		}
@@ -98,7 +99,7 @@ func ReadTool(ctx context.Context, snapshot func(context.Context) (model.Snapsho
 		if err != nil {
 			return nil, err
 		}
-		m, err := search.Read(snap, project, p.ID)
+		m, err := search.Read(snap.ActiveAt(time.Now()), project, p.ID)
 		if err != nil {
 			return nil, err
 		}

@@ -1,4 +1,5 @@
 import type { HerdrRunner, SessionRef } from "../herdr/runners";
+import { recordLesson } from "../memory/sniffer";
 import type { JobQueue } from "./job-queue";
 import type { TurnRequest } from "./turn-contract";
 
@@ -31,7 +32,16 @@ export function trackCorrections(store: TurnCorrections, runtime: Steering, requ
       outcome = "uncertain";
     }
     if (finished && outcome === "pending") outcome = "uncertain";
-    store.settle(id, outcome);
+    const settled = store.settle(id, outcome);
+    const memory = request.memoryScope;
+    if (settled?.status === "confirmed" && settled.sessionId && settled.text && settled.jobId !== null &&
+        memory?.kind === "project") {
+      await recordLesson(memory.projectId, {
+        kind: "correction",
+        source: { session: settled.sessionId, message: settled.key, task: String(settled.jobId) },
+        reasons: [{ feedback: settled.text }],
+      });
+    }
     if (outcome === "pending") nextInspection = Date.now() + 1_000;
     return !queued || outcome !== "pending";
   };

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"ein.local/sniffer/internal/config"
 	"ein.local/sniffer/internal/model"
@@ -110,7 +111,10 @@ Usage: sniffer [--home DIRECTORY] COMMAND
   folder inspect|bind --path DIRECTORY [--exact] [--project ID [--group ID]]
   project list
   memory search --query "검색어" [--project app] [--limit 20]
-  memory list [--scope global] [--project app | --global]
+  memory list [--scope global] [--project app | --global] [--expired]
+  memory audit [--scope SCOPE] [--project app | --global]
+  memory lessons list [--project app]
+  memory lessons save --id ID --input lesson.md --request-id ID [--project app]
   memory read --id MEMORY_ID [--format json|markdown] [--project app]
   memory save --input memory.md --if-revision new|BLOB --request-id ID [--project app | --global]
   memory promote --id ID --to group:work --if-revision BLOB --request-id ID --dry-run|--apply
@@ -188,9 +192,10 @@ func (a app) memory(args []string) error {
 	case "search", "list", "read":
 		f := a.flags("memory " + args[0])
 		project := f.String("project", "", "registered project ID")
-		var global bool
+		var global, expired bool
 		if args[0] == "list" {
 			f.BoolVar(&global, "global", false, "list only global memory")
+			f.BoolVar(&expired, "expired", false, "만료된 기억만 표시")
 		}
 		query := f.String("query", "", "search query")
 		limit := f.Int("limit", 20, "maximum hits")
@@ -204,7 +209,11 @@ func (a app) memory(args []string) error {
 			if err := globalOperator(*project); err != nil {
 				return err
 			}
-			return a.listGlobal(*scope)
+			commit, items, err := a.globalMemories(ctx, *scope)
+			if err != nil {
+				return err
+			}
+			return a.json(map[string]any{"snapshot": commit, "memories": filterExpired(items, expired)})
 		}
 		binding, err := a.bindProject(*project, "", false)
 		if err != nil {
@@ -220,7 +229,7 @@ func (a app) memory(args []string) error {
 			if err = required("--query", *query); err != nil {
 				return err
 			}
-			hits, err := search.Find(snap, pid, *query, *limit)
+			hits, err := search.Find(snap.ActiveAt(time.Now()), pid, *query, *limit)
 			if err != nil {
 				return err
 			}
@@ -230,7 +239,7 @@ func (a app) memory(args []string) error {
 			if err != nil {
 				return err
 			}
-			return a.json(map[string]any{"snapshot": snap.Commit, "project_id": pid, "memories": items})
+			return a.json(map[string]any{"snapshot": snap.Commit, "project_id": pid, "memories": filterExpired(items, expired)})
 		case "read":
 			if err = required("--id", *id); err != nil {
 				return err
@@ -357,6 +366,10 @@ func (a app) memory(args []string) error {
 		return a.recoverMemory(ctx, args[1:])
 	case "recall":
 		return a.recall(args[1:])
+	case "audit":
+		return a.auditMemories(ctx, args[1:])
+	case "lessons":
+		return a.memoryLessons(ctx, args[1:])
 	}
 	return fmt.Errorf("unknown memory command %q", args[0])
 }

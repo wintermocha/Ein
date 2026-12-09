@@ -318,16 +318,21 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	for i, scope := range anc {
 		distance[scope] = i
 	}
+	now := time.Now()
+	active := snap.ActiveAt(now)
 	for _, ref := range d.References {
 		m, e := search.Read(snap, project, ref.ID)
 		if e != nil || m.Revision != ref.Revision {
 			result.Status = "stale_memory"
 			return finish(result)
 		}
+		if m.ExpiredAt(now) {
+			continue
+		}
 		// Scope precedence is deterministic storage policy, not relevance ranking.
 		// A newly added project override invalidates an older inherited selection.
 		if m.Key != "" {
-			for _, other := range snap.Memories {
+			for _, other := range active.Memories {
 				if n, allowed := distance[other.ScopeID]; allowed && other.Key == m.Key && n < distance[m.ScopeID] {
 					result.Status = "stale_memory"
 					return finish(result)
@@ -335,6 +340,10 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 			}
 		}
 		memories = append(memories, m)
+	}
+	if len(memories) == 0 {
+		result.Status = "none_selected"
+		return finish(result)
 	}
 	if len(memories) > s.Config.Recall.OutputCount {
 		memories = memories[:s.Config.Recall.OutputCount]
@@ -345,7 +354,9 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 		return finish(result)
 	}
 	base.Epoch = epoch
-	delivery, err := s.Ledger.ClaimContext(ctx, base, "session-"+key, b.RequestID, memories, false)
+	delivery, err := s.Ledger.ClaimAutomatic(ctx, base, ledger.ClaimRequest{
+		Owner: "session-" + key, EventID: b.RequestID, Memories: memories,
+	})
 	if err != nil {
 		return Response{}, err
 	}

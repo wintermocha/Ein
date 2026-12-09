@@ -1,38 +1,56 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { Database } from "bun:sqlite";
+import { existsSync, readFileSync, watch } from "node:fs";
 import { dirname, join } from "node:path";
-
-function fixture(sniffer: string) {
-  const home = mkdtempSync(join(tmpdir(), "ein-history-"));
-  const env = {
-    HOME: home, PATH: home, EIN_HOME: join(home, "ein"), EIN_CONFIG: join(home, "config.json"),
-    CODEX_HOME: join(home, "codex"), CLAUDE_CONFIG_DIR: join(home, "claude"),
-  };
-  function put(name: string, text: string, mode = 0o600) {
-    const path = join(home, name);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, text, { mode });
-  }
-  put("ein/bin/sniffer", `#!${process.execPath}\n${sniffer}`, 0o700);
-  const argv = (entry: string[]) => [process.execPath, "--no-env-file", ...entry, "history", "search", "--query", "needle"];
-  return {
-    home, put,
-    run(prelude?: string) {
-      const entry = prelude ? ["-e", prelude, "ein"] : ["src/cli.ts"];
-      return Bun.spawnSync(argv(entry), { env, timeout: 8_000, killSignal: "SIGKILL" });
-    },
-    start() {
-      return Bun.spawn(argv(["src/cli.ts"]), { env, stdout: "pipe", stderr: "pipe" });
-    },
-    [Symbol.dispose]() { rmSync(home, { recursive: true, force: true }); },
-  };
-}
+import { pathToFileURL } from "node:url";
+import { historyFixture as fixture } from "./fixtures/history-cli";
 
 const jsonl = (...rows: unknown[]) => rows.map(row => JSON.stringify(row)).join("\n");
 const meta = (id: string, cwd?: string) => ({ type: "session_meta", payload: { id, cwd } });
 const event = (message: string) => ({ type: "event_msg", payload: { type: "user_message", message } });
 const user = (content: string, cwd?: string) => ({ type: "user", cwd, message: { role: "user", content } });
+
+test("history search returns project-scoped agy requests and skips unreadable history (#78)", () => {
+  using f = fixture(`
+    const folder = process.argv[4];
+    console.log(JSON.stringify({ projectId: !folder || folder.endsWith("/project") ? "current" : "other" }));
+  `);
+  const profile = ".gemini/antigravity-cli";
+  const index = `${profile}/conversation_summaries.db`;
+  const legacyIndex = ".gemini/antigravity-ide/conversation_summaries.db";
+  const transcript = `${profile}/brain/local/.system_generated/logs/transcript.jsonl`;
+  const workspace = (name: string) => JSON.stringify([pathToFileURL(join(f.home, name)).href]);
+  f.put(".gemini/antigravity/conversation_summaries.db", "not a readable database");
+  f.put(".gemini/GEMINI.md", "needle standing instruction");
+  f.put(transcript, jsonl(
+    { type: "USER_INPUT", source: "USER_EXPLICIT", content: "Needle native request" },
+    { type: "PLANNER_RESPONSE", source: "USER_EXPLICIT", content: "needle assistant reply" },
+    { type: "USER_INPUT", source: "USER_EXPLICIT", content: "Unrelated request" },
+  ));
+  f.put(legacyIndex, "");
+  {
+    using db = new Database(join(f.home, legacyIndex));
+    db.exec("CREATE TABLE conversation_summaries (conversation_id, workspace_uris, preview)");
+    db.query("INSERT INTO conversation_summaries VALUES (?, ?, ?)").run("legacy", workspace("project"), "needle preview only");
+  }
+  {
+    using db = new Database(join(f.home, index));
+    db.exec("CREATE TABLE conversation_summaries (conversation_id, workspace_uris)");
+    db.exec("CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id, chunk_index UNINDEXED, user_body, user_step_byte_offsets UNINDEXED)");
+    for (const [id, folder, body] of [["local", "project", "Needle 원래 요청"], ["away", "other", "needle other project"]] as const) {
+      db.query("INSERT INTO conversation_summaries VALUES (?, ?)").run(id, workspace(folder));
+      db.query("INSERT INTO conversations_fts VALUES (?, 0, ?, '[[7,0]]')").run(id, body);
+    }
+  }
+
+  const result = f.run();
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stderr.toString()).toBe("");
+  expect(new Set(result.stdout.toString().trim().split("\n\n"))).toEqual(new Set([
+    `[agy] ${join(f.home, index)}#local/step/7\nNeedle 원래 요청`,
+    `[agy] ${join(f.home, transcript)}#1\nNeedle native request`,
+  ]));
+});
 
 async function created(path: string) {
   const ready = Promise.withResolvers<void>();

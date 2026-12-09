@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { lstat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,16 +19,20 @@ function workspace(uri: unknown): string | undefined {
 const record = z.record(z.string(), z.unknown());
 const textBlock = z.object({type: z.literal("text"), text: z.string().min(1)});
 
-function exportedMessages(raw: unknown, path: string, output: SourceItem[], folder?: string, ref = ""): void {
+function exportedMessages(raw: unknown, path: string, keep: (item: SourceItem) => void, location: {
+  readonly folder?: string | undefined;
+  readonly ref?: string;
+} = {}): void {
+  const { ref = "" } = location;
   if (Array.isArray(raw)) {
-    raw.forEach((row, i) => exportedMessages(row, path, output, folder, ref + "/" + i));
+    raw.forEach((row, i) => exportedMessages(row, path, keep, { folder: location.folder, ref: ref + "/" + i }));
     return;
   }
   const row = record.safeParse(raw).data;
   if (!row) return;
-  folder = workspace(row.cwd ?? row.workspaceUri ?? row.workspace_uri) ?? folder;
+  const folder = workspace(row.cwd ?? row.workspaceUri ?? row.workspace_uri) ?? location.folder;
   if (Array.isArray(row.messages) && !row.role && !row.event) {
-    exportedMessages(row.messages, path, output, folder, ref + "/messages");
+    exportedMessages(row.messages, path, keep, { folder, ref: ref + "/messages" });
     return;
   }
   const message = record.safeParse(row.message).data;
@@ -38,7 +42,7 @@ function exportedMessages(raw: unknown, path: string, output: SourceItem[], fold
   const input = userText(Array.isArray(content)
     ? requestParts(content.flatMap(block => textBlock.safeParse(block).data?.text ?? []))
     : content);
-  if (input) output.push({
+  if (input) keep({
     tool: "agy", kind: "conversation", body: input, source: path + "#" + ref, ...(folder && { folder })
   });
 }
@@ -49,7 +53,7 @@ const indexedTurn = z.object({
 });
 const offsetsSchema = z.array(z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]));
 
-async function readIndex(path: string, output: SourceItem[], workspaces: Map<string, string>): Promise<void> {
+async function readIndex(path: string, keep: (item: SourceItem) => void, workspaces: Map<string, string>): Promise<void> {
   if (!(await lstat(path).catch(() => undefined))?.isFile()) return;
   try {
     // Immutable opens the saved snapshot without creating journal or shared-memory files.
@@ -74,15 +78,17 @@ async function readIndex(path: string, output: SourceItem[], workspaces: Map<str
         offsets.some(([, pos], i) => pos >= bytes.length || (i > 0 && pos <= (offsets[i-1]?.[1] ?? 0)))) continue;
       for (const [i, [step, start]] of offsets.entries()) {
         const body = userText(bytes.subarray(start, offsets[i + 1]?.[1]).toString("utf8"));
-        if (body) output.push({ tool: "agy", kind: "conversation", body, source: path + "#" + r.conversation_id + "/step/" + step, ...(folder && { folder }) });
+        if (body) keep({ tool: "agy", kind: "conversation", body, source: path + "#" + r.conversation_id + "/step/" + step, ...(folder && { folder }) });
       }
     }
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SQLiteError)) throw error;
     // Some versions store only previews or encrypted trajectories without a user text index.
   }
 }
 
-export async function readAgy(folders: readonly string[]): Promise<SourceItem[]> {
+export async function readAgy(folders: readonly string[], mode: "all" | "conversation" = "all",
+  matches = (_body: string) => true): Promise<SourceItem[]> {
   const output: SourceItem[] = [];
   const gemini = join(userHome(), ".gemini");
   async function memory(path: string, folder?: string, global = false): Promise<void> {
@@ -96,19 +102,26 @@ export async function readAgy(folders: readonly string[]): Promise<SourceItem[]>
   }
   const roots = new Set(folders.filter(folder => absoluteFolder(folder)));
   const config = join(gemini, "config");
-  for (const dir of [gemini, config]) {
-    for (const name of ["GEMINI.md", "AGENTS.md"]) await memory(join(dir, name), undefined, true);
+  if (mode === "all") {
+    for (const dir of [gemini, config]) {
+      for (const name of ["GEMINI.md", "AGENTS.md"]) await memory(join(dir, name), undefined, true);
+    }
+    for await (const path of sourceFiles(join(config, "rules"), ".md", true)) await memory(path, undefined, true);
+    await skills(join(config, "skills"));
   }
-  for await (const path of sourceFiles(join(config, "rules"), ".md", true)) await memory(path, undefined, true);
-  await skills(join(config, "skills"));
+  const keepRequest = (item: SourceItem) => {
+    if (matches(item.body)) output.push(item);
+  };
   for (const name of ["antigravity", "antigravity-cli", "antigravity-ide"]) {
     const profile = join(gemini, name);
-    for (const dir of ["rules", "knowledge"]) {
-      for await (const path of sourceFiles(join(profile, dir), ".md", true)) await memory(path, undefined, dir === "rules");
+    if (mode === "all") {
+      for (const dir of ["rules", "knowledge"]) {
+        for await (const path of sourceFiles(join(profile, dir), ".md", true)) await memory(path, undefined, dir === "rules");
+      }
     }
     const workspaces = new Map<string, string>();
-    await readIndex(join(profile, "conversation_summaries.db"), output, workspaces);
-    for (const folder of workspaces.values()) roots.add(folder);
+    await readIndex(join(profile, "conversation_summaries.db"), keepRequest, workspaces);
+    if (mode === "all") for (const folder of workspaces.values()) roots.add(folder);
     const brain = join(profile, "brain");
     for (const entry of await sourceEntries(brain)) {
       if (!entry.isDirectory()) continue;
@@ -122,7 +135,7 @@ export async function readAgy(folders: readonly string[]): Promise<SourceItem[]>
         for await (const { row, line } of sourceRows(path)) {
           if (row.type !== "USER_INPUT" || row.source !== "USER_EXPLICIT") continue;
           const body = userText(row.content);
-          if (!body || seen.has(body)) continue;
+          if (!body || !matches(body) || seen.has(body)) continue;
           seen.add(body);
           output.push({ tool: "agy", kind: "conversation", source: path + "#" + line, body, ...(folder && { folder }) });
         }
@@ -130,12 +143,13 @@ export async function readAgy(folders: readonly string[]): Promise<SourceItem[]>
     }
     const conversations = join(profile, "conversations");
     for await (const path of sourceFiles(conversations, ".json", true)) {
-      exportedMessages(parseJson(await sourceText(path)), path, output);
+      exportedMessages(parseJson(await sourceText(path)), path, keepRequest);
     }
     for await (const path of sourceFiles(conversations, ".jsonl", true)) {
-      for await (const { row, line } of sourceRows(path)) exportedMessages(row, path, output, undefined, "line/" + line);
+      for await (const { row, line } of sourceRows(path)) exportedMessages(row, path, keepRequest, { ref: "line/" + line });
     }
   }
+  if (mode === "conversation") return output;
   for (const item of output) if (item.folder) roots.add(item.folder);
   for (const folder of roots) {
     for (const dir of [folder, join(folder, ".agents")]) {

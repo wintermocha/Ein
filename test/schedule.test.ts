@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ky from "ky";
+import { loadConfig } from "../src/config";
+import { startScheduleTimer } from "../src/orchestrator/orchestrator";
+import { SessionRouting } from "../src/orchestrator/session-routing";
+import { runSender } from "../src/slack/sender";
 import { ReceiverState } from "../src/state";
 import type { ScheduleTarget } from "../src/orchestrator/schedule-store";
 
@@ -42,7 +47,7 @@ test("회차는 한 번만 claim되고 작업 전달 전에 다음 회차로 재
   expect(schedules().list()[0]).toMatchObject({ nextAt: start + 30 * minute, status: "active", lastId: `${id}@1`, jobStatus: "queued" });
   const [job] = scheduledJobs();
   expect(job).toMatchObject({ key: `schedule:${id}@1`, channel: "DOWNER", threadTs: null, user: "UOWNER",
-    conversation: JSON.stringify(["TTEST", "DOWNER", null]), text: "project:ein 배포 상태 확인" });
+    conversation: JSON.stringify(["TTEST", "DOWNER", null]), text: "배포 상태 확인", project: "ein" });
 });
 
 test("중단 동안 놓친 반복 회차는 한 번의 회차로 합쳐진다", () => {
@@ -106,6 +111,52 @@ test("재시작 뒤에도 실행된 회차는 반복되지 않고 놓친 회차�
   expect(scheduledJobs().map(job => job.key)).toEqual([`schedule:${id}@1`]);
 });
 
+test("예약 회차는 본문의 경로·프로젝트 언급과 관계없이 예약한 프로젝트로 라우팅된다", () => {
+  const other = join(dir, "other");
+  mkdirSync(other);
+  const projects = { ein: { path: dir }, other: { path: other } };
+  const prompt = "./docs/README.md를 요약하고 project:other 언급은 무시해 줘";
+  const id = schedules().create({ project: "ein", prompt, cadence: { kind: "once" }, firstAt: start }, start - minute);
+  for (const taskVerification of [undefined, { enabled: true }]) {
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ ...config, projects, taskVerification }));
+    const loaded = loadConfig(join(dir, "config.json"));
+    if (taskVerification === undefined) expect(schedules().fireDue(start, loaded).map(o => o.id)).toEqual([`${id}@1`]);
+    const [job] = scheduledJobs();
+    if (!job) throw new Error("Expected the scheduled occurrence to be queued");
+    expect(job).toMatchObject({ text: prompt, project: "ein" });
+    expect(new SessionRouting(state.jobs, loaded, "codex", dir).initial(job))
+      .toEqual({ stage: taskVerification ? "verification-plan" : "conversation", project: "ein" });
+  }
+});
+
+test("Slack 발송이 응답을 기다리는 동안에도 기한이 된 예약은 작업 큐에 들어온다", async () => {
+  const id = every(30);
+  state.jobs.enqueue({ key: "backlog", conversation: "backlog", channel: "DOWNER", threadTs: null,
+    ts: "1700000000.000001", source: "dm", user: "UOWNER", text: "earlier request" });
+  state.jobs.ask(1, 0, "Proceed?", { mode: "yesno" });
+  const controller = new AbortController();
+  const posting = Promise.withResolvers<void>();
+  const http = ky.create({ fetch: () => {
+    posting.resolve();
+    return new Promise<Response>((_, reject) => controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true }));
+  } });
+  let idle = 0;
+  const sender = runSender({ queue: state.jobs, http, botToken: "xoxb-test", botUser: config.botUser, signal: controller.signal,
+    onIdle: () => { idle += 1; } });
+  try {
+    await posting.promise;
+    const fired = Promise.withResolvers<void>();
+    startScheduleTimer({ queue: state.jobs, target, signal: controller.signal, now: () => start, intervalMs: 5,
+      onFired: fired.resolve, onFatal: () => fired.reject(new Error("schedule timer stopped")) });
+    await fired.promise;
+    expect(scheduledJobs().map(job => job.key)).toEqual([`schedule:${id}@1`]);
+    expect(idle).toBe(0);
+  } finally {
+    controller.abort();
+    await sender;
+  }
+});
+
 async function ein(...args: string[]) {
   const child = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "schedule", ...args], {
     env: { HOME: dir, PATH: dir, EIN_HOME: dir, EIN_CONFIG: join(dir, "config.json") }, stdout: "pipe", stderr: "pipe", timeout: 10_000,
@@ -120,7 +171,7 @@ test("동시에 실행한 schedule run은 한 회차를 한 번만 작업 큐에
   const runs = await Promise.all(Array.from({ length: 6 }, () => ein("run")));
   expect(runs.map(run => run.code)).toEqual([0, 0, 0, 0, 0, 0]);
   expect(runs.filter(run => run.output.includes("회차 1@1: 작업 큐에 등록")).length).toBe(1);
-  expect(scheduledJobs().map(job => [job.key, job.text])).toEqual([["schedule:1@1", "project:ein 배포 확인"]]);
+  expect(scheduledJobs().map(job => [job.key, job.text])).toEqual([["schedule:1@1", "배포 확인"]]);
   expect((await ein("list")).output).toContain(`1@1 대기 중`);
   expect(await ein("cancel", "1")).toMatchObject({ code: 0 });
   expect(await ein("run", "1")).toMatchObject({ code: 1 });

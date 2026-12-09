@@ -76,11 +76,11 @@ func TestHookBudgetIncludesSnapshots(t *testing.T) {
 			}
 			assertUnclaimed(t, f)
 
-			// Only blocking is under test here, so leave the full recall room on slow runners.
-			f.e.Limits.WaitMillis = 1500
+			// Only blocking is under test here, so wait for the full recall.
+			f.e.Limits.WaitMillis = completionHookWaitMillis
 			other := f.event("other", "retry")
 			other.ConversationID = "independent"
-			if r := budgetReply(t, startBudgetHook(f.e, other)); r.Status != "claimed" {
+			if r := handleOK(t, f.e, other); r.Status != "claimed" {
 				t.Fatalf("independent conversation blocked by snapshot: %+v", r)
 			}
 		})
@@ -128,7 +128,7 @@ func TestHookBudgetStopSkipsUnrelatedLedger(t *testing.T) {
 	}
 	next := f.event("next", "another conversation")
 	next.ConversationID = "independent"
-	if r := budgetReply(t, startBudgetHook(f.e, next)); r.Status != "none_selected" || r.Context != "" {
+	if r := handleOK(t, f.e, next); r.Status != "none_selected" || r.Context != "" {
 		t.Fatalf("unexpected independent prompt response: %+v", r)
 	}
 }
@@ -161,10 +161,11 @@ func TestHookBudgetRetriesCompletionCutOffByDeadline(t *testing.T) {
 	}
 	assertUnclaimed(t, f)
 	// The same observation without new history: only the earlier result can answer it.
+	f.e.Limits.WaitMillis = completionHookWaitMillis
 	unchanged := func(id string) Response {
 		v := f.event(id, "retry")
 		v.Name = "PreToolUse"
-		return budgetReply(t, startBudgetHook(f.e, v))
+		return handleOK(t, f.e, v)
 	}
 	if r := unchanged("tool-1"); r.Status != "claimed" || r.Context == "" {
 		t.Fatalf("next hook dropped the finished result: %+v", r)

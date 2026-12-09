@@ -112,6 +112,11 @@ type engineFixture struct {
 // by channels until the hook returns pending, not by elapsed wall time.
 const pendingHookWaitMillis = 500
 
+// Tests that expect a finished recall must not race the hook budget: Handle
+// returns as soon as the recall finishes, so this budget only bounds a hang.
+// Slow race-enabled runners exceeded the production-sized budget (issue #199).
+const completionHookWaitMillis = 30_000
+
 func workerSnapshot() model.Snapshot {
 	return model.Snapshot{
 		Commit: strings.Repeat("a", 40),
@@ -152,7 +157,6 @@ func newEngineFixture(t *testing.T, h string, run memoryRun) *engineFixture {
 	}
 	c := config.Defaults()
 	c.Projects = []config.Project{{ID: "alpha", Roots: []string{alpha}}, {ID: "beta", Roots: []string{beta}}}
-	c.Recall.WaitMillis = 500
 	if err = config.Update(p, func(dst *config.Config) error { *dst = c; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +167,7 @@ func newEngineFixture(t *testing.T, h string, run memoryRun) *engineFixture {
 		factory = fakes.factory
 	}
 	e := New(context.Background(), p, c, h, "alpha", "run-fixture", b.read, factory)
+	e.Limits.WaitMillis = completionHookWaitMillis
 	f := &engineFixture{e: e, paths: p, cfg: c, alpha: alpha, beta: beta, box: b, agents: fakes}
 	t.Cleanup(e.Close)
 	return f
@@ -457,7 +462,7 @@ func TestWorkerPendingAgentDrainsAtToolBoundaryAndObservesToolContext(t *testing
 		t.Fatalf("completed agent result was not drained: %+v", drained)
 	}
 	acknowledge(t, f.e, drained)
-	f.e.Limits.WaitMillis = 500
+	f.e.Limits.WaitMillis = completionHookWaitMillis
 	_ = handleOK(t, f.e, f.toolEvent("next", "fresh tool observation"))
 	sessions, runs := f.agents.observations()
 	if len(sessions) != 1 || len(runs) != 2 {
@@ -654,7 +659,7 @@ func TestWorkerCancelStopsAgentAndLateToolsCannotRestartIt(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("late callback started another native turn")
 	}
-	f.e.Limits.WaitMillis = 500
+	f.e.Limits.WaitMillis = completionHookWaitMillis
 	next := f.event("next", "new question")
 	next.TurnID = "turn-next"
 	if out := handleOK(t, f.e, next); out.Status != "claimed" {
@@ -723,7 +728,7 @@ func TestWorkerNewPromptDetachesBusySessionAndIgnoresOldTurnCallbacks(t *testing
 	if out := handleOK(t, f.e, drain); out.Status != "claimed" {
 		t.Fatalf("old completion lost the current native session: %+v", out)
 	}
-	f.e.Limits.WaitMillis = 500
+	f.e.Limits.WaitMillis = completionHookWaitMillis
 	third := f.event("third", "third query")
 	third.TurnID = "turn-third"
 	_ = handleOK(t, f.e, third)
@@ -770,7 +775,7 @@ func TestWorkerLateRedeliveredPromptKeepsCurrentRecall(t *testing.T) {
 	}
 	releaseOnce.Do(func() { close(release) })
 	waitSignal(t, secondDone)
-	f.e.Limits.WaitMillis = 500
+	f.e.Limits.WaitMillis = completionHookWaitMillis
 	toolUse := f.toolEvent("tool-b", "")
 	toolUse.TurnID = "turn-b"
 	if out := handleOK(t, f.e, toolUse); out.Status != "claimed" || out.Context == "" {
@@ -827,7 +832,7 @@ func TestWorkerAgyLateRedeliveryWithCurrentQueryIsStale(t *testing.T) {
 	}
 	releaseOnce.Do(func() { close(release) })
 	waitSignal(t, done)
-	f.e.Limits.WaitMillis = 500
+	f.e.Limits.WaitMillis = completionHookWaitMillis
 	if out := handleOK(t, f.e, f.event("invocation-x3", "question X")); out.Status != "claimed" || out.Context == "" {
 		t.Fatalf("current turn lost its recall after the redelivery: %+v", out)
 	}
@@ -870,7 +875,7 @@ func TestWorkerCurrentPromptRedeliveredAfterToolEventJoinsRecall(t *testing.T) {
 	if cancelled.Load() || calls.Load() != 1 {
 		t.Fatalf("redelivered current prompt restarted the recall: cancelled=%v runs=%d", cancelled.Load(), calls.Load())
 	}
-	f.e.Limits.WaitMillis = 500
+	f.e.Limits.WaitMillis = completionHookWaitMillis
 	if out := handleOK(t, f.e, f.toolEvent("tool-b2", "")); out.Status != "claimed" || out.Context == "" {
 		t.Fatalf("current turn lost its recall after the redelivery: %+v", out)
 	}
@@ -974,6 +979,7 @@ func TestWorkerRestartPreservesUncertainClaimsAndOwnerExitClosesSession(t *testi
 	}
 	replacements := &fakeSessions{run: allDecision}
 	restarted := New(context.Background(), f.paths, f.cfg, "codex", "alpha", "replacement-run", f.box.read, replacements.factory)
+	restarted.Limits.WaitMillis = completionHookWaitMillis
 	t.Cleanup(restarted.Close)
 	if out = handleOK(t, restarted, f.event("restart", "retry")); out.Status != "duplicate" || out.Context != "" {
 		t.Fatalf("replacement worker replayed an uncertain delivery: %+v", out)

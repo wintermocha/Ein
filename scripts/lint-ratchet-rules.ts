@@ -65,12 +65,45 @@ function retryBound(node: ts.BinaryExpression, loop: ts.Node): boolean {
     incrementor.operator === ts.SyntaxKind.PlusPlusToken && named(incrementor.operand, left.text);
 }
 
+function usesClock(node: ts.Node): boolean {
+  return clockRead(node) || ts.forEachChild(node, usesClock) === true;
+}
+
 function readiness(node: ts.Expression): boolean {
   if (ts.isParenthesizedExpression(node) || ts.isAwaitExpression(node)) return readiness(node.expression);
   if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) return readiness(node.operand);
+  if (ts.isBinaryExpression(node)) {
+    const logical = node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+      node.operatorToken.kind === ts.SyntaxKind.BarBarToken;
+    // A clock comparison such as `Date.now() < deadline` is a bound, not a readiness check.
+    return (logical || !usesClock(node)) && (readiness(node.left) || readiness(node.right));
+  }
   return ts.isCallExpression(node) && !clockRead(node) || ts.isPropertyAccessExpression(node) ||
-    ts.isIdentifier(node) && node.text !== "undefined" ||
-    ts.isBinaryExpression(node) && (readiness(node.left) || readiness(node.right));
+    ts.isIdentifier(node) && node.text !== "undefined";
+}
+
+function timedSignal(node: ts.Expression): boolean {
+  if (!ts.isCallExpression(node)) return false;
+  if (member(node.expression, "AbortSignal", "timeout")) return true;
+  const [signals] = node.arguments;
+  return member(node.expression, "AbortSignal", "any") && signals !== undefined &&
+    ts.isArrayLiteralExpression(signals) && signals.elements.some(timedSignal);
+}
+
+// The aborted signal must be a const created with a timeout in the same function as the loop.
+function timedAbort(statement: ts.Statement, loop: ts.Node): boolean {
+  if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false;
+  const pair = access(statement.expression.expression);
+  if (pair?.[1] !== "throwIfAborted" || !ts.isIdentifier(pair[0])) return false;
+  const name = pair[0].text;
+  for (let node: ts.Node = loop.parent; ; node = node.parent) {
+    if ((ts.isBlock(node) || ts.isSourceFile(node)) && node.statements.some(declared =>
+      declared.pos < loop.pos && ts.isVariableStatement(declared) &&
+      (declared.declarationList.flags & ts.NodeFlags.Const) !== 0 &&
+      declared.declarationList.declarations.some(decl => named(decl.name, name) &&
+        decl.initializer !== undefined && timedSignal(decl.initializer)))) return true;
+    if (ts.isFunctionLike(node) || ts.isSourceFile(node)) return false;
+  }
 }
 
 function boundedPolling(wait: ts.ExpressionStatement): boolean {
@@ -90,10 +123,7 @@ function boundedPolling(wait: ts.ExpressionStatement): boolean {
     ts.isIfStatement(statement) && readiness(statement.expression) &&
     statements(statement.thenStatement).some(exit => ts.isReturnStatement(exit) || ts.isBreakStatement(exit)),
   );
-  return state && (bound !== undefined || beforeWait.some(statement => {
-    if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false;
-    return access(statement.expression.expression)?.[1] === "throwIfAborted";
-  }));
+  return state && (bound !== undefined || beforeWait.some(statement => timedAbort(statement, loop)));
 }
 
 function delayFixture(wait: ts.ExpressionStatement, source: ts.SourceFile): boolean {

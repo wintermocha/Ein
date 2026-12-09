@@ -71,6 +71,20 @@ test.each([
   ["상태만 있음", "while (!existsSync(ready)) await Bun.sleep(20);", { fixedWait: 1 }],
   ["상한만 있음", "while (Date.now() < deadline) await Bun.sleep(20);", { fixedWait: 1 }],
   ["폴링 간격이 김", "while (!ready() && Date.now() < deadline) await Bun.sleep(350);", { fixedWait: 1 }],
+  ["반복 상한과 상태 break", "for (let i = 0; i < 50; i++) { if (ready()) break; await Bun.sleep(20); }", {}],
+  ["시계 비교만 두 번", "while (Date.now() < deadline && performance.now() < cap) await Bun.sleep(20);", { fixedWait: 1 }],
+  ["반복 상한과 시계 break", "for (let i = 0; i < 50; i++) { if (Date.now() >= deadline) break; await Bun.sleep(20); }", { fixedWait: 1 }],
+  ["시간 제한 신호로 취소 확인", `const deadline = AbortSignal.timeout(4000);
+    while (!existsSync(ready)) { deadline.throwIfAborted(); await Bun.sleep(20); }`, {}],
+  ["시간 제한이 포함된 신호 조합", `const deadline = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
+    while (!existsSync(ready)) { deadline.throwIfAborted(); await Bun.sleep(20); }`, {}],
+  ["시간 제한 없는 AbortController", `const controller = new AbortController();
+    while (!existsSync(ready)) { controller.signal.throwIfAborted(); await Bun.sleep(20); }`, { fixedWait: 1 }],
+  ["시간 제한 없는 신호 조합", `const deadline = AbortSignal.any([signal, other]);
+    while (!existsSync(ready)) { deadline.throwIfAborted(); await Bun.sleep(20); }`, { fixedWait: 1 }],
+  ["호출자가 넘긴 신호", `async function poll(signal: AbortSignal) {
+    while (!existsSync(ready)) { signal.throwIfAborted(); await Bun.sleep(20); }
+  }`, { fixedWait: 1 }],
 ])("준비 폴링은 짧은 대기와 상태·상한을 함께 요구한다: %s", (_label, code, counts) => {
   expect(countViolations(file, code)).toEqual(counts);
 });

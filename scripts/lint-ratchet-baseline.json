@@ -11,7 +11,7 @@
   "src/herdr/herdr-codex-index.ts": {"hiddenFailure": 1},
   "src/herdr/herdr-omo.ts": {"hiddenFailure": 1},
   "src/herdr/runners.ts": {"hiddenFailure": 2},
-  "src/memory/source-agy.ts": {"hiddenFailure": 4},
+  "src/memory/source-agy.ts": {"hiddenFailure": 3},
   "src/memory/source-claude.ts": {"hiddenFailure": 2},
   "src/orchestrator/command-sandbox.ts": {"hiddenFailure": 1},
   "src/orchestrator/host-boot-id.ts": {"hiddenFailure": 1},

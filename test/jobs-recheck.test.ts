@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadConfig } from "../src/config";
+import { HerdrRunner } from "../src/herdr/runners";
+import { createRunTurn } from "../src/orchestrator/agent-turn";
+import { Dispatcher } from "../src/orchestrator/dispatch";
+import { SessionRouting } from "../src/orchestrator/session-routing";
 import { ReceiverState } from "../src/state";
 import { startPeerTLS } from "./fixtures/sdk-peer";
 
@@ -89,6 +94,41 @@ test.each(["codex", "claude"] as const)("jobs resend leaves the original %s atte
   state.jobs.hold(1, 1, "DELIVERY-AMBIGUOUS");
   expect((await jobs("resend", 1, "1", "--pane-cleared")).code).toBe(1);
   expect(state.jobs.get(1)).toMatchObject({ status: "held", reason: "DELIVERY-AMBIGUOUS", attempt: 1 });
+});
+
+test("jobs resend stays held and logs why when the dispatcher cannot find the original OMO pane", async () => {
+  const loaded = loadConfig(join(dir, "config.json"));
+  const unexpectedWrite = join(dir, "unexpected-herdr-write");
+  writeFileSync(join(dir, "omo"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  writeFileSync(join(dir, "herdr"), `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+if (process.argv.slice(4).join(" ") !== "api snapshot") {
+  writeFileSync(${JSON.stringify(unexpectedWrite)}, "");
+  process.exit(1);
+}
+console.log(JSON.stringify({ result: { snapshot: { workspaces: [], tabs: [], panes: [], agents: [] } } }));
+`, { mode: 0o700 });
+  enqueue(1, null);
+  const job = state.jobs.get(1);
+  if (!job) throw new Error("Missing queued job");
+  const routing = new SessionRouting(state.jobs, loaded, "omo", dir);
+  const session = routing.reserve(job, { stage: "main", project: null });
+  state.jobs.updateSession({ ...session, paneId: "p1", nativeId: crypto.randomUUID() });
+  state.jobs.advance(1, 0, { stage: "running/main", sessionId: session.id });
+  state.jobs.hold(1, 1, "DELIVERY-AMBIGUOUS");
+  const issues: string[] = [];
+  const runner = new HerdrRunner({ stateDir: join(dir, "sessions"), env: { HOME: dir, PATH: dir } });
+  const dispatcher = new Dispatcher({ queue: state.jobs, config: loaded, runner: "omo", neutralDirectory: dir,
+    runTurn: createRunTurn(runner, join(dir, "turns")), onIssue: reason => issues.push(reason) });
+  try {
+    expect((await jobs("resend", 1, "1", "--pane-cleared")).code).toBe(0);
+    await dispatcher.idle();
+    expect(state.jobs.get(1)).toMatchObject({ status: "held", attempt: 2, reason: "DELIVERY-AMBIGUOUS" });
+    expect(issues).toEqual(["Job 1 is held. DELIVERY-AMBIGUOUS: 원래 pane과 실행 중인 세션을 확인할 수 없습니다."]);
+    expect(existsSync(unexpectedWrite)).toBe(false);
+  } finally {
+    await dispatcher.stop();
+  }
 });
 
 test("concurrent and repeated rechecks confirm the original reply once and unblock later replies in order", async () => {

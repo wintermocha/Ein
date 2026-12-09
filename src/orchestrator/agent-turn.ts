@@ -147,7 +147,7 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
           // Herdr may have accepted the prompt before losing its acknowledgement.
           // Keep the same address live so its result can still complete this job.
           signal.throwIfAborted();
-          if (error instanceof RunnerError) throw error;
+          if (error instanceof RunnerError || (error instanceof Error && error.name === "AbortError")) throw error;
         }
       }
     }

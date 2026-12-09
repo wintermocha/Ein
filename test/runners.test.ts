@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HerdrRunner, type SessionRef } from "../src/herdr/runners";
+import { DeliveryAmbiguousError, HerdrRunner, RunnerError, type SessionRef } from "../src/herdr/runners";
 import { createHarness } from "./fixtures/dispatch";
 import { createRunTurn } from "../src/orchestrator/agent-turn";
 
@@ -82,6 +82,7 @@ switch (command) {
     // Herdr accepts both bare pane IDs and names; a replacement keeps only the old pane ID.
     const target = data.agents.find(agent => agent.name === args[0] || agent.pane_id === args[0]);
     if (!target) throw Error("No bound agent");
+    if (!args[1].startsWith("/rename ") && data.promptBarrier) await fetch(data.promptBarrier);
     data.messages.push([target.pane_id, args[1]]);
     if (data.disconnect) {
       writeFileSync(state, JSON.stringify(data));
@@ -122,6 +123,7 @@ type Data = {
     interactive_ready?: boolean; reportsNativeId?: boolean; agent_session?: {agent: string; kind: string; value: string}}[];
   launches: {kind: string; target: string; nativeArgs: string[]}[];
   replaceAfterGet?: boolean; sessionAfterGet?: string; renameNativeId?: string; suppressResumeReport?: boolean; shell?: boolean; disconnect?: boolean;
+  promptBarrier?: string;
   workspaces: { workspace_id: string; label: string }[];
   memory?: string[];
   nativeId: string | null; busyReads: number; status: string; messages: string[][]; paneRuns: string[];
@@ -295,6 +297,96 @@ test("Codex recovers the named conversation from its profile and resumes by exac
   await adapter().prompt(resumed, "same conversation", signal);
   expect(load().launches.at(-1)?.nativeArgs).toEqual(["resume", nativeId, "--add-dir", ref.resultDir]);
   expect(load().messages).toEqual([["p1", "/rename " + name], ["p2", "same conversation"]]);
+});
+
+test("a rejected Codex identification rename leaves the live pane usable for a turn", async () => {
+  const ref = reservation();
+  enableNamedCodex(ref.cwd);
+  patch({ renameNativeId: "" });
+  const client = adapter();
+
+  const ensured = await client.ensure(ref, signal, nop);
+
+  expect(ensured.nativeId).toBeUndefined();
+  await client.prompt(ensured, "first turn", signal);
+  expect(load().messages).toEqual([["p1", "first turn"]]);
+});
+
+test("cancellation during native prompt submission preserves the abort reason", async () => {
+  const client = adapter();
+  const ref = await client.ensure(reservation(), signal, nop);
+  const stop = new AbortController();
+  const reason = new DOMException("cancelled during native submission", "AbortError");
+  using barrier = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch() {
+      stop.abort(reason);
+      return new Response();
+    },
+  });
+  patch({ promptBarrier: barrier.url.href });
+
+  await expect(client.prompt(ref, "cancel this turn", stop.signal)).rejects.toBe(reason);
+});
+
+test.each([
+  ["cancellation", 200, undefined],
+  ["rejected admission", 409, RunnerError],
+  ["lost admission confirmation", 503, DeliveryAmbiguousError],
+] as const)("OMO prompt distinguishes %s from other submission outcomes", async (outcome, status, failure) => {
+  const ref = { ...reservation(), runner: "omo", paneId: "p1", nativeId } satisfies SessionRef;
+  const socketDir = join("/tmp", `ein-rpc-${process.getuid?.()}`);
+  mkdirSync(socketDir, { recursive: true, mode: 0o700 });
+  const socketName = createHash("sha256")
+    .update(JSON.stringify([dir, "runner-test", ref.id, ref.paneId])).digest("hex").slice(0, 32);
+  const socket = join(socketDir, socketName + ".sock");
+  const stop = new AbortController();
+  const reason = new DOMException("cancelled during OMO admission", "AbortError");
+  const bridge = Bun.serve({
+    unix: socket,
+    async fetch(request) {
+      await request.text();
+      if (outcome === "cancellation") stop.abort(reason);
+      return new Response(null, { status });
+    },
+  });
+  try {
+    const submission = adapter().prompt(ref, "example turn", stop.signal);
+    if (failure) await expect(submission).rejects.toBeInstanceOf(failure);
+    else await expect(submission).rejects.toBe(reason);
+  } finally {
+    await bridge.stop(true);
+    rmSync(socket, { force: true });
+  }
+});
+
+test.each(["gone", "moved"] as const)("ensure cannot restart a resend when its original pane is %s", async condition => {
+  const client = adapter();
+  const original = await client.ensure(reservation(), signal, nop);
+  const { panes, launches } = load();
+  const replacement = condition === "gone" ? [] : panes.map(pane => ({ ...pane, pane_id: "p2" }));
+  patch({ agents: [], panes: replacement, ...(condition === "gone" ? { tabs: [] } : {}) });
+
+  await expect(client.ensure({ ...original, requireLiveSession: true }, signal, nop))
+    .rejects.toBeInstanceOf(RunnerError);
+  expect(load().panes).toEqual(replacement);
+  expect(load().launches).toEqual(launches);
+});
+
+test("ensure cannot cold-resume a saved OMO conversation from a shell during resend", async () => {
+  const client = adapter();
+  const original = await client.ensure(reservation(), signal, nop);
+  const { tabs } = load();
+  const tab = tabs[0];
+  if (!tab) throw new Error("Missing reserved tab");
+  writeFileSync(join(dir, tab.label + ".jsonl"), JSON.stringify({
+    type: "session", id: nativeId, cwd: original.cwd,
+  }) + "\n");
+  patch({ agents: [], shell: true });
+  const resend = { ...original, runner: "omo", requireLiveSession: true } satisfies SessionRef;
+
+  await expect(client.ensure(resend, signal, nop)).rejects.toThrow("OMO bridge could not verify the session.");
+  expect(load().paneRuns).toEqual([]);
 });
 
 test("old Codex metadata cannot authorize a cold resume or its retry without a live identity report", async () => {

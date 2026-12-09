@@ -146,7 +146,14 @@ export function turnFiles(root: string, request: TurnRequest) {
     }
     return true;
   }
-  return { resultDir, existing, reserve, verifyDirectory, blockedNotice };
+  // A crash anywhere between reservation and receipt is indistinguishable from a partial write.
+  const receipt = (nonce: string) => `${path}.${nonce}.ack`;
+  const acknowledged = (nonce: string) => lstatSync(receipt(nonce), { throwIfNoEntry: false })?.isFile() === true;
+  function acknowledge(nonce: string) {
+    writeFileSync(receipt(nonce), "", { flag: "wx", mode: 0o600, flush: true });
+    syncDirectory(claims);
+  }
+  return { resultDir, existing, reserve, verifyDirectory, blockedNotice, acknowledged, acknowledge };
 }
 
 export function readTurnResult(path: string, request: TurnRequest): TurnResult | undefined {

@@ -246,7 +246,7 @@ test("does not resubmit an uncertain prompt after the runner returned an error",
   const opts = { timeoutMs: 35, pollMs: 5 };
   for (let i = 0; i < 2; i++) {
     await expect(createRunTurn(runner, privateRoot, opts)(request, signal, ignoreUpdate))
-      .rejects.toThrow();
+      .rejects.toThrow("DELIVERY-AMBIGUOUS");
   }
   expect(prompts).toHaveLength(1);
 });

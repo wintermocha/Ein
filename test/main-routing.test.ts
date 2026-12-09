@@ -2,6 +2,12 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { createHarness, timestamp } from "./fixtures/dispatch";
 
+async function until(check: () => boolean) {
+  const deadline = Date.now() + 5_000;
+  while (!check() && Date.now() < deadline) await Bun.sleep(10);
+  if (!check()) throw new Error("Dispatcher did not reach the expected state");
+}
+
 test.each([
   ["CSHARED", "어제 로그인 오류를 조사해 줘"],
   ["CWEB", "project:api 배포 확인"],
@@ -35,12 +41,16 @@ test("a busy shared main serializes its decisions and leaves three independent w
     h.send("로그인 실패를 조사해 줘");
     h.send("어제 빌드를 검토해 줘");
     for (let i = 0; i < 4; i++) h.send(`작업 ${i}`, { channel: "CWEB" });
-    await Bun.sleep(0);
+    await until(() => h.calls.length === 4);
     expect(h.calls.filter(turn => turn.role === "main")).toHaveLength(1);
     expect(h.calls.filter(turn => turn.role !== "main")).toHaveLength(3);
     workerRelease.resolve();
-    await Bun.sleep(0);
-    expect(h.settle().filter(delivery => delivery.channel === "CWEB")).toHaveLength(4);
+    const delivered: ReturnType<typeof h.settle> = [];
+    await until(() => {
+      delivered.push(...h.settle());
+      return delivered.filter(delivery => delivery.channel === "CWEB").length === 4;
+    });
+    expect(delivered.filter(delivery => delivery.channel === "CWEB")).toHaveLength(4);
     expect(h.calls.filter(turn => turn.role === "main")).toHaveLength(1);
     mainRelease.resolve();
     await h.dispatcher.idle();
@@ -111,12 +121,15 @@ test.each(["before", "after"])("an owner's reply arriving %s the Slack POST rece
   });
   try {
     const root = h.send("어제 발생한 오류를 살펴봐 줘");
-    await Bun.sleep(0);
+    await until(() => h.calls.length === 1);
     h.send("EARLIER-INDEPENDENT-REQUEST", { root });
     const unrelated = h.send("project:api 진행 상황 알려줘");
-    await Bun.sleep(0);
+    const delivered: ReturnType<typeof h.settle> = [];
+    await until(() => {
+      delivered.push(...h.settle());
+      return delivered.some(delivery => delivery.threadTs === unrelated);
+    });
     expect(h.calls.filter(turn => turn.role === "main")).toHaveLength(1);
-    expect(h.settle().some(delivery => delivery.threadTs === unrelated)).toBe(true);
     asking.resolve();
     await h.dispatcher.idle();
     const postedAt = timestamp();
@@ -221,7 +234,7 @@ test("a decision arriving after stop cannot launch another turn or send a reply"
   });
   try {
     h.send("오류를 확인해 줘");
-    await Bun.sleep(0);
+    await until(() => h.calls.length === 1);
     expect(h.calls.map(turn => turn.role)).toEqual(["main"]);
     const stopped = h.dispatcher.stop();
     release.resolve();

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { outlastEscapeTimer } from "./fixtures/escape-window";
 import { commandCheck, fileCheck, inspectChecks, runCommandCheck } from "../src/orchestrator/task-checks";
 
 test("checks the digest and JSON path against the exact file bytes and JSON value type", async () => {
@@ -89,7 +90,7 @@ test.skipIf(process.platform !== "darwin")("cancelling a running check also stop
       });
     await expect(done).rejects.toThrow();
     expect(lifecycle).toEqual(["running", "stopping", "exited"]);
-    await Bun.sleep(600);
+    await outlastEscapeTimer();
     expect(await Bun.file(join(cwd, "escaped")).exists()).toBe(false);
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });

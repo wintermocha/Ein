@@ -38,10 +38,7 @@
   "src/slack/voice-worker.ts": {"hiddenFailure": 1},
   "test/attached-command-verification.test.ts": {"hiddenFailure": 1},
   "test/cue/process.test.ts": {"hiddenFailure": 5},
-  "test/cue/record.test.ts": {"fixedWait": 2, "hiddenFailure": 4},
-  "test/fixtures/verification-codex.ts": {"fixedWait": 1},
-  "test/main-routing.test.ts": {"fixedWait": 5},
-  "test/slack-task-control-cli.test.ts": {"fixedWait": 1, "hiddenFailure": 1},
-  "test/task-checks.test.ts": {"fixedWait": 1},
+  "test/cue/record.test.ts": {"hiddenFailure": 4},
+  "test/slack-task-control-cli.test.ts": {"hiddenFailure": 1},
   "test/worker-observation.test.ts": {"hiddenFailure": 1}
 }

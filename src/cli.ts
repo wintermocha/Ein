@@ -99,7 +99,7 @@ async function main(args: string[], debug: boolean) {
       const { cleanTaskWorktrees } = await import("./orchestrator/worktree-clean");
       return withShutdown(controller => cleanTaskWorktrees(args.slice(2), controller.signal));
     }
-    const { workerTask } = await import("./orchestrator/task-cli");
+    const { workerTask } = await import("./orchestrator/worker-task");
     return workerTask(args.slice(1));
   }
   if (command === "__omo-bridge") {

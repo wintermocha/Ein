@@ -82,13 +82,14 @@ export function worktreeSettings() {
     const input: unknown = JSON.parse(readFileSync(snifferEnvironment().EIN_CONFIG, "utf8"));
     return z.object({ taskWorktrees: taskWorktreesSchema.optional() }).parse(input).taskWorktrees;
   } catch (error) {
+    // lint-ratchet: fail-open -- A missing config file means no worktree settings; defaults apply.
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     if (!(error instanceof Error)) throw error;
     throw new SetupError("EIN_CONFIG에서 taskWorktrees 설정을 읽을 수 없습니다.", { cause: error });
   }
 }
 
-export const taskUsage = "사용법: ein task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT] (또는 표준 입력으로 작업 전달)";
+export const taskUsage = "Usage: ein task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT] (or pipe text to stdin)";
 
 export function taskGuide(command: string): string {
   return `To delegate in this folder, run ${command} task 'TASK' or pass the task on stdin. Translate the user's worker choices into one-shot options. For example, “Codex Astra ultra” means --runner codex --model gpt-6.2-astra --effort ultra. Omit unspecified options. Tell the user which settings you requested and report the worker's stdout or the error from stderr.`;

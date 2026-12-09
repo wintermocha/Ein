@@ -35,6 +35,7 @@ export async function addTaskWorktree(root: string, worktree: {
   readonly directory: string; readonly branch: string; readonly base: string; readonly ledger?: string | null;
 }) {
   const { directory, branch, base, ledger } = worktree;
+  // lint-ratchet: fail-open -- A detached HEAD (exit code 1) has no source ref; record null instead of failing.
   const sourceRef = await git(root, ["symbolic-ref", "--quiet", "HEAD"]).catch(error => {
     if (error instanceof Error && "code" in error && error.code === 1) return null;
     throw error;

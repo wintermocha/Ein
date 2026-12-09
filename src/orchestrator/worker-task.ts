@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { utimes, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { once } from "node:events";
 import { realpathSync, watch, type FSWatcher } from "node:fs";
@@ -9,7 +10,10 @@ import { z } from "zod";
 import agentPrinciples from "../../docs/AGENT-PRINCIPLES.md" with { type: "text" };
 import { SetupError, type Runner } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
-import type { CodexEffort } from "./task-options";
+import { orchestrationRunner, parseTask, taskUsage, worktreeSettings, type CodexEffort } from "./task-options";
+import { createTaskWorktree, reportTaskWorktree, worktreeCwd, worktreeEnvironment } from "./git-worktree";
+import { cleanUsage } from "./worktree-clean";
+import { cloneWorktreeDependencies } from "./worktree-dependencies";
 
 function durationMs(key: string, fallback: number): number {
   const raw = process.env[key];
@@ -63,6 +67,52 @@ async function workerArgs({ purpose, runner, model, effort, cwd, signal, access,
       ...(observer ? ["--verbose", "--output-format", "stream-json"] : ["--output-format", "text"]), "--no-session-persistence", "--strict-mcp-config", "--safe-mode"];
     case "omo": return ["--print", ...modelArgs, ...appendedPrompt, "--mode", "json", "--no-session", "--no-extensions",
       "--tools", access === "read" ? "read,grep,find,ls" : "read,bash,edit,write,grep,find,ls", "-"];
+  }
+}
+
+export async function workerTask(args: string[]) {
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    console.log(taskUsage + "\n--effort sets the Codex worker's reasoning effort for this task.\n" + cleanUsage);
+    return;
+  }
+  const folderRunner = orchestrationRunner();
+  if (!folderRunner) throw new SetupError("Run ein orchestration enable in this directory first.");
+  const options = parseTask(args, folderRunner);
+  const task = options.task ?? (process.stdin.isTTY ? "" : await Bun.stdin.text());
+  if (!task.trim()) throw new SetupError("Provide task text as one argument or on stdin.");
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  process.on("SIGTERM", cancel);
+  process.on("SIGINT", cancel);
+  let worktree: Awaited<ReturnType<typeof createTaskWorktree>> | undefined;
+  let uncertainExit = false;
+  try {
+    if (options.selection) console.error(`Ein: requested ${options.selection}`);
+    const cwd = realpathSync(process.cwd());
+    if (options.worktree) {
+      const settings = worktreeSettings();
+      worktree = await createTaskWorktree(cwd, controller.signal);
+      await cloneWorktreeDependencies(worktree.root, worktree.directory, { settings, signal: controller.signal });
+    }
+    const reply = await runWorker({ ...options, purpose: "task", cwd: worktree ? await worktreeCwd(worktree.cwd) : cwd,
+      task, signal: controller.signal, showStderr: true, ...(worktree && { env: worktreeEnvironment() }) });
+    process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
+  } catch (error) {
+    uncertainExit = error instanceof WorkerCleanupError;
+    throw error;
+  } finally {
+    try {
+      if (worktree) {
+        if (controller.signal.aborted || uncertainExit)
+          await writeFile(worktree.directory + ".preserved", "", { mode: 0o600 });
+        const now = new Date();
+        await utimes(worktree.directory + ".owner", now, now);
+        await reportTaskWorktree(worktree);
+      }
+    } finally {
+      process.off("SIGTERM", cancel);
+      process.off("SIGINT", cancel);
+    }
   }
 }
 

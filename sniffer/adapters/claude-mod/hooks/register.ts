@@ -24,7 +24,7 @@ type State = {
   owned: Map<string, Owned>; agent?: Owned; starting?: Run; current?: Run;
   ready?: Promise<void>; pipeline: Promise<void>; pending?: { run: Run; decision: Decision };
   deliveries: Map<string, Delivery>; observations: string[]; dirty: boolean;
-  session: string; cwd: string; activeTurn: string;
+  session: string; cwd: string; activeTurn: string; handoffNoticed: Set<string>;
 };
 
 // Helpers receiving $ are top-level declarations for the mod validator.
@@ -331,6 +331,23 @@ async function finishTurn($: EngineInterface, s: State): Promise<void> {
   await serial(s, async () => { await cancelRun($, run); if (owned?.retired) await stopOwned($, owned); });
 }
 
+// Shows the Go-decided ein handoff suggestion once per main session, to the
+// person only: $.ui.log never reaches the model. It reads the latest request's
+// context fill, not a session total, and leaves cost out when none is kept.
+async function suggestHandoff($: EngineInterface, s: State): Promise<void> {
+  const session = await $.session.id();
+  if (s.handoffNoticed.has(session)) return;
+  const { context, cost } = await $.session.usage();
+  if (context.tokens === undefined) return;
+  const response = await bridge($, "handoff", {
+    host: "claude", conversation_id: session, cwd: await $.session.cwd(),
+    context_tokens: context.tokens, context_percent: context.percent ?? 0, ...(cost ? { cost_usd: cost.usd } : {}),
+  });
+  if (typeof response.notice !== "string" || !response.notice || s.handoffNoticed.has(session)) return;
+  s.handoffNoticed.add(session);
+  $.ui.log(response.notice);
+}
+
 function newRun(s: State, query: string, binding: Binding, ownerTurn = ""): Run {
   const run = { binding, query: clip(query, 8192), generation: ++s.generation, ownerTurn };
   s.current = run; s.pending = undefined;
@@ -339,7 +356,8 @@ function newRun(s: State, query: string, binding: Binding, ownerTurn = ""): Run 
 
 export function register(on: On) {
   const s: State = { instance: crypto.randomUUID(), generation: 0, sequence: 0, agentType: AGENT, tools: new Map(), owned: new Map(),
-    pipeline: Promise.resolve(), deliveries: new Map(), observations: [], dirty: false, session: "", cwd: "", activeTurn: "" };
+    pipeline: Promise.resolve(), deliveries: new Map(), observations: [], dirty: false, session: "", cwd: "", activeTurn: "",
+    handoffNoticed: new Set() };
 
   on("session.start", async ($, e, next) => {
     try { await setup($, s); } catch {}
@@ -535,6 +553,7 @@ export function register(on: On) {
 
   on("turn.complete", async ($, e, next) => {
     if (!e.agentId && s.current?.ownerTurn === e.turnId) await finishTurn($, s);
+    if (!e.agentId) void suggestHandoff($, s).catch(() => {});
     return next(e);
   });
 

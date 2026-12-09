@@ -285,7 +285,7 @@ func TestWorkerHTTPRejectsEventsAfterOwnerExitAndClosesActiveSession(t *testing.
 		close(stopped)
 		return native.Decision{}, ctx.Err()
 	})
-	f.e.Limits.WaitMillis = 5
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	server := httptest.NewServer(f.e.Handler(fixtureToken))
 	defer server.Close()
 	client := Client{Endpoint: server.URL, Token: fixtureToken, HTTP: server.Client()}

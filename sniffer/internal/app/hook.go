@@ -29,6 +29,8 @@ func (a app) hook(args []string) error {
 		return err
 	}
 	neutral := "{}\n"
+	// agy requires a PreToolUse decision. "allow" delegates to the next hook or
+	// the default permission policy; only "auto_approve" would skip a prompt.
 	if h == "agy" && *name == "PreToolUse" {
 		neutral = "{\"decision\":\"allow\"}\n"
 	}
@@ -50,7 +52,7 @@ func (a app) hook(args []string) error {
 	if command, preTool := host.PreToolCommand(h, raw); preTool {
 		reason, guardErr := host.KillDenial(context.Background(), command)
 		if guardErr != nil {
-			fmt.Fprintln(a.err, "sniffer hook: process snapshot unavailable")
+			fmt.Fprintln(a.err, "sniffer hook: process check skipped:", guardErr)
 		}
 		if reason != "" {
 			return a.denyKill(h, reason)

@@ -51,18 +51,27 @@ func terminations(script, platform string) []termination {
 var assignment = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*=`)
 var signalName = regexp.MustCompile(`^(?:[1-9][0-9]?|(?:SIG)?(?:HUP|INT|QUIT|ILL|TRAP|ABRT|IOT|BUS|FPE|KILL|USR[12]|SEGV|PIPE|ALRM|TERM|STKFLT|CHLD|CONT|STOP|TSTP|TTIN|TTOU|URG|XCPU|XFSZ|VTALRM|PROF|WINCH|IO|POLL|PWR|SYS|EMT|INFO))$`)
 
+func signal(name string) bool {
+	return signalName.MatchString(strings.ToUpper(name))
+}
+
 func killPIDs(args []string) []int {
-	first := args[0]
-	if first == "-s" || first == "--signal" {
-		if len(args) < 2 || !signalName.MatchString(strings.ToUpper(args[1])) {
+	first, sig := args[0], "TERM"
+	switch {
+	case first == "-s" || first == "--signal":
+		if len(args) < 2 {
 			return nil
 		}
-		args = args[2:]
-	} else if first != "--" && strings.HasPrefix(first, "-") {
-		if !signalName.MatchString(strings.ToUpper(first[1:])) {
-			return nil // Includes kill -0 and signal-list queries.
-		}
-		args = args[1:]
+		sig, args = args[1], args[2:]
+	case strings.HasPrefix(first, "--signal="):
+		sig, args = first[len("--signal="):], args[1:]
+	case strings.HasPrefix(first, "-s") && signal(first[2:]):
+		sig, args = first[2:], args[1:]
+	case first != "--" && strings.HasPrefix(first, "-"):
+		sig, args = first[1:], args[1:]
+	}
+	if !signal(sig) {
+		return nil // Includes kill -0 and signal-list queries.
 	}
 	if len(args) != 0 && args[0] == "--" {
 		args = args[1:]
@@ -81,30 +90,41 @@ func nameTargets(args []string, name, platform string) termination {
 	bsd := platform == "darwin"
 	target := termination{excludeAncestors: pkill && bsd}
 	exact, insensitive, regex := !pkill, false, pkill
+	option := func(flag rune) bool {
+		switch {
+		case pkill && flag == 'f':
+			target.full = true
+		case pkill && flag == 'x':
+			exact = true
+		case pkill && bsd && flag == 'a':
+			target.excludeAncestors = false
+		case !pkill && flag == 'm' && bsd, !pkill && flag == 'r' && !bsd:
+			regex, exact = true, false
+		case flag == 'i' && (pkill || !bsd):
+			insensitive = true
+		case pkill && bsd && flag == 'l', !pkill && strings.ContainsRune("qv", flag):
+		default:
+			return false
+		}
+		return true
+	}
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		arg := args[0]
 		args = args[1:]
 		if arg == "--" {
 			break
 		}
+		// A word starting with a known option is an option cluster, so -io is
+		// -i -o rather than SIGIO. Anything else must be a signal.
 		flags := arg[1:]
-		if signalName.MatchString(strings.ToUpper(flags)) && flags != "i" && flags != "l" {
-			continue
+		if flags == "" || !option(rune(flags[0])) {
+			if signal(flags) {
+				continue
+			}
+			return termination{}
 		}
-		for _, flag := range flags {
-			switch {
-			case pkill && flag == 'f':
-				target.full = true
-			case pkill && flag == 'x':
-				exact = true
-			case pkill && bsd && flag == 'a':
-				target.excludeAncestors = false
-			case !pkill && flag == 'm' && bsd, !pkill && flag == 'r' && !bsd:
-				regex, exact = true, false
-			case flag == 'i' && (pkill || !bsd):
-				insensitive = true
-			case pkill && bsd && flag == 'l', !pkill && strings.ContainsRune("qv", flag):
-			default:
+		for _, flag := range flags[1:] {
+			if !option(flag) {
 				// Do not guess what extra filters, selection flags, or dry-runs do.
 				return termination{}
 			}

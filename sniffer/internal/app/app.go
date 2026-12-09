@@ -45,10 +45,6 @@ func Run(args []string, in io.Reader, out, errout io.Writer) error {
 	if policy != "" && (policy != "assigned" || !validBindingID(os.Getenv(expectedProjectEnv))) {
 		switch args[0] {
 		case "hook":
-			if os.Getenv("EIN_SNIFFER_ROLE") == "memory-agent" {
-				_, err = io.WriteString(out, "{}\n")
-				return err
-			}
 			return a.hook(args[1:])
 		case "version", "help", "-h", "--help":
 		default:
@@ -57,10 +53,8 @@ func Run(args []string, in io.Reader, out, errout io.Writer) error {
 	}
 	if os.Getenv("EIN_SNIFFER_ROLE") == "memory-agent" {
 		switch args[0] {
-		case "hook":
-			_, err = io.WriteString(out, "{}\n")
-			return err
-		case "version", "help", "agent-guard", "mcp":
+		// hook applies the process check and skips recall inside the memory agent.
+		case "hook", "version", "help", "agent-guard", "mcp":
 		default:
 			return errors.New("read-only memory-agent role cannot invoke this Sniffer command")
 		}

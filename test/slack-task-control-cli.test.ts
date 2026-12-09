@@ -8,10 +8,12 @@ import { readTurn, sessionFixture } from "./fixtures/attached-session";
 
 async function until(check: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 4000;
-  while (!await check()) {
-    if (Date.now() > deadline) throw new Error("Worker did not reach the expected state");
+  let ready = await check();
+  while (!ready && Date.now() < deadline) {
     await Bun.sleep(20);
+    ready = await check();
   }
+  if (!ready) throw new Error("Worker did not reach the expected state");
 }
 
 test("local CLI and owner Slack commands cancel preserved tasks through the attached receiver", async () => {

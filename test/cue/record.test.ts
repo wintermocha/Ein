@@ -50,10 +50,8 @@ const markReady = () => writeAtomic(${JSON.stringify(ready)}, JSON.stringify({pi
 
 async function waitFor(path: string): Promise<void> {
   const deadline = Date.now() + 2_000;
-  while (!existsSync(path)) {
-    if (Date.now() >= deadline) throw new Error("Fake recorder did not become ready.");
-    await Bun.sleep(5);
-  }
+  while (!existsSync(path) && Date.now() < deadline) await Bun.sleep(5);
+  if (!existsSync(path)) throw new Error("Fake recorder did not become ready.");
 }
 
 function readPid(path: string): number {
@@ -64,20 +62,23 @@ function readPid(path: string): number {
   return pid;
 }
 
+function isRunning(pid: number): boolean {
+  try { process.kill(pid, 0); } catch { return false; }
+  if (process.platform !== "linux") return true;
+  try { return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")); }
+  catch { return false; }
+}
+
 async function waitForExit(pid: number): Promise<void> {
   if (!Number.isInteger(pid) || pid <= 0) {
     throw new Error(`Invalid recorder PID: ${String(pid)}`);
   }
   const deadline = Date.now() + 2_000;
-  while (true) {
-    try { process.kill(pid, 0); } catch { return; }
-    if (process.platform === "linux") {
-      try { if (/\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"))) return; }
-      catch { return; }
-    }
-    if (Date.now() >= deadline) throw new Error("Fake recorder process was left running.");
+  while (Date.now() < deadline) {
+    if (!isRunning(pid)) return;
     await Bun.sleep(10);
   }
+  throw new Error("Fake recorder process was left running.");
 }
 
 test("records a valid PCM WAV and passes 120 seconds as the SoX trim upper bound", async () => {

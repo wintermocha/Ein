@@ -6,6 +6,7 @@ export type Counts = Readonly<Partial<Record<Rule, number>>>;
 
 const disable = /^\s*(?:(?:eslint|oxlint|tslint|stylelint|deno-lint|lint-ratchet)[-:]\s*(?:disable|ignore)(?:-\w+)*\b|biome-ignore(?:-all|-start)?\b|@ts-(?:ignore|expect-error|nocheck)\b)/u;
 const fixtureReason = /^\s*lint-ratchet: delay-fixture -- \S/u;
+const failOpenReason = /^\s*lint-ratchet: fail-open -- \S/u;
 
 function access(node: ts.Node): readonly [ts.Expression, string] | undefined {
   if (ts.isParenthesizedExpression(node)) return access(node.expression);
@@ -34,6 +35,15 @@ function nearbyReason(node: ts.Node, source: ts.SourceFile): boolean {
   return ts.getLeadingCommentRanges(source.text, node.getFullStart())?.some(range =>
     source.getLineAndCharacterOfPosition(range.end).line === line - 1 &&
     fixtureReason.test(source.text.slice(range.pos + 2, range.end)),
+  ) ?? false;
+}
+
+function failOpenOn(line: number, source: ts.SourceFile): boolean {
+  if (!source.fileName.startsWith("src/") || line < 0 || line >= source.getLineStarts().length) return false;
+  return ts.getLeadingCommentRanges(source.text, Math.max((source.getLineStarts()[line] ?? 0) - 1, 0))?.some(range =>
+    range.kind === ts.SyntaxKind.SingleLineCommentTrivia &&
+    source.getLineAndCharacterOfPosition(range.pos).line === line &&
+    failOpenReason.test(source.text.slice(range.pos + 2, range.end)),
   ) ?? false;
 }
 
@@ -134,13 +144,15 @@ export function countViolations(path: string, text: string): Counts {
     const pair = access(node);
     if (pair && (named(pair[0], "test") || named(pair[0], "it") || named(pair[0], "describe")) &&
       (pair[1] === "skip" || pair[1] === "only" || pair[1] === "todo")) add("hiddenFailure");
-    if (ts.isCatchClause(node) && swallowsFailure(node.block)) add("hiddenFailure");
+    if (ts.isCatchClause(node) && swallowsFailure(node.block) &&
+      !failOpenOn(source.getLineAndCharacterOfPosition(node.block.getStart(source)).line + 1, source)) add("hiddenFailure");
     if (!ts.isCallExpression(node)) return;
     const callee = node.expression;
     if (member(callee, "mock", "module") || member(callee, "vi", "mock") || member(callee, "jest", "mock")) add("moduleMock");
     const callback = node.arguments[0];
     if (access(callee)?.[1] === "catch" && callback &&
-      (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) && swallowsFailure(callback.body)) add("hiddenFailure");
+      (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) && swallowsFailure(callback.body) &&
+      !failOpenOn(source.getLineAndCharacterOfPosition(callee.getEnd()).line - 1, source)) add("hiddenFailure");
     if ((named(callee, "test") || named(callee, "it") || named(callee, "describe") || named(access(callee)?.[0], "test")) &&
       node.arguments.some(arg => ts.isObjectLiteralExpression(arg) && arg.properties.some(prop =>
         ts.isPropertyAssignment(prop) && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&

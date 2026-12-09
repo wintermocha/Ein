@@ -75,6 +75,19 @@ test.each([
   expect(countViolations(file, code)).toEqual(counts);
 });
 
+const failOpen = "// lint-ratchet: fail-open -- Auxiliary read path must not interrupt the main task.";
+const tryCatch = (comment: string) => `try { await run(); } catch (error) {\n${comment}\nreturn undefined;\n}`;
+
+test.each([
+  ["src try/catch의 첫 줄 주석", "src/example.ts", tryCatch(failOpen), {}],
+  ["src .catch 바로 위 주석", "src/example.ts", `${failOpen}\nawait run().catch(() => undefined);`, {}],
+  ["test 파일은 계속 집계", "test/example.test.ts", tryCatch(failOpen), { hiddenFailure: 1 }],
+  ["근거 없는 주석", "src/example.ts", tryCatch("// lint-ratchet: fail-open --"), { hiddenFailure: 1 }],
+  ["두 줄 떨어진 주석", "src/example.ts", `${failOpen}\n\nawait run().catch(() => undefined);`, { hiddenFailure: 1 }],
+])("fail-open 예외는 src 구문과 근거 주석이 모두 필요하다: %s", (_label, path, code, counts) => {
+  expect(countViolations(path, code)).toEqual(counts);
+});
+
 const reason = "// lint-ratchet: delay-fixture -- Keep the fixture pending until cancellation.";
 
 test.each([

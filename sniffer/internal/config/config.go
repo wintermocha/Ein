@@ -29,6 +29,15 @@ type Recall struct {
 	WaitMillis     int `json:"wait_millis"`
 	TimeoutSeconds int `json:"timeout_seconds"`
 }
+
+// Handoff sets when a main session is told once to move on with ein handoff.
+// Each zero threshold is off; Enabled false turns the suggestion off entirely.
+type Handoff struct {
+	Enabled        bool    `json:"enabled"`
+	ContextPercent int     `json:"context_percent"`
+	ContextTokens  int64   `json:"context_tokens"`
+	CostUSD        float64 `json:"cost_usd"`
+}
 type Config struct {
 	einProjects   map[string]bool
 	SessionModels map[string]string    `json:"-"`
@@ -37,12 +46,13 @@ type Config struct {
 	Projects      []Project            `json:"projects"`
 	Agents        map[string]HostAgent `json:"agents"`
 	Recall        Recall               `json:"recall"`
+	Handoff       Handoff              `json:"handoff"`
 }
 
 func Defaults() Config {
 	return Config{SchemaVersion: 1, Projects: []Project{}, Agents: map[string]HostAgent{
 		"claude": {Executable: "claude"}, "codex": {Executable: "codex"}, "agy": {Executable: "agy", Agent: "sniffer-memory-agent"},
-	}, Recall: Recall{3, 12 * 1024, 1000, 60}}
+	}, Recall: Recall{3, 12 * 1024, 1000, 60}, Handoff: Handoff{Enabled: true, ContextPercent: 80, ContextTokens: 200_000}}
 }
 
 func Locate(override string) (Paths, error) {
@@ -167,6 +177,9 @@ func Validate(c Config) error {
 	r := c.Recall
 	if r.OutputCount < 1 || r.OutputCount > 3 || r.OutputBytes < 256 || r.OutputBytes > 32*1024 || r.WaitMillis < 0 || r.WaitMillis > 5000 || r.TimeoutSeconds < 1 || r.TimeoutSeconds > 120 {
 		return errors.New("recall limits are outside supported bounds")
+	}
+	if h := c.Handoff; h.ContextPercent < 0 || h.ContextPercent > 100 || h.ContextTokens < 0 || !(h.CostUSD >= 0 && h.CostUSD <= 1e6) {
+		return errors.New("handoff thresholds are outside supported bounds")
 	}
 	for h, j := range c.Agents {
 		if h != "claude" && h != "codex" && h != "agy" {

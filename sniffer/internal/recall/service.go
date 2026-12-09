@@ -51,6 +51,7 @@ type Response struct {
 	Context        string `json:"context,omitempty"`
 	DeliveryID     string `json:"delivery_id,omitempty"`
 	Snapshot       string `json:"snapshot,omitempty"`
+	Notice         string `json:"notice,omitempty"`
 }
 
 type active struct {

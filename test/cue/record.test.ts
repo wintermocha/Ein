@@ -74,11 +74,8 @@ async function waitForExit(pid: number): Promise<void> {
     throw new Error(`Invalid recorder PID: ${String(pid)}`);
   }
   const deadline = Date.now() + 2_000;
-  while (Date.now() < deadline) {
-    if (!isRunning(pid)) return;
-    await Bun.sleep(10);
-  }
-  throw new Error("Fake recorder process was left running.");
+  while (isRunning(pid) && Date.now() < deadline) await Bun.sleep(10);
+  if (isRunning(pid)) throw new Error("Fake recorder process was left running.");
 }
 
 test("records a valid PCM WAV and passes 120 seconds as the SoX trim upper bound", async () => {

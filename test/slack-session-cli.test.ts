@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { z } from "zod";
+import ky from "ky";
 import { installFixtureHerdr } from "./fixtures/attached-herdr";
+import { startPeerTLS } from "./fixtures/sdk-peer";
 import { ReceiverState } from "../src/state";
 import { taskSpec } from "../src/orchestrator/task-spec";
+import { deliverNext } from "../src/slack/sender";
 
 import { cli, readTurn, sessionFixture, wire } from "./fixtures/attached-session";
 
@@ -56,6 +60,139 @@ test("offline slack recheck confirms only the selected session and defers review
       expect(state.jobs.claimDelivery(Date.now())?.id).toBe("attached:" + original);
     } finally { state.close(); }
   } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+async function recheckOver(peer: { apiUrl: string; caFile: string }, folder: string, configFile: string, name: string) {
+  const child = Bun.spawn([process.execPath, "--no-env-file", "--preload",
+    join(import.meta.dir, "fixtures/sdk-slack-redirect.ts"), cli, "slack", "recheck"], {
+    cwd: folder, env: { HOME: folder, PATH: folder, EIN_CONFIG: configFile, EIN_AGENT_SESSION: name,
+      EIN_BOT_TOKEN: "xoxb-test", EIN_TEST_SLACK_API: peer.apiUrl, NODE_EXTRA_CA_CERTS: peer.caFile },
+    stdout: "pipe", stderr: "pipe", timeout: 4000,
+  });
+  const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  expect(code, err).toBe(0);
+  return out;
+}
+
+test("slack recheck confirms an uncertain handoff only in its original thread without reposting", async () => {
+  const { folder, configFile } = sessionFixture();
+  const session = JSON.stringify(["UOWNER", folder, "session:lead"]);
+  const state = new ReceiverState(join(folder, "state.sqlite"), "TTEST", "UBOT", { session });
+  const source = { channel: "DCHOICE", threadTs: "1810000000.000001", user: "UOWNER" };
+  const otherThread = "1810000000.000002";
+  const ts = "1810000002.000001";
+  const approvalTs = "1810000003.000001";
+  const senderCalls: string[] = [];
+  let metadata: unknown;
+  let originalVisible = false;
+  const peer = startPeerTLS({
+    onHistory: () => ({ ok: true, messages: [{ ts, user: "UBOT",
+      thread_ts: originalVisible ? source.threadTs : otherThread, metadata }] }),
+  });
+  const recheck = (name: string) => recheckOver(peer, folder, configFile, name);
+  try {
+    const inbox = state.inbox!;
+    const receipt = inbox.enqueue({ ...source, key: "budget", ts: "1810000001.000001", text: "Inspect changes" });
+    expect(inbox.claim(true)?.receipt).toBe(receipt);
+    const task = inbox.tasks.delegate(receipt, taskSpec.parse({ goal: "Inspect", criteria: ["Reviewed"] }), folder, "codex");
+    expect(inbox.tasks.claim()?.id).toBe(task);
+    expect(inbox.tasks.holdForApproval(task, "토큰 예산 소진")).toBe(true);
+    // Run through the real sender, advancing its claim clock so reconciliation needs no sleep.
+    const options = {
+      queue: { claimDelivery: (now: number) => state.jobs.claimDelivery(now + 5_000),
+        settleDelivery: state.jobs.settleDelivery.bind(state.jobs) },
+      botToken: "xoxb-test", botUser: "UBOT", signal: new AbortController().signal,
+      http: ky.create({ fetch: async input => {
+        const request = new Request(input);
+        senderCalls.push(request.method);
+        if (request.method === "POST") {
+          ({ metadata } = await request.json() as { metadata: unknown });
+          return new Response(null, { status: 502 });
+        }
+        return Response.json({ ok: true, messages: [] });
+      } }),
+    };
+    expect(await deliverNext(options)).toBe(true);
+    expect(await deliverNext(options)).toBe(true);
+    state.jobs.queueDelivery("later", session, source.channel, source.threadTs, "Later reply");
+    state.jobs.queueDelivery("other", session, source.channel, otherThread, "Independent reply");
+    expect(state.jobs.claimDelivery(Date.now())?.id).toBe("other");
+    state.jobs.settleDelivery("other", { kind: "sent", ts });
+    expect(await deliverNext(options)).toBe(false);
+    expect(inbox.tasks.confirmEscalation(task)).toBe(false);
+    expect(inbox.tasks.matchingTasks(source.channel, source.threadTs, "confirm", approvalTs)).toEqual([]);
+
+    expect(await recheck("other")).toContain("재확인할 질문이 없습니다");
+    expect(peer.calls).toEqual([]);
+    expect(await recheck("lead")).toContain("게시 확인 0건, 보류 1건");
+    expect(inbox.tasks.confirmEscalation(task)).toBe(false);
+    expect(await deliverNext(options)).toBe(false);
+
+    originalVisible = true;
+    expect(await recheck("lead")).toContain("게시 확인 1건, 보류 0건");
+    expect(senderCalls).toEqual(["POST", "GET"]);
+    expect(peer.calls.map(({ verb, method, params }) => [verb, method, params.get("channel"), params.get("ts")]))
+      .toEqual(Array.from({ length: 2 }, () => ["GET", "conversations.replies", source.channel, source.threadTs]));
+    expect(inbox.tasks.matchingTasks(source.channel, otherThread, "confirm", approvalTs)).toEqual([]);
+    expect(inbox.tasks.matchingTasks(source.channel, source.threadTs, "confirm", approvalTs)).toEqual([task]);
+    expect(inbox.tasks.confirmEscalation(task)).toBe(true);
+    expect(state.jobs.claimDelivery(Date.now())).toMatchObject({ id: "later", mode: "send" });
+  } finally {
+    await peer.stop();
+    state.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ["held", { ok: true, messages: [] }],
+  ["uncertain", { ok: false, error: "internal_error" }],
+] as const)("slack recheck reading a %s result after the task is cancelled leaves the retired handoff question untouched", async (_kind, history) => {
+  const { folder, configFile } = sessionFixture();
+  const stateFile = join(folder, "state.sqlite");
+  const session = JSON.stringify(["UOWNER", folder, "session:lead"]);
+  const state = new ReceiverState(stateFile, "TTEST", "UBOT", { session });
+  const db = new Database(stateFile, { readonly: true });
+  const source = { channel: "DCHOICE", threadTs: "1810000000.000001", user: "UOWNER" };
+  let task = "";
+  let retired: unknown;
+  const question = () => db.query(`SELECT status, terminal, reason, cursor, dueAt, slackTs
+    FROM slack_deliveries WHERE id = ?`).get("task-confirm:" + task);
+  // Cancel while the recheck's history read is in flight, then answer that read.
+  const peer = startPeerTLS({
+    onHistory: () => {
+      expect(state.inbox!.tasks.cancelTask(task)).toBe(true);
+      retired = question();
+      return history;
+    },
+  });
+  try {
+    const inbox = state.inbox!;
+    const receipt = inbox.enqueue({ ...source, key: "budget", ts: "1810000001.000001", text: "Inspect changes" });
+    expect(inbox.claim(true)?.receipt).toBe(receipt);
+    task = inbox.tasks.delegate(receipt, taskSpec.parse({ goal: "Inspect", criteria: ["Reviewed"] }), folder, "codex");
+    expect(inbox.tasks.claim()?.id).toBe(task);
+    expect(inbox.tasks.holdForApproval(task, "토큰 예산 소진")).toBe(true);
+    const options = {
+      queue: { claimDelivery: (now: number) => state.jobs.claimDelivery(now + 5_000),
+        settleDelivery: state.jobs.settleDelivery.bind(state.jobs) },
+      botToken: "xoxb-test", botUser: "UBOT", signal: new AbortController().signal,
+      http: ky.create({ fetch: async input => new Request(input).method === "POST"
+        ? new Response(null, { status: 502 }) : Response.json({ ok: true, messages: [] }) }),
+    };
+    expect(await deliverNext(options)).toBe(true);
+    expect(await deliverNext(options)).toBe(true);
+
+    await recheckOver(peer, folder, configFile, "lead");
+    expect(peer.calls.map(({ method }) => method)).toEqual(["conversations.replies"]);
+    expect(retired).toMatchObject({ status: "held", terminal: 1, reason: "task_cancelled", slackTs: null });
+    expect(question()).toEqual(retired);
+  } finally {
+    await peer.stop();
+    db.close();
+    state.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("slack delegate names the specification byte limit before contacting the session", async () => {

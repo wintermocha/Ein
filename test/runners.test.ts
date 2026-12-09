@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HerdrRunner, type SessionRef } from "../src/herdr/runners";
+import { DeliveryAmbiguousError, HerdrRunner, RunnerError, type SessionRef } from "../src/herdr/runners";
+import { createHarness } from "./fixtures/dispatch";
+import { createRunTurn } from "../src/orchestrator/agent-turn";
 
 // Only the herdr process boundary is simulated. Check the pane, native launch and accepted
 // input as a CLI consumer sees them, including a pane disappearing between deliveries.
@@ -66,9 +68,13 @@ switch (command) {
     const agent = data.agents.find(agent => agent.pane_id === args[0]);
     if (!agent) throw Error("No agent");
     const agent_status = data.busyReads > 0 ? "working" : data.status;
-    if (data.busyReads > 0) data.busyReads--;
+    if (data.busyReads > 0) {
+      data.busyReads--;
+      writeFileSync(state + ".working", "");
+    }
     result = { agent: { ...agent, agent_status, agent_session: agent.reportsNativeId && data.nativeId ? { agent: agent.agent, kind: "id", value: data.nativeId } : null } };
     if (data.replaceAfterGet) agent.name = "other-live-agent";
+    if (data.sessionAfterGet) data.nativeId = data.sessionAfterGet;
     break;
   }
   case "agent prompt": {
@@ -76,7 +82,13 @@ switch (command) {
     // Herdr accepts both bare pane IDs and names; a replacement keeps only the old pane ID.
     const target = data.agents.find(agent => agent.name === args[0] || agent.pane_id === args[0]);
     if (!target) throw Error("No bound agent");
+    if (!args[1].startsWith("/rename ") && data.promptBarrier) await fetch(data.promptBarrier);
     data.messages.push([target.pane_id, args[1]]);
+    if (data.disconnect) {
+      writeFileSync(state, JSON.stringify(data));
+      writeFileSync(state + ".disconnected", String(data.messages.length));
+      process.exit(1);
+    }
     if (args[1].startsWith("/rename ")) {
       if (target.agent !== "codex" || !data.renameNativeId) throw Error("Unexpected local rename");
       const pane = data.panes.find(pane => pane.pane_id === target.pane_id);
@@ -89,10 +101,12 @@ switch (command) {
     }
     break;
   }
-  case "pane process-info":
-    result = { process_info: { pane_id: option("--pane"), shell_pid: 7, foreground_process_group_id: 7,
-      foreground_processes: [{ pid: 7, name: "zsh" }] } };
+  case "pane process-info": {
+    const kind = data.shell ? null : data.agents.find(a => a.pane_id === option("--pane"))?.agent;
+    result = { process_info: { pane_id: option("--pane"), shell_pid: 7, foreground_process_group_id: kind ? 8 : 7,
+      foreground_processes: [{ pid: kind ? 8 : 7, name: kind ?? "zsh" }] } };
     break;
+  }
   case "pane run":
     data.paneRuns.push(args[1]);
     break;
@@ -108,7 +122,8 @@ type Data = {
   agents: {pane_id: string; name: string; agent: string; agent_status?: string;
     interactive_ready?: boolean; reportsNativeId?: boolean; agent_session?: {agent: string; kind: string; value: string}}[];
   launches: {kind: string; target: string; nativeArgs: string[]}[];
-  replaceAfterGet?: boolean; renameNativeId?: string; suppressResumeReport?: boolean;
+  replaceAfterGet?: boolean; sessionAfterGet?: string; renameNativeId?: string; suppressResumeReport?: boolean; shell?: boolean; disconnect?: boolean;
+  promptBarrier?: string;
   workspaces: { workspace_id: string; label: string }[];
   memory?: string[];
   nativeId: string | null; busyReads: number; status: string; messages: string[][]; paneRuns: string[];
@@ -284,6 +299,96 @@ test("Codex recovers the named conversation from its profile and resumes by exac
   expect(load().messages).toEqual([["p1", "/rename " + name], ["p2", "same conversation"]]);
 });
 
+test("a rejected Codex identification rename leaves the live pane usable for a turn", async () => {
+  const ref = reservation();
+  enableNamedCodex(ref.cwd);
+  patch({ renameNativeId: "" });
+  const client = adapter();
+
+  const ensured = await client.ensure(ref, signal, nop);
+
+  expect(ensured.nativeId).toBeUndefined();
+  await client.prompt(ensured, "first turn", signal);
+  expect(load().messages).toEqual([["p1", "first turn"]]);
+});
+
+test("cancellation during native prompt submission preserves the abort reason", async () => {
+  const client = adapter();
+  const ref = await client.ensure(reservation(), signal, nop);
+  const stop = new AbortController();
+  const reason = new DOMException("cancelled during native submission", "AbortError");
+  using barrier = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch() {
+      stop.abort(reason);
+      return new Response();
+    },
+  });
+  patch({ promptBarrier: barrier.url.href });
+
+  await expect(client.prompt(ref, "cancel this turn", stop.signal)).rejects.toBe(reason);
+});
+
+test.each([
+  ["cancellation", 200, undefined],
+  ["rejected admission", 409, RunnerError],
+  ["lost admission confirmation", 503, DeliveryAmbiguousError],
+] as const)("OMO prompt distinguishes %s from other submission outcomes", async (outcome, status, failure) => {
+  const ref = { ...reservation(), runner: "omo", paneId: "p1", nativeId } satisfies SessionRef;
+  const socketDir = join("/tmp", `ein-rpc-${process.getuid?.()}`);
+  mkdirSync(socketDir, { recursive: true, mode: 0o700 });
+  const socketName = createHash("sha256")
+    .update(JSON.stringify([dir, "runner-test", ref.id, ref.paneId])).digest("hex").slice(0, 32);
+  const socket = join(socketDir, socketName + ".sock");
+  const stop = new AbortController();
+  const reason = new DOMException("cancelled during OMO admission", "AbortError");
+  const bridge = Bun.serve({
+    unix: socket,
+    async fetch(request) {
+      await request.text();
+      if (outcome === "cancellation") stop.abort(reason);
+      return new Response(null, { status });
+    },
+  });
+  try {
+    const submission = adapter().prompt(ref, "example turn", stop.signal);
+    if (failure) await expect(submission).rejects.toBeInstanceOf(failure);
+    else await expect(submission).rejects.toBe(reason);
+  } finally {
+    await bridge.stop(true);
+    rmSync(socket, { force: true });
+  }
+});
+
+test.each(["gone", "moved"] as const)("ensure cannot restart a resend when its original pane is %s", async condition => {
+  const client = adapter();
+  const original = await client.ensure(reservation(), signal, nop);
+  const { panes, launches } = load();
+  const replacement = condition === "gone" ? [] : panes.map(pane => ({ ...pane, pane_id: "p2" }));
+  patch({ agents: [], panes: replacement, ...(condition === "gone" ? { tabs: [] } : {}) });
+
+  await expect(client.ensure({ ...original, requireLiveSession: true }, signal, nop))
+    .rejects.toBeInstanceOf(RunnerError);
+  expect(load().panes).toEqual(replacement);
+  expect(load().launches).toEqual(launches);
+});
+
+test("ensure cannot cold-resume a saved OMO conversation from a shell during resend", async () => {
+  const client = adapter();
+  const original = await client.ensure(reservation(), signal, nop);
+  const { tabs } = load();
+  const tab = tabs[0];
+  if (!tab) throw new Error("Missing reserved tab");
+  writeFileSync(join(dir, tab.label + ".jsonl"), JSON.stringify({
+    type: "session", id: nativeId, cwd: original.cwd,
+  }) + "\n");
+  patch({ agents: [], shell: true });
+  const resend = { ...original, runner: "omo", requireLiveSession: true } satisfies SessionRef;
+
+  await expect(client.ensure(resend, signal, nop)).rejects.toThrow("OMO bridge could not verify the session.");
+  expect(load().paneRuns).toEqual([]);
+});
+
 test("old Codex metadata cannot authorize a cold resume or its retry without a live identity report", async () => {
   const ref = reservation();
   enableNamedCodex(ref.cwd);
@@ -305,11 +410,42 @@ test("old Codex metadata cannot authorize a cold resume or its retry without a l
   expect(load().launches).toHaveLength(2);
 }, 8_000);
 
+test("a manual resend cannot use a matching disk index instead of a live Codex identity", async () => {
+  const ref = reservation();
+  enableNamedCodex(ref.cwd);
+  const client = adapter();
+  const original = await client.ensure(ref, signal, nop);
+  const messages = load().messages;
+  const resend = { ...original, requireLiveSession: true as const };
+  await expect(client.prompt(resend, "manual resend", signal)).rejects.toThrow("identity");
+  expect(load().messages).toEqual(messages);
+});
+
+test("a manual resend never types into a replacement native session with the same pane and agent name", async () => {
+  const client = adapter();
+  const original = await client.ensure(reservation(), signal, nop);
+  expect(original.nativeId).toBe(nativeId);
+  const replacement = crypto.randomUUID();
+  const resend = await client.ensure({ ...original, requireLiveSession: true }, signal, nop);
+  patch({ sessionAfterGet: replacement });
+  await expect(client.prompt(resend, "manual resend", signal)).rejects.toThrow();
+  expect(load().nativeId).toBe(replacement);
+  expect(load().messages).toEqual([]);
+});
+
 test("a new pane occupant cannot receive input if the old agent exits between verification and submit", async () => {
   const client = adapter();
   const ref = await client.ensure(reservation(), signal, nop);
   patch({ replaceAfterGet: true });
   await expect(client.prompt(ref, "belongs to first agent", signal)).rejects.toThrow();
+  expect(load().messages).toEqual([]);
+});
+
+test("a shell in the foreground receives nothing despite stale idle agent metadata", async () => {
+  const client = adapter();
+  const ref = await client.ensure(reservation(), signal, nop);
+  patch({ shell: true });
+  await expect(client.prompt(ref, "not a shell command", signal)).rejects.toThrow("foreground");
   expect(load().messages).toEqual([]);
 });
 
@@ -379,6 +515,46 @@ test("a working pane settles before one prompt with literal multiline content is
   await client.prompt(ref, message, signal);
   expect(load().busyReads).toBe(0);
   expect(load().messages).toEqual([["p1", message]]);
+});
+
+test("jobs queued for a working main pane drain in order after the old 30s deadline", async () => {
+  const client = adapter();
+  patch({ busyReads: 2, status: "done" });
+  const now = Date.now.bind(Date);
+  const clock = spyOn(Date, "now").mockImplementation(() => now() + (existsSync(dataFile + ".working") ? 31_000 : 0));
+  const h = createHarness(async (request, stop, update) => {
+    const ref = await client.ensure(request.session, stop, update);
+    await client.prompt(ref, `job ${request.jobId}`, stop);
+    return { kind: "reply", text: "ok" };
+  }, { runner: "codex" });
+  try {
+    h.send("first");
+    h.send("second");
+    await h.dispatcher.idle();
+    expect(load().messages).toEqual([["p1", "job 1"], ["p1", "job 2"]]);
+  } finally {
+    clock.mockRestore();
+    await h.close();
+  }
+});
+
+test("a disconnect after typing holds the shared session without appending the next job", async () => {
+  patch({ disconnect: true });
+  const now = Date.now.bind(Date);
+  const receipt = dataFile + ".disconnected";
+  const clock = spyOn(Date, "now").mockImplementation(() => now() + (existsSync(receipt) ? 60_000 * Number(readFileSync(receipt, "utf8")) : 0));
+  const h = createHarness(createRunTurn(adapter(), join(dir, "turns"), { timeoutMs: 30_000, readThread: async () => [] }), { runner: "codex" });
+  try {
+    h.send("first");
+    h.send("second");
+    await h.dispatcher.idle();
+    expect(h.state.jobs.get(1)).toMatchObject({ status: "held", reason: "DELIVERY-AMBIGUOUS" });
+    expect(h.state.jobs.get(2)?.status).toBe("queued");
+    expect(load().messages).toHaveLength(1);
+  } finally {
+    clock.mockRestore();
+    await h.close();
+  }
 });
 
 test("blocked, mismatched and cancelled sessions never receive a prompt", async () => {

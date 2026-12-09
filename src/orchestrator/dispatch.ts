@@ -1,15 +1,24 @@
 import type { Config, Runner } from "../config";
 import type { Job, JobQueue } from "./job-queue";
 import { SessionRouting, nonOwnerReply, role, type Target } from "./session-routing";
-import { AmbiguousWorkspaceError, RunnerError, type SessionRef } from "../herdr/runners";
+import { AmbiguousWorkspaceError, DeliveryAmbiguousError, RunnerError, type SessionRef } from "../herdr/runners";
 import { DispatchHold, turnResultSchema, type RunTurn } from "./turn-contract";
 import { TaskRunner } from "./task-runner";
 import { SessionLostError, TurnError, TurnLimitError } from "./turn-files";
 
 function holdReason(error: unknown, runner: Runner): string {
+  if (error instanceof DeliveryAmbiguousError) return error.message;
   if (error instanceof SessionLostError || error instanceof TurnLimitError) return error.message;
   if (error instanceof DispatchHold || error instanceof AmbiguousWorkspaceError) return error.message;
   if (error instanceof RunnerError) {
+    if (error.message === "The original pane and live native session are required for resend.")
+      return "원래 pane과 실행 중인 세션을 확인할 수 없습니다.";
+    if (error.message === "OMO bridge could not verify the session.")
+      return "예약한 pane의 OMO 브리지에서 세션을 확인할 수 없습니다.";
+    if (error.message === "OMO bridge rejected the prompt before admission.")
+      return "OMO 브리지가 세션 일치 여부나 준비 상태를 확인하지 못해 입력을 거부했습니다.";
+    if (error.message === "Cannot verify the foreground agent; no input sent.")
+      return "pane 전경에서 예약한 에이전트를 확인할 수 없어 입력하지 않았습니다.";
     for (const executable of [runner, "herdr"]) {
       if (error.message === `Missing executable on PATH: ${executable}.`) {
         return `Missing executable on PATH: ${executable}. Install it before resuming this session.`;
@@ -91,9 +100,9 @@ export class Dispatcher {
     this.wake();
   }
 
-  private hold(job: Job, reason: string): void {
+  private hold(job: Job, reason: string, detail?: string): void {
     this.options.queue.hold(job.id, job.attempt, reason);
-    this.options.onIssue?.(`Job ${job.id} is held. ${reason}`);
+    this.options.onIssue?.(`Job ${job.id} is held. ${reason}${detail ? `: ${detail}` : ""}`);
     this.changed();
   }
 
@@ -128,6 +137,7 @@ export class Dispatcher {
         const main = role(target.stage) === "main";
         if (!this.hasCapacity(main)) continue;
         const session = this.routing.reserve(job, target);
+        if (queue.hasAmbiguousDelivery(session.id)) continue;
         let active = job;
         if (!job.stage.startsWith("running/")) {
           const claimed = queue.advance(job.id, job.attempt, {
@@ -139,7 +149,8 @@ export class Dispatcher {
         } else if (job.sessionId !== session.id) {
           throw new DispatchHold("The interrupted turn has a different session reservation.");
         }
-        this.start(active, main, () => this.execute(active, target, session));
+        const bound = active.reason === `resend:${active.attempt}` ? { ...session, requireLiveSession: true as const } : session;
+        this.start(active, main, () => this.execute(active, target, bound));
       } catch (error) {
         if (!(error instanceof DispatchHold)) throw error;
         this.hold(job, error.message);
@@ -184,7 +195,11 @@ export class Dispatcher {
         }
       }, () => { threadDelivered = false; });
     } catch (error) {
-      if (!signal.aborted) this.hold(job, holdReason(error, session.runner));
+      if (!signal.aborted) {
+        const reason = holdReason(error, session.runner);
+        if (session.requireLiveSession && error instanceof RunnerError) this.hold(job, "DELIVERY-AMBIGUOUS", reason);
+        else this.hold(job, reason);
+      }
       return;
     }
     if (signal.aborted) return;

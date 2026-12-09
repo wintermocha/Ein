@@ -49,6 +49,8 @@ switch (command) {
     break;
   }
   case "agent get": output({ type: "agent_info", agent: snapshot.agents[0] }); break;
+  case "pane process-info": output({ process_info: { pane_id: pane.pane_id, shell_pid: 1,
+    foreground_process_group_id: 2, foreground_processes: [{ pid: 2, name: agent.agent }] } }); break;
   case "agent prompt": {
     const prompt = args.at(-1)!;
     const line = prompt.split("\n").find(item => item.startsWith("EIN_TURN "));

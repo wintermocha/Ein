@@ -84,7 +84,7 @@ sniffer memory human release --project folder-1 --id m-rule \
   --if-revision BLOB_REVISION --request-id release-rule-001
 ```
 
-`release`는 사람 작성 기억이나 `needs-human` 기억을 `by: agent`, `n: 0`으로 되돌려 다시 에이전트가 고칠 수 있게 합니다. 전역 기억은 `--project` 대신 `--global`을 씁니다. 에이전트 세션 환경변수가 있거나 표준 입력이 터미널이 아니면 두 명령 모두 거부합니다. 보호 규칙은 [STORAGE.md](STORAGE.md#작성-주체-보호와-승격)를 참고하세요.
+`release`는 사람 작성 기억이나 `needs-human` 기억을 `by: agent`, `n: 0`으로 되돌려 다시 에이전트가 고칠 수 있게 합니다. 전역 기억은 `--project` 대신 `--global`을 씁니다. 에이전트 세션 환경변수가 있거나 표준 입력이 터미널이 아니면 두 명령 모두 거부합니다. 이 검사는 실수 방지용이며 소유자 승인을 증명하지 않습니다. 보호 규칙은 [STORAGE.md](STORAGE.md#작성-주체-보호와-승격)를 참고하세요.
 
 ## 반복 교훈 후보
 

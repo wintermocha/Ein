@@ -63,13 +63,14 @@ jobs:
           pattern: macos-*
           merge-multiple: true
           path: dist
-      - name: Publish tested packages and installer
+      - name: Sign installer with both package digests
         env:
-          GH_TOKEN: ${{ github.token }}
+          EIN_RELEASE_SIGNING_KEY: ${{ secrets.EIN_RELEASE_SIGNING_KEY }}
           tag: ${{ needs.build.outputs.release_tag }}
         shell: bash
         run: |
           set -euo pipefail
+          : "${EIN_RELEASE_SIGNING_KEY:?EIN_RELEASE_SIGNING_KEY secret is required to sign a release}"
           arm=dist/ein-darwin-arm64.tar.gz
           intel=dist/ein-darwin-amd64.tar.gz
           arm_sum=$(sha256sum "$arm")
@@ -77,7 +78,18 @@ jobs:
           sed -e "s/@RELEASE_TAG@/$tag/g" \
               -e "s/@SHA256_ARM64@/${arm_sum%% *}/g" \
               -e "s/@SHA256_AMD64@/${intel_sum%% *}/g" scripts/install-release.sh > dist/install-release.sh
+          openssl dgst -sha256 -sign <(printf '%s\n' "$EIN_RELEASE_SIGNING_KEY") \
+            -out dist/install-release.sh.sig dist/install-release.sh
+          openssl dgst -sha256 -verify src/release-public-key.txt \
+            -signature dist/install-release.sh.sig dist/install-release.sh
 
+      - name: Publish tested packages and signed installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          tag: ${{ needs.build.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
           # Resume a partial draft on retry. A published release is already complete.
           if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
             [[ "$draft" == true ]] || exit 0
@@ -85,7 +97,8 @@ jobs:
             gh release create "$tag" --target "$GITHUB_SHA" --title "Ein $tag" \
               --draft --notes-file .github/release-notes.md
           fi
-          gh release upload "$tag" "$arm" "$intel" dist/install-release.sh --clobber
+          gh release upload "$tag" dist/ein-darwin-{arm64,amd64}.tar.gz \
+            dist/install-release.sh dist/install-release.sh.sig --clobber
 
           # A slower build or a retry of an older run must not roll back /latest.
           latest_tag=$(gh api graphql -f owner="$GITHUB_REPOSITORY_OWNER" -f name="${GITHUB_REPOSITORY#*/}" \

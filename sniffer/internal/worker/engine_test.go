@@ -222,6 +222,15 @@ func handlePending(t *testing.T, e *Engine, v host.Event) Response {
 	defer func() { e.Limits.WaitMillis = completionHookWaitMillis }()
 	return handleOK(t, e, v)
 }
+
+// observe records v without a hook budget or a recall, so a later assertion on
+// the recorded observation cannot depend on a budget ending before the record.
+func observe(t *testing.T, e *Engine, v host.Event) {
+	t.Helper()
+	if out, err := e.handle(context.Background(), v, false); err != nil || out.Status != "observed" {
+		t.Fatalf("event was not recorded: %+v, %v", out, err)
+	}
+}
 func waitSignal(t *testing.T, ch <-chan struct{}) {
 	t.Helper()
 	select {
@@ -480,6 +489,7 @@ func TestWorkerPendingAgentDrainsAtToolBoundaryAndObservesToolContext(t *testing
 	done := currentJobDone(t, f.e, prompt.ConversationID)
 	tool := f.toolEvent("tool-pending", `{"tool_name":"shell","tool_response":"deployment uses idempotency"}`)
 	tool.Query = "shell metadata must not replace the human query"
+	observe(t, f.e, tool)
 	if out := handlePending(t, f.e, tool); out.Status != "pending" || calls.Load() != 1 {
 		t.Fatalf("tool metadata replaced the running agent: %+v calls=%d", out, calls.Load())
 	}

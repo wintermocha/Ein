@@ -29,7 +29,7 @@ export async function historyCommand(args: string[], signal: AbortSignal) {
     return searchable(body).includes(needle);
   };
   let found = false;
-  for (const tool of ["codex", "claude"] as const) {
+  for (const tool of ["codex", "claude", "agy"] as const) {
     for (const item of await readHistory(tool, matches)) {
       if (!item.folder) continue;
       if (!membership.has(item.folder)) {

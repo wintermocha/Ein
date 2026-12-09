@@ -3,12 +3,11 @@ import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-async function runService(home: string, action: string, bootoutFailure = false) {
+async function runService(home: string, action: string, fixture: Record<string, string> = {}) {
   const child = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "service", action], {
     env: {
       HOME: home, PATH: home, EIN_CONFIG: "config & custom.json", EIN_HOME: "~/Ein Home",
-      EIN_TEST_UID: String(process.getuid?.()), EIN_TEST_BOOTOUT_FAILURE: bootoutFailure ? "1" : "0",
-      EIN_APP_TOKEN: "xapp-not-for-plist",
+      EIN_TEST_UID: String(process.getuid?.()), EIN_APP_TOKEN: "xapp-not-for-plist", ...fixture,
     },
     stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 3_000,
   });
@@ -16,16 +15,22 @@ async function runService(home: string, action: string, bootoutFailure = false) 
   return { code, out, err };
 }
 
-test.skipIf(process.platform !== "darwin" || process.getuid?.() === 0)(
+function installFakeLaunchctl(home: string) {
+  const executable = join(home, "launchctl");
+  copyFileSync(new URL("./fixtures/launchctl.sh", import.meta.url), executable);
+  chmodSync(executable, 0o700);
+}
+
+const serviceTest = test.skipIf(process.platform !== "darwin" || process.getuid?.() === 0);
+
+serviceTest(
   "service installs a login LaunchAgent, shows status and logs, restarts, and unloads before removal",
   async () => {
     const home = mkdtempSync(join(tmpdir(), "ein-launchd-&-"));
     const plist = join(home, "Library", "LaunchAgents", "com.wintermocha.ein.orchestrate.plist");
     const logs = join(home, "Library", "Logs", "ein");
     try {
-      const executable = join(home, "launchctl");
-      copyFileSync(new URL("./fixtures/launchctl.sh", import.meta.url), executable);
-      chmodSync(executable, 0o700);
+      installFakeLaunchctl(home);
       expect(await runService(home, "install")).toMatchObject({ code: 0, err: "" });
       const xml = readFileSync(plist, "utf8");
       expect(xml).toMatch(/<key>ProgramArguments<\/key><array><string>\/[^<]+<\/string>.*<string>orchestrate<\/string><\/array>/u);
@@ -49,13 +54,42 @@ test.skipIf(process.platform !== "darwin" || process.getuid?.() === 0)(
       expect(output.out).not.toContain("old output");
       expect(output.out).toContain("failed with [REDACTED]");
 
-      expect((await runService(home, "uninstall", true)).code).toBe(1);
+      expect((await runService(home, "uninstall", { EIN_TEST_BOOTOUT_EXIT: "5" })).code).toBe(1);
       expect(existsSync(plist)).toBe(true);
       expect(await runService(home, "uninstall")).toMatchObject({ code: 0, err: "" });
       expect(existsSync(plist)).toBe(false);
       expect((await runService(home, "status")).out).not.toContain("state = running");
       expect((await runService(home, "restart")).code).toBe(1);
       expect(existsSync(join(logs, "orchestrate.stdout.log"))).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+serviceTest(
+  "service retries after a failed bootstrap, treats an already unloaded service as stopped, and keeps log lines apart",
+  async () => {
+    const home = mkdtempSync(join(tmpdir(), "ein-launchd-edge-"));
+    const plist = join(home, "Library", "LaunchAgents", "com.wintermocha.ein.orchestrate.plist");
+    const logs = join(home, "Library", "Logs", "ein");
+    try {
+      installFakeLaunchctl(home);
+      const failed = await runService(home, "install", { EIN_TEST_BOOTSTRAP_EXIT: "5" });
+      expect(failed.code).toBe(1);
+      expect(failed.err).toContain("GUI 로그인");
+      expect(existsSync(plist)).toBe(false);
+      expect(await runService(home, "install")).toMatchObject({ code: 0, err: "" });
+
+      expect(await runService(home, "uninstall", { EIN_TEST_BOOTOUT_EXIT: "113" })).toMatchObject({ code: 0, err: "" });
+      expect(existsSync(plist)).toBe(false);
+
+      const stderrLog = join(logs, "orchestrate.stderr.log");
+      writeFileSync(join(logs, "orchestrate.stdout.log"), "y".repeat(70 * 1024));
+      writeFileSync(stderrLog, "stderr line\n");
+      const output = await runService(home, "logs");
+      expect(output.code).toBe(0);
+      expect(output.out).toContain(`yyyy\n==> ${stderrLog} <==\nstderr line\n`);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

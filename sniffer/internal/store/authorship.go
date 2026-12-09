@@ -75,14 +75,30 @@ func (w Writer) save(old model.Memory, exists bool, mem model.Memory) (model.Mem
 	if model.HashMemory(mem) != model.HashMemory(old) {
 		mem.N++
 	}
-	if w.Threshold > 0 && mem.N >= w.Threshold {
-		mem.Status = model.StatusNeedsHuman
-		return mem, true, nil
-	}
-	return mem, false, nil
+	mem, needsHuman := w.promoted(mem)
+	return mem, needsHuman, nil
 }
 
-// shared keeps a partial promotion from resetting the source's correction count.
+// promoted marks an agent memory needs-human once its count reaches the threshold.
+func (w Writer) promoted(mem model.Memory) (model.Memory, bool) {
+	if w.Threshold > 0 && mem.N >= w.Threshold {
+		mem.Status = model.StatusNeedsHuman
+		return mem, true
+	}
+	return mem, false
+}
+
+// remaining counts the rewritten source of a partial promotion as one
+// correction, so splitting a memory cannot change it outside the count.
+func (w Writer) remaining(old model.Memory) (model.Memory, bool) {
+	if w.Human {
+		return old, false
+	}
+	old.N++
+	return w.promoted(old)
+}
+
+// shared gives the new shared memory the source's count, so a split cannot reset it.
 func (w Writer) shared(old, mem model.Memory) (model.Memory, error) {
 	if w.Human {
 		return mem, nil

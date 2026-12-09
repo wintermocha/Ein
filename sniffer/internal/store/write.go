@@ -221,6 +221,10 @@ func (s *Store) Promote(ctx context.Context, id, target, expectedRevision, reque
 				return p, err
 			}
 			old.Body = strings.TrimSpace(partial.RemainingBody) + "\n\n공유 기억 참조: `" + shared.ID + "` (" + target + ")."
+			old, needsHuman := s.writer.remaining(old)
+			if needsHuman {
+				p.notice = needsHumanNotice(old)
+			}
 			remainingData, err := Render(old)
 			if err != nil {
 				return p, err

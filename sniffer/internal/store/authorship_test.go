@@ -154,21 +154,39 @@ func TestCorrectionCountCannotResetAndPromotesOnceAtThreshold(t *testing.T) {
 	expect(0, "")
 }
 
-func TestPartialPromotionKeepsCorrectionCount(t *testing.T) {
+func TestPartialPromotionCountsTheRewrittenSourceAsACorrection(t *testing.T) {
 	s := authorshipStore(t)
+	agent := s.As(Writer{Threshold: 3})
 	m := fixtureMemory("m-split", "project:alpha")
 	m.Key = ""
-	r := save(t, s, m, "new", "split-new")
-	m.Body = "교정된 본문\n공유할 문단"
-	r = save(t, s, m, r.Revision, "split-correct")
-	partial := &Partial{New: model.Memory{SchemaVersion: 1, ID: "m-split-shared", ScopeID: "group:payments", Description: "공유", Body: "공유할 문단"}, RemainingBody: "교정된 본문"}
-	if _, err := s.Promote(context.Background(), m.ID, "group:payments", r.Revision, "split-apply", partial, false); err != nil {
-		t.Fatal(err)
+	r := save(t, agent, m, "new", "split-new")
+	m.Body = "교정된 본문\n공유할 문단\n둘째 공유 문단"
+	r = save(t, agent, m, r.Revision, "split-correct")
+	split := func(id, body, remaining, req string) (Result, error) {
+		t.Helper()
+		partial := &Partial{New: model.Memory{SchemaVersion: 1, ID: id, ScopeID: "group:payments", Description: "공유 " + id, Body: body}, RemainingBody: remaining}
+		return agent.Promote(context.Background(), m.ID, "group:payments", r.Revision, req, partial, false)
 	}
-	snap := snapshot(t, s)
-	for _, id := range []string{m.ID, "m-split-shared"} {
-		if got, _ := findMemory(snap, id); got.N != 1 || got.By != model.ByAgent {
-			t.Fatalf("%s = by %q n %d, want agent n 1", id, got.By, got.N)
+	expect := func(id string, n int, status string) model.Memory {
+		t.Helper()
+		got, _ := findMemory(snapshot(t, s), id)
+		if got.N != n || got.Status != status || got.By != model.ByAgent {
+			t.Fatalf("%s = by %q n %d status %q, want agent n %d status %q", id, got.By, got.N, got.Status, n, status)
 		}
+		return got
+	}
+	first, err := split("m-split-shared", "공유할 문단", "교정된 본문\n둘째 공유 문단", "split-1")
+	if err != nil || first.NeedsHuman {
+		t.Fatalf("first split = %+v, %v", first, err)
+	}
+	expect("m-split-shared", 1, "")
+	r.Revision = expect(m.ID, 2, "").Revision
+	second, err := split("m-split-shared-2", "둘째 공유 문단", "다시 쓴 본문", "split-2")
+	if err != nil || !second.NeedsHuman || !strings.Contains(second.Notice, m.ID) {
+		t.Fatalf("threshold split = %+v, %v", second, err)
+	}
+	r.Revision = expect(m.ID, 3, model.StatusNeedsHuman).Revision
+	if _, err = split("m-split-shared-3", "다시 쓴", "본문", "split-3"); !errors.Is(err, errNeedsHuman) {
+		t.Fatalf("split after promotion error = %v", err)
 	}
 }

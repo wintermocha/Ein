@@ -293,7 +293,9 @@ describe("voice transcript cleanup", () => {
     try {
       process.env.TMPDIR = root;
       await expect(cleanupTranscript("원문 유지", {
-        kind: "command", argv: [process.execPath, "-e", "await Bun.sleep(30_000)"],
+        kind: "command",
+        // lint-ratchet: delay-fixture -- Keep the child alive until the cleanup deadline.
+        argv: [process.execPath, "-e", "await Bun.sleep(30_000)"],
       }, { timeoutMs: 50 })).rejects.toThrow("실행 시간이 초과");
       expect(await readdir(root)).toEqual([]);
     } finally {

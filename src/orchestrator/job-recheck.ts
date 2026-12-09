@@ -36,12 +36,12 @@ export async function recheckHeldDelivery(db: Database, config: Config, id: stri
       return;
     case "held":
       db.query(`UPDATE slack_deliveries SET reason = ?, cursor = NULL, dueAt = 0
-        WHERE id = ? AND status = 'held'`).run(result.reason, id);
+        WHERE id = ? AND status = 'held' AND terminal = 0`).run(result.reason, id);
       return;
     case "uncertain":
       db.transaction(() => {
         db.query(`UPDATE slack_deliveries SET reason = 'recheck_pending', cursor = ?, dueAt = ?
-          WHERE id = ? AND status = 'held'`).run(result.cursor ?? null, result.at, id);
+          WHERE id = ? AND status = 'held' AND terminal = 0`).run(result.cursor ?? null, result.at, id);
         if (result.readLimited) saveDeliveryLimit(db, row.threadTs === null ? "history" : "replies", result.at);
       }).immediate();
       return result.at;

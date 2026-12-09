@@ -206,7 +206,7 @@ export async function slackSessionCommand(configPath: string, args: string[], co
       `${einCommand} slack read RECEIPT                              에이전트에 도착한 요청 읽기`,
       `${einCommand} slack reply RECEIPT TEXT|--stdin                 원래 DM 또는 스레드에 답장`,
       `${einCommand} slack ask RECEIPT --stdin                        이모지 선택지 질문을 JSON으로 보내기`,
-      `${einCommand} slack recheck                                    보류된 선택지·검수 승인 질문의 게시 기록 확인`,
+      `${einCommand} slack recheck                                    보류된 선택지·검수 승인·이관 승인 질문의 게시 기록 확인`,
       `${einCommand} slack delegate RECEIPT --stdin [--main-session RUNNER MODEL]  Goal과 완료 조건을 JSON으로 위임`,
       `${einCommand} slack task status ID                             검수 근거와 발송 상태 확인`,
       `${einCommand} slack task cancel|pause|resume ID                위임 작업 취소·일시정지·재개`,

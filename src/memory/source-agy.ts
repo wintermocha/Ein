@@ -19,20 +19,16 @@ function workspace(uri: unknown): string | undefined {
 const record = z.record(z.string(), z.unknown());
 const textBlock = z.object({type: z.literal("text"), text: z.string().min(1)});
 
-function exportedMessages(raw: unknown, path: string, keep: (item: SourceItem) => void, location: {
-  readonly folder?: string | undefined;
-  readonly ref?: string;
-} = {}): void {
-  const { ref = "" } = location;
+function exportedMessages(raw: unknown, path: string, keep: (item: SourceItem) => void, folder?: string, ref = ""): void {
   if (Array.isArray(raw)) {
-    raw.forEach((row, i) => exportedMessages(row, path, keep, { folder: location.folder, ref: ref + "/" + i }));
+    raw.forEach((row, i) => exportedMessages(row, path, keep, folder, ref + "/" + i));
     return;
   }
   const row = record.safeParse(raw).data;
   if (!row) return;
-  const folder = workspace(row.cwd ?? row.workspaceUri ?? row.workspace_uri) ?? location.folder;
+  folder = workspace(row.cwd ?? row.workspaceUri ?? row.workspace_uri) ?? folder;
   if (Array.isArray(row.messages) && !row.role && !row.event) {
-    exportedMessages(row.messages, path, keep, { folder, ref: ref + "/messages" });
+    exportedMessages(row.messages, path, keep, folder, ref + "/messages");
     return;
   }
   const message = record.safeParse(row.message).data;
@@ -146,7 +142,7 @@ export async function readAgy(folders: readonly string[], mode: "all" | "convers
       exportedMessages(parseJson(await sourceText(path)), path, keepRequest);
     }
     for await (const path of sourceFiles(conversations, ".jsonl", true)) {
-      for await (const { row, line } of sourceRows(path)) exportedMessages(row, path, keepRequest, { ref: "line/" + line });
+      for await (const { row, line } of sourceRows(path)) exportedMessages(row, path, keepRequest, undefined, "line/" + line);
     }
   }
   if (mode === "conversation") return output;

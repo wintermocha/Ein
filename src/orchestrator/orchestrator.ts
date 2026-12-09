@@ -78,8 +78,9 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
       sender = runSender({
         queue, signal, botUser: config.botUser, botToken: options.botToken, onIssue, onSettled: wake,
         onIdle: () => {
+          const fired = queue.schedules.fireDue(Date.now(), config).length;
           const current = queue.dataVersion();
-          if (current !== observed) wake();
+          if (fired > 0 || current !== observed) wake();
           observed = current;
         },
       }).catch(() => { if (!signal.aborted) onFatal(); });

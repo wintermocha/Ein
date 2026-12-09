@@ -12,6 +12,7 @@ import { DispatchHold } from "./turn-contract";
 import { JobQuestions } from "./job-questions";
 import { JobVerification } from "./job-verification";
 import { JobCorrections } from "./job-corrections";
+import { ScheduleStore } from "./schedule-store";
 
 export type { DeliverySettlement, OutgoingDelivery } from "../slack/delivery-store";
 export type { Job, JobInput } from "./job-schema";
@@ -26,6 +27,7 @@ export class JobQueue extends DeliveryStore {
   readonly installationId: string;
   readonly corrections: JobCorrections;
   readonly verification: JobVerification;
+  readonly schedules: ScheduleStore;
   private readonly questions: JobQuestions;
   private choices?: ChoiceStore;
   private progress: ProgressStore | undefined;
@@ -37,6 +39,7 @@ export class JobQueue extends DeliveryStore {
     this.verification = new JobVerification(db, this, () => this.progress);
     this.questions = new JobQuestions(db, () => this.progress);
     this.corrections = new JobCorrections(db, () => this.progress);
+    this.schedules = new ScheduleStore(db);
     db.query("INSERT INTO installation (id, uuid) VALUES (1, ?) ON CONFLICT(id) DO NOTHING").run(randomUUID());
     this.installationId = db.query<{ uuid: string }, []>("SELECT uuid FROM installation WHERE id = 1").get()!.uuid;
   }

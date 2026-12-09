@@ -20,7 +20,8 @@ test("retention deletes only expired terminal history and keeps recovery anchors
   try {
     using db = new Database(path, { strict: true });
     const channels = ["CDONE", "CFRESH", "CRUNNING", "CHELD", "CWAITING", "CQUEUED", "CSENDING",
-      "CUNCERTAIN", "CCHECKING", "CUNSENT", "CATTACHED", "CACTIVITY", "CBOUNDARY", "DQUESTION", "CBOOKMARK"];
+      "CUNCERTAIN", "CCHECKING", "CUNSENT", "CATTACHED", "CACTIVITY", "CBOUNDARY", "DQUESTION", "CBOOKMARK",
+      "CVOICE", "CGRANT"];
     for (const channel of channels) {
       state.consume({ type: "message", bot_id: "BONE", user: "UBOT", channel, ts: root, text: "reply" }, policy);
     }
@@ -74,6 +75,19 @@ test("retention deletes only expired terminal history and keeps recovery anchors
     delivery("uncertain", "CUNCERTAIN", "uncertain");
     delivery("checking", "CCHECKING", "checking");
     state.inbox?.enqueue({ key: "attached", channel: "CATTACHED", threadTs: root, ts: root, text: "pending" });
+    // A follow-up held behind a pending voice input has no line yet but must still reach its thread.
+    db.query("INSERT INTO outbox (key, line, voiceBlocker, deferredInbound) VALUES (?, NULL, 1, '{}')")
+      .run(`m:CVOICE:${recent}`);
+    // A standing "always" grant must stay revocable from its approval post; a revoked one may expire.
+    const request = (id: string, channel: string, granted: boolean) => {
+      db.query(`INSERT INTO command_requests(id, task, attempt, revision, argv, reason, owner, project, cwd, decision)
+        VALUES (?, 'task', 1, 'rev', ?, 'reason', 'UOWNER', 'shop', '/project', 'always')`).run(id, JSON.stringify([id]));
+      if (granted) db.query(`INSERT INTO command_grants(owner, project, cwd, argv, source)
+        VALUES ('UOWNER', 'shop', '/project', ?, ?)`).run(JSON.stringify([id]), id);
+      delivery(`check-approval:${id}`, channel, "sent", root);
+    };
+    request("granted", "CGRANT", true);
+    request("revoked", "CDONE", false);
 
     state.pruneHistory(cutoff);
 
@@ -81,7 +95,7 @@ test("retention deletes only expired terminal history and keeps recovery anchors
       "CFRESH", "CHELD", "CQUEUED", "CRUNNING", "CUNSENT", "CWAITING", "DQUESTION",
     ]);
     expect(db.query("SELECT id FROM slack_deliveries WHERE id NOT LIKE '[%' ORDER BY id").values().flat()).toEqual([
-      "bookmarked-post", "checking", "dm-question", "fresh-sent", "held", "queued", "sending", "uncertain", "waiting-question",
+      "bookmarked-post", "check-approval:granted", "checking", "dm-question", "fresh-sent", "held", "queued", "sending", "uncertain", "waiting-question",
     ]);
     expect(db.query("SELECT status FROM slack_deliveries WHERE conversation = 'CUNSENT'").values().flat()).toEqual(["queued"]);
     const retained = channels.filter(channel => channel !== "CDONE" && channel !== "CFRESH").sort();

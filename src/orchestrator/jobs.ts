@@ -12,10 +12,12 @@ import { checkReceiverIdentity, hasPrivateStateFile, StateError } from "../state
 const usage = `사용법: ${einCommand} jobs | jobs show|recheck <작업 번호> | jobs drop|resend <작업 번호> <시도> --pane-cleared`;
 const positiveId = (value?: string) => value && /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
 const recentLimit = 20;
+const canResend = "s.runner = 'omo' AND s.nativeId IS NOT NULL AND s.paneId IS NOT NULL";
 
 type StoredJob = Pick<Job, "id" | "project" | "status" | "stage" | "attempt" | "reason" | "sessionId" |
   "conversation" | "key" | "channel" | "threadTs"> & {
   paneId: string | null;
+  canResend: number;
   installationId: string;
   questionDelivery: string | null;
   hasAnswer: number;
@@ -52,7 +54,7 @@ function readJobs(db: Database, config: Config, id?: number): InspectedJob[] {
     if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jobs'").get()) return [];
     const select = `SELECT j.id, j.project, j.status, j.stage, j.attempt, j.reason, j.sessionId,
       j.conversation, j.key, j.channel, j.threadTs, j.questionDelivery, j.answer IS NOT NULL AS hasAnswer,
-      s.paneId, i.uuid AS installationId
+      s.paneId, (${canResend}) AS canResend, i.uuid AS installationId
       FROM jobs j JOIN installation i ON i.id = 1 LEFT JOIN job_sessions s ON s.id = j.sessionId`;
     const jobs = id === undefined
       ? db.query<StoredJob, [number]>(select + " ORDER BY j.id DESC LIMIT ?").all(recentLimit)
@@ -109,7 +111,8 @@ function details(job: InspectedJob): string {
     if (job.reason === "DELIVERY-AMBIGUOUS") lines.push(
       "원래 작업이 실행됐는지 확인하고 pane에 남은 초안을 지우세요. 자동으로 Enter를 보내지 않습니다.",
       `폐기: ${einCommand} jobs drop ${job.id} ${job.attempt} --pane-cleared`,
-      `새 시도로 재전송: ${einCommand} jobs resend ${job.id} ${job.attempt} --pane-cleared`);
+      job.canResend ? `새 시도로 재전송: ${einCommand} jobs resend ${job.id} ${job.attempt} --pane-cleared` :
+        "원래 pane과 native 세션에 입력을 묶을 수 없어 재전송하지 않습니다.");
   } else if (delivery?.status === "held") {
     lines.push(`보류 사유: ${delivery.reason ?? "기록 없음"}`,
       "확인할 곳: 위 Slack 대화에서 실제 게시 여부와 봇의 채널 접근 및 기록 조회 권한을 확인하세요.");
@@ -154,9 +157,9 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
           const changed = db.query<{ key: string }, [string, string | null, number, number, number, number]>(`UPDATE jobs SET status = ?, reason = ?, attempt = attempt + ?
           WHERE id = ? AND attempt = ? AND status = 'held' AND reason = 'DELIVERY-AMBIGUOUS'
           AND stage LIKE 'running/%' AND (? = 0 OR EXISTS (
-            SELECT 1 FROM job_sessions s WHERE s.id = jobs.sessionId AND s.nativeId IS NOT NULL)) RETURNING key`)
+            SELECT 1 FROM job_sessions s WHERE s.id = jobs.sessionId AND ${canResend})) RETURNING key`)
             .get(resend ? "active" : "done", resend ? `resend:${attempt + 1}` : null, Number(resend), id, attempt, Number(resend));
-          if (!changed) throw new SetupError("해당 보류 시도를 찾을 수 없거나 원래 세션 ID가 없어 재전송할 수 없습니다.");
+          if (!changed) throw new SetupError("해당 보류 시도를 찾을 수 없거나 원래 pane과 native 세션에 입력을 묶을 수 없습니다.");
           if (!resend) new JobCorrections(db, () => undefined).finishJob(id, attempt);
           transitionProgress(db, "job:" + changed.key, resend ? { phase: "running" } : { phase: "completed", detail: "운영자 폐기" });
         }).immediate();

@@ -429,6 +429,8 @@ export class HerdrRunner {
   }
 
   private async submitNative(ref: SessionRef, input: string, signal: AbortSignal) {
+    // Neither a pane ID nor an agent name pins the native session at the terminal write.
+    if (ref.requireLiveSession) throw new RunnerError("herdr cannot condition input on the original native session.");
     await this.verifyForeground(ref, signal);
     try { await this.call(["agent", "prompt", this.labelFor(ref.id), input], signal, this.namespaceFor(ref.id)); }
     catch { throw new DeliveryAmbiguousError(); }

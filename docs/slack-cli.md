@@ -246,7 +246,9 @@ Slack 답장이 늦어지면 다른 터미널에서 같은 `EIN_CONFIG`로 `ein 
 
 **`DELIVERY-AMBIGUOUS`**는 Slack 게시가 아니라 에이전트 입력의 수락 여부를 확인하지 못했다는 뜻이다. 결과를 기다리는 동안에는 같은 시도를 다시 보내지 않는다. 결과 없이 보류되면 같은 세션의 다음 작업도 기다린다. `ein jobs show 42`에서 pane과 시도 번호를 확인한 뒤, 원래 작업이 이미 실행됐는지 확인하고 남은 입력을 **제출하지 말고 지운다**. 화면 기록과 미제출 입력을 구분할 수 없어 Ein은 Enter를 자동으로 누르지 않는다.
 
-예를 들어 보류된 시도가 3이면 `ein jobs drop 42 3 --pane-cleared`로 폐기한다. 실행되지 않았음을 확인한 경우에만 `ein jobs resend 42 3 --pane-cleared`로 새 시도를 요청한다. 원래 native 세션 ID가 기록되지 않았으면 재전송할 수 없다. 재전송은 수신기가 원래 세션을 확인한 뒤 수행한다. `--pane-cleared`는 입력을 지우는 옵션이 아니라 운영자가 직접 확인했다는 표시다.
+예를 들어 보류된 시도가 3이면 `ein jobs drop 42 3 --pane-cleared`로 폐기한다. `--pane-cleared`는 입력을 지우는 옵션이 아니라 운영자가 직접 확인했다는 표시다.
+
+Codex와 Claude는 `ein jobs resend`를 실행해도 입력하지 않고 **원래 시도를 보류**한다. herdr의 `agent prompt`에는 입력 시점의 native 세션 ID를 조건으로 지정할 수 없고, 같은 pane ID에도 다른 세션이 들어올 수 있기 때문이다. OMO는 예약한 pane의 브리지가 같은 프로세스에서 입력 요청의 native 세션 ID를 확인한다. 원래 작업이 실행되지 않았음을 확인했고 OMO pane과 native 세션 ID가 기록되어 있을 때만 `ein jobs resend 42 3 --pane-cleared`로 새 시도를 요청한다.
 
 진행 중인 작업을 보려면 다른 터미널에서 `herdr session attach ein`을 실행한다. `ein setup --status`에 표시된 워크스페이스를 고르면 메인 세션과 Slack 대화·프로젝트 세션이 각각 탭으로 열린다. 새 탭이 생겨도 보고 있던 탭의 포커스는 유지된다. Codex와 Claude Code 탭에는 대화형 CLI가, OMO 탭에는 응답과 도구 실행 상황이 표시된다.
 

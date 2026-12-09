@@ -1,13 +1,15 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { z } from "zod";
 import { SetupError } from "../config";
 import { askSetup } from "./prompt";
 import { snifferEnvironment } from "../memory/sniffer";
 
 const slug = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const snifferMaxBuffer = 8 * 1024 * 1024;
 const inspection = z.object({
   root: z.string(), folderId: z.string().regex(slug), projectId: z.string(),
   bound: z.boolean(), projects: z.array(z.string()), groups: z.array(z.string()),
@@ -18,14 +20,41 @@ export function hasMemoryEngine(): boolean {
   return existsSync(join(snifferEnvironment().EIN_HOME, "bin", "sniffer"));
 }
 
-export function snifferJSON(args: string[], cwd = process.cwd(), input?: string): unknown {
+function snifferCommand() {
   const env = snifferEnvironment();
-  const result = spawnSync(join(env.EIN_HOME, "bin", "sniffer"), args, {
-    cwd, env: { ...process.env, ...env }, encoding: "utf8", input, maxBuffer: 8 * 1024 * 1024,
+  return { file: join(env.EIN_HOME, "bin", "sniffer"), env: { ...process.env, ...env } };
+}
+
+export function snifferJSON(args: string[], cwd = process.cwd(), input?: string): unknown {
+  const { file, env } = snifferCommand();
+  const result = spawnSync(file, args, {
+    cwd, env, encoding: "utf8", input, maxBuffer: snifferMaxBuffer,
   });
   if (result.error) throw new SetupError(`기억 엔진을 실행할 수 없습니다. Ein 설치와 폴더를 확인하세요. (${result.error.message})`);
   if (result.status !== 0) throw new SetupError(result.stderr.trim() || "기억 엔진 명령이 중단됐습니다.");
   return JSON.parse(result.stdout);
+}
+
+export async function snifferJSONWithin(args: string[], timeout: number, signal?: AbortSignal): Promise<unknown> {
+  signal?.throwIfAborted();
+  const { file, env } = snifferCommand();
+  const run = promisify(execFile)(file, args, { env, timeout, killSignal: "SIGKILL", maxBuffer: snifferMaxBuffer });
+  // Cancellation kills Sniffer here so the call settles only after it exits, then rethrows the abort reason.
+  const cancel = () => run.child.kill("SIGKILL");
+  signal?.addEventListener("abort", cancel, { once: true });
+  const { stdout } = await run.catch((error: unknown) => {
+    signal?.throwIfAborted();
+    if (!(error instanceof Error)) throw error;
+    const stderr = "stderr" in error && typeof error.stderr === "string" ? error.stderr.trim() : "";
+    if ("code" in error && typeof error.code === "number") {
+      throw new SetupError(stderr || "기억 엔진 명령이 중단됐습니다.");
+    }
+    if ("killed" in error && error.killed && !("code" in error && typeof error.code === "string")) {
+      throw new SetupError("기억 엔진이 제한 시간 안에 응답하지 않았습니다.");
+    }
+    throw new SetupError("기억 엔진을 실행할 수 없습니다. Ein 설치와 폴더를 확인하세요.");
+  }).finally(() => signal?.removeEventListener("abort", cancel));
+  return JSON.parse(stdout);
 }
 
 export function directory(value: string): string | undefined {
@@ -51,6 +80,12 @@ function folderArgs(action: string, path: string, exact: boolean, project?: stri
 
 export function inspectFolder(path: string, exact: boolean, project?: string, group?: string): FolderPlan {
   return { ...inspection.parse(snifferJSON(folderArgs("inspect", path, exact, project, group))), exact };
+}
+
+// For lookups on an interactive path: the call ends at the time budget or on cancellation.
+export async function inspectFolderWithin(path: string, signal: AbortSignal, timeout: number): Promise<FolderPlan> {
+  const result = await snifferJSONWithin(folderArgs("inspect", path, false), timeout, signal);
+  return { ...inspection.parse(result), exact: false };
 }
 
 export function bindFolder(plan: FolderPlan): void {

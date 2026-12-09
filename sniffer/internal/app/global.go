@@ -10,11 +10,45 @@ import (
 	"ein.local/sniffer/internal/model"
 )
 
+var errRecoverNeedsOperator = errors.New("memory recover requires a standalone operator session")
+
+var boundSessionEnv = []string{expectedProjectEnv, delegationEnv, "EIN_SNIFFER_ROLE", "EIN_SNIFFER_RUN_ID"}
+
+func standaloneOperator() bool {
+	for _, name := range boundSessionEnv {
+		if os.Getenv(name) != "" {
+			return false
+		}
+	}
+	return true
+}
+
 func globalOperator(project string) error {
-	if project != "" || os.Getenv(expectedProjectEnv) != "" || os.Getenv(delegationEnv) != "" || os.Getenv("EIN_SNIFFER_ROLE") != "" || os.Getenv("EIN_SNIFFER_RUN_ID") != "" {
+	if project != "" || !standaloneOperator() {
 		return errors.New("--global requires a standalone operator without --project")
 	}
 	return nil
+}
+
+// Transaction journals are store-wide, so a request ID never lets a bound
+// session read or roll back a write that belongs to another project.
+func (a app) recoverMemory(ctx context.Context, args []string) error {
+	if !standaloneOperator() {
+		return errRecoverNeedsOperator
+	}
+	f := a.flags("memory recover")
+	req := f.String("request-id", "", "transaction ID")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if err := required("--request-id", *req); err != nil {
+		return err
+	}
+	result, err := a.st().Recover(ctx, *req)
+	if err != nil {
+		return err
+	}
+	return a.json(result)
 }
 
 func (a app) listGlobal(scope string) error {

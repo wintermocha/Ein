@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, selectVerifier, sessionModel } from "../src/config";
@@ -172,4 +172,42 @@ test("task-wide budgets default to null and apply independently", () => {
   expect(config({ taskVerification: { enabled: true, maxTokens: 8000 } }).taskVerification)
     .toMatchObject({ maxMinutes: null, maxTokens: 8000 });
   expect(() => config({ taskVerification: { enabled: true, maxMinutes: -1 } })).toThrow();
+});
+
+function writeToken(path: string, mode: number) {
+  writeFileSync(path, "xoxb-file-token\n");
+  chmodSync(path, mode);
+  return path;
+}
+
+function readBotToken(file: string, env: Record<string, string> = {}) {
+  const child = Bun.spawnSync([
+    process.execPath, "--no-env-file", "-e",
+    'import {TokenFileError,token} from "./src/config";' +
+    'try { console.log(token("bot", process.argv[1])) }' +
+    'catch(e) { console.error(e instanceof TokenFileError ? "rejected" : "unexpected", e.message); process.exitCode=1 }',
+    file,
+  ], { env: { PATH: folder, ...env }, timeout: 2_000 });
+  return { code: child.exitCode, out: child.stdout.toString().trim(), err: child.stderr.toString().trim() };
+}
+
+test.each([
+  { name: "a private token file", mode: 0o600, env: {}, expected: "xoxb-file-token" },
+  { name: "the environment over an exposed token file", mode: 0o644, env: { EIN_BOT_TOKEN: "xoxb-env-token" }, expected: "xoxb-env-token" },
+])("Slack token loading uses $name", ({ mode, env, expected }) => {
+  expect(readBotToken(writeToken(join(folder, "bot-token"), mode), env)).toEqual({ code: 0, out: expected, err: "" });
+});
+
+test.each([
+  ["readable by other users", (path: string) => { writeToken(path, 0o644); }],
+  ["a symlink to a private token", (path: string) => { symlinkSync(writeToken(`${path}.target`, 0o600), path); }],
+  ["a second hard link to a private token", (path: string) => { linkSync(writeToken(`${path}.target`, 0o600), path); }],
+  ["a FIFO", (path: string) => { expect(Bun.spawnSync(["mkfifo", path]).exitCode).toBe(0); }],
+])("Slack token loading rejects a token file that is %s before reading it", (_case, create) => {
+  const path = join(folder, "bot-token");
+  create(path);
+  const result = readBotToken(path);
+  expect(result.code).toBe(1);
+  expect(result.err).toStartWith("rejected");
+  expect(result.err).not.toContain("xoxb-");
 });

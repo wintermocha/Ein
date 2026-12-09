@@ -50,7 +50,8 @@ async function configuredMemory(file: string, folder?: string) {
   return dir;
 }
 
-export async function readClaude(folders: readonly string[], mode: "all" | "conversation" = "all"): Promise<SourceItem[]> {
+export async function readClaude(folders: readonly string[], mode: "all" | "conversation" = "all",
+  matches = (_body: string) => true): Promise<SourceItem[]> {
   const home = claudeHome();
   const roots = new Set(folders.filter(path => absoluteFolder(path)));
   let items: SourceItem[] = [];
@@ -89,7 +90,7 @@ export async function readClaude(folders: readonly string[], mode: "all" | "conv
         if (!message || (Array.isArray(message.content) && message.content.some(part => part.type === "tool_result"))) continue;
         const body = typeof message.content === "string" ? requestText(message.content) :
           requestParts(message.content.flatMap(part => part.type === "text" && part.text ? [part.text] : []));
-        if (!body) continue;
+        if (!body || !matches(body)) continue;
         items.push({ tool: "claude", kind: "conversation", ...(cwd && { folder: cwd }), sessionId: session, source: file + "#" + line, body });
       }
     }
@@ -103,7 +104,7 @@ export async function readClaude(folders: readonly string[], mode: "all" | "conv
     // The displayed journal text can omit the actual pasted input.
     if (row.pastedContents && typeof row.pastedContents === "object" && Object.keys(row.pastedContents).length) continue;
     const body = requestText(row.display);
-    if (body && !/^\s*\/\S|\[Pasted text #\d+/.test(body)) items.push({ tool: "claude", kind: "conversation", ...(folder && { folder }),
+    if (body && !/^\s*\/\S|\[Pasted text #\d+/.test(body) && matches(body)) items.push({ tool: "claude", kind: "conversation", ...(folder && { folder }),
       ...(sessionId && { sessionId }), source: join(home, "history.jsonl") + "#" + line, body });
   }
   items = sessionFolders.locate(items);

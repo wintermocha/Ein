@@ -3,6 +3,7 @@ import { lstat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
+import { requestParts } from "./history-request-text";
 import { absoluteFolder, memoryItem, sourceEntries, sourceFiles, sourceRows, sourceText, userHome, userText, type SourceItem } from "./sources";
 
 function parseJson(text: string): unknown {
@@ -16,7 +17,7 @@ function workspace(uri: unknown): string | undefined {
 }
 
 const record = z.record(z.string(), z.unknown());
-const textBlock = z.object({type: z.literal("text"), text: z.string()});
+const textBlock = z.object({type: z.literal("text"), text: z.string().min(1)});
 
 function exportedMessages(raw: unknown, path: string, output: SourceItem[], folder?: string, ref = ""): void {
   if (Array.isArray(raw)) {
@@ -34,10 +35,9 @@ function exportedMessages(raw: unknown, path: string, output: SourceItem[], fold
   const roles = [row.role, row.event, row.type, message?.role].filter(role => role !== undefined);
   if (!roles.length || !roles.every(role => role === "user")) return;
   const content = message?.content ?? row.content ?? row.text;
-  const body = Array.isArray(content)
-    ? content.flatMap(block => textBlock.safeParse(block).data?.text ?? []).join("\n")
-    : content;
-  const input = userText(body);
+  const input = userText(Array.isArray(content)
+    ? requestParts(content.flatMap(block => textBlock.safeParse(block).data?.text ?? []))
+    : content);
   if (input) output.push({
     tool: "agy", kind: "conversation", body: input, source: path + "#" + ref, ...(folder && { folder })
   });

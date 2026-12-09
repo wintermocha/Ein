@@ -41,9 +41,13 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
+// A developer running the suite inside a Herdr pane must not leak that session (or its herdr binary)
+// into the fixture; each test injects the Herdr values it needs.
+const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("HERDR_")));
+
 async function runVoice(args: string[], env: NodeJS.ProcessEnv = {}) {
   const child = Bun.spawn([process.execPath, "src/cli.ts", "cue", ...args], {
-    env: { ...process.env, PATH: folder + ":" + process.env.PATH, FIXTURE: folder,
+    env: { ...hostEnv, PATH: folder + ":" + process.env.PATH, FIXTURE: folder,
       EIN_CONFIG: join(folder, "no-slack.json"), ...env },
     stdout: "pipe", stderr: "pipe", stdin: "ignore",
   });
@@ -87,8 +91,12 @@ test("F8 keeps the cleaned insertion as a draft and passes only the original pan
     stt: { kind: "command", argv: [executable("stt", 'console.log("아인 큐를 수정해 줘.");')] },
     cleanup: { kind: "command", argv: [cleanup] },
   }));
+  // F8 records only after a saved approval.
+  const home = join(folder, "ein");
+  mkdirSync(join(home, "voice"), { recursive: true });
+  writeFileSync(join(home, "voice", "activation"), "enabled\n");
   const result = await runVoice(["record", "--config", config, "--active-pane"], {
-    HOME: folder, HERDR_ACTIVE_PANE_ID: "w2:p1", HERDR_SOCKET_PATH: join(folder, "test.sock"),
+    HOME: folder, EIN_HOME: home, HERDR_ACTIVE_PANE_ID: "w2:p1", HERDR_SOCKET_PATH: join(folder, "test.sock"),
   });
   expect(result.code).toBe(0);
   const context = readFileSync(join(folder, "context"), "utf8");

@@ -27,6 +27,15 @@ function start(inbox: AttachedInbox, key: string, cwd = "/project", user = "UOWN
   return task;
 }
 
+test("a saved checkpoint keeps the unavailable-memory marker for the resumed review", () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const task = start(inbox, "memory-unavailable");
+  const unavailable: CommandCheckpoint = { ...saved, memoryUnavailable: true };
+  expect(inbox.tasks.commandApprovals.authorize(task, [check], unavailable)).toBe("waiting");
+  expect(inbox.tasks.commandApprovals.resume(task)).toEqual(unavailable);
+});
+
 test("only a later owner message in the approval conversation resumes the saved attempt, including after restart", () => {
   const dir = mkdtempSync(join(tmpdir(), "ein-check-resume-"));
   const open = () => new ReceiverState(join(dir, "state.sqlite"), "TTEAM", "UBOT", { session: "lead" });

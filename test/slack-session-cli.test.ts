@@ -58,6 +58,20 @@ test("offline slack recheck confirms only the selected session and defers review
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
+test("slack delegate names the specification byte limit before contacting the session", async () => {
+  const { folder, run } = sessionFixture();
+  try {
+    const longest = "가".repeat(4000);
+    const delegate = (spec: object) => run(["slack", "delegate", crypto.randomUUID(), "--stdin"], JSON.stringify(spec));
+    const oversized = await delegate({ goal: longest, criteria: Array(6).fill(longest) });
+    expect(oversized.code).toBe(1);
+    expect(oversized.err).toContain("64 KiB");
+    const incomplete = await delegate({ goal: "Check" });
+    expect(incomplete.code).toBe(1);
+    expect(incomplete.err).toContain("checks 또는 criteria");
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
 test("slack recheck on a running connection resumes a held review and the final reply closes its original delivery", async () => {
   const { folder, connect, success } = sessionFixture();
   let receiver: ReturnType<typeof connect> | undefined;

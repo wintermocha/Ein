@@ -72,9 +72,10 @@ export class DeliveryStore {
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`).run(id, conversation, channel, threadTs, text, Date.now());
   }
 
-  claimDelivery(nowMs: number): OutgoingDelivery | null {
+  /** idPrefix limits a sender that owns only one kind of delivery. Earlier rows in a thread still go first. */
+  claimDelivery(nowMs: number, idPrefix = ""): OutgoingDelivery | null {
     return this.#db.transaction(() => {
-      const row = this.#db.query<Omit<OutgoingDelivery, "cursor"> & { cursor: string | null }, [number, number]>(`
+      const row = this.#db.query<Omit<OutgoingDelivery, "cursor"> & { cursor: string | null }, [number, number, string, string]>(`
         SELECT id, channel, threadTs, text, createdAt, cursor,
           CASE d.status WHEN 'queued' THEN 'send' ELSE 'reconcile' END AS mode
         FROM slack_deliveries AS d
@@ -89,8 +90,9 @@ export class DeliveryStore {
             WHERE earlier.status != 'sent' AND earlier.terminal = 0 AND earlier.channel = d.channel
               AND earlier.threadTs IS d.threadTs AND earlier.seq < d.seq
           )
+          AND substr(d.id, 1, length(?)) = ?
         ORDER BY d.seq LIMIT 1
-      `).get(nowMs, nowMs);
+      `).get(nowMs, nowMs, idPrefix, idPrefix);
       if (!row) return null;
       this.#db.query("UPDATE slack_deliveries SET status = ? WHERE id = ?")
         .run(row.mode === "send" ? "sending" : "checking", row.id);

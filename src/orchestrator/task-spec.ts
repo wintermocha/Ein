@@ -13,10 +13,17 @@ const fields = z.strictObject({
 });
 const checksComplete = (s: z.infer<typeof fields>) =>
   s.checks.length + s.criteria.length > 0 && (!s.memoryQuery || s.criteria.length > 0);
+// One UTF-8 budget for the whole specification keeps every valid assign inside the 256 KiB turn file,
+// even when the writer escapes each non-ASCII character as \uXXXX (at most three times its UTF-8 size).
+export const TASK_SPEC_MAX_BYTES = 64 * 1024;
+export const taskSpecTooLarge = `The task specification exceeds ${TASK_SPEC_MAX_BYTES / 1024} KiB of UTF-8 JSON.`;
+const withinBudget = (spec: object) => Buffer.byteLength(JSON.stringify(spec)) <= TASK_SPEC_MAX_BYTES;
 export const projectTask = fields.omit({ project: true }).extend({
   mode: z.enum(["read", "write"]).default("read"), checks: z.array(fileCheck).max(20).default([]),
-}).refine(checksComplete);
-export const taskSpec = fields.extend(taskBudgetFields).refine(s => checksComplete(s) && (!s.memoryQuery || s.project !== undefined));
+}).refine(checksComplete).refine(withinBudget, { message: taskSpecTooLarge });
+/** Rows already accepted keep the contract they were stored under, so the budget cannot strand them in the queue. */
+export const storedTaskSpec = fields.extend(taskBudgetFields).refine(s => checksComplete(s) && (!s.memoryQuery || s.project !== undefined));
+export const taskSpec = storedTaskSpec.refine(withinBudget, { message: taskSpecTooLarge });
 export type TaskSpec = z.infer<typeof taskSpec>;
 
 export const submission = z.strictObject({

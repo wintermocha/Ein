@@ -119,7 +119,10 @@ func (b projectBinding) resolve(c config.Config) (string, error) {
 	return c.Resolve("", id)
 }
 
-func (a app) projectSnapshot(ctx context.Context, b projectBinding) (model.Snapshot, error) {
+// projectSnapshot never changes the memory store unless register is set. Only explicit
+// writes register an Ein project's scope (initializing the store if needed); reads view
+// an unregistered project directly under global.
+func (a app) projectSnapshot(ctx context.Context, b projectBinding, register bool) (model.Snapshot, error) {
 	c, err := config.Load(a.paths)
 	if err != nil {
 		return model.Snapshot{}, err
@@ -128,10 +131,14 @@ func (a app) projectSnapshot(ctx context.Context, b projectBinding) (model.Snaps
 		return model.Snapshot{}, err
 	}
 	var snap model.Snapshot
-	if c.EinProject(b.id) && os.Getenv("EIN_SNIFFER_ROLE") != "memory-agent" {
-		snap, err = a.st().EinProjectSnapshot(ctx, b.id)
-	} else {
+	switch {
+	case !c.EinProject(b.id):
 		snap, err = a.st().Snapshot(ctx)
+	case register && os.Getenv("EIN_SNIFFER_ROLE") != "memory-agent":
+		snap, err = a.st().EinProjectSnapshot(ctx, b.id)
+	default:
+		// The memory agent never registers, but reads the same view as the session it serves.
+		snap, err = a.st().EinProjectView(ctx, b.id)
 	}
 	if err != nil {
 		return snap, err

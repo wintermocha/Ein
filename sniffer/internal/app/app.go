@@ -215,7 +215,7 @@ func (a app) memory(args []string) error {
 			return err
 		}
 		pid := binding.id
-		snap, err := a.projectSnapshot(ctx, binding)
+		snap, err := a.projectSnapshot(ctx, binding, false)
 		if err != nil {
 			return err
 		}
@@ -292,7 +292,7 @@ func (a app) memory(args []string) error {
 			if err != nil {
 				return err
 			}
-			snap, err := a.projectSnapshot(ctx, binding)
+			snap, err := a.projectSnapshot(ctx, binding, true)
 			if err != nil {
 				return err
 			}
@@ -341,7 +341,8 @@ func (a app) memory(args []string) error {
 			}
 		}
 		pid := binding.id
-		snap, err := a.projectSnapshot(ctx, binding)
+		// A dry run previews without initializing the store or registering the project.
+		snap, err := a.projectSnapshot(ctx, binding, *apply)
 		if err != nil {
 			return err
 		}
@@ -357,19 +358,7 @@ func (a app) memory(args []string) error {
 		}
 		return a.json(result)
 	case "recover":
-		f := a.flags("memory recover")
-		req := f.String("request-id", "", "transaction ID")
-		if err := parse(f, args[1:]); err != nil {
-			return err
-		}
-		if err := required("--request-id", *req); err != nil {
-			return err
-		}
-		result, err := s.Recover(ctx, *req)
-		if err != nil {
-			return err
-		}
-		return a.json(result)
+		return a.recoverMemory(ctx, args[1:])
 	case "recall":
 		return a.recall(args[1:])
 	}

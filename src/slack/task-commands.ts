@@ -56,7 +56,12 @@ export class TaskCommands {
       this.reply(message, `작업 ID를 확인하세요. 사용법: 작업 ${label} [ID]`);
       return true;
     }
-    const candidates = this.tasks.matchingTasks(message.channel, message.threadTs, action === "hold" ? "confirm" : action, message.ts);
+    // An explicit ID is queued once this conversation owns the task: the transition is judged when the command
+    // runs, after earlier queued commands, so a resume sent while a pause awaits confirmation is not dropped.
+    // Approval stays tied to the posted question, so it keeps the intake state check.
+    const deferred = id !== undefined && action !== "confirm" && action !== "hold";
+    const candidates = this.tasks.matchingTasks(message.channel, message.threadTs, action === "hold" ? "confirm" : action,
+      message.ts, deferred);
     const task = id ? candidates.find(item => item === id) : candidates.length === 1 ? candidates[0] : undefined;
     if (!task) {
       this.reply(message, !id && candidates.length > 1
@@ -96,7 +101,7 @@ export class TaskCommands {
       }
       this.db.transaction(() => {
         const phase = this.tasks.controlPhase(row.task);
-        const cancelNotified = row.action === "cancel" && (phase === "cancelled" ||
+        const cancelNotified = row.action === "cancel" && ((phase === "cancelled" && phaseAtStart !== "cancelled") ||
           (phase === "cancel_unverified" && phaseAtStart !== "cancel_unverified"));
         const handedOff = row.action === "confirm" && phase === "escalated";
         if (!cancelNotified && !handedOff) this.reply(row, result);

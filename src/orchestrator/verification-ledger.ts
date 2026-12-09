@@ -6,7 +6,7 @@ import { mainSession, type MainSession, type Runner } from "../config";
 import { redactCredentials } from "../redaction";
 import type { ProgressTransition } from "../slack/progress-store";
 import type { CheckEvidence } from "./task-checks";
-import { taskSpec, type TaskSpec } from "./task-spec";
+import { storedTaskSpec, type TaskSpec } from "./task-spec";
 
 type Row = {
   id: string; receipt: string; spec: string; cwd: string; runner: Runner; attempt: number; feedback: string;
@@ -51,7 +51,7 @@ export abstract class VerificationLedger {
     if (!row) return;
     this.report(row.receipt, row.attempt > 1 ? { phase: "rework", attempt: row.attempt - 1 } : { phase: "running" });
     const { mainSession: main, ...task } = row;
-    return { ...task, request, spec: taskSpec.parse(JSON.parse(row.spec)), main: main ? mainSession.parse(JSON.parse(main)) : null };
+    return { ...task, request, spec: storedTaskSpec.parse(JSON.parse(row.spec)), main: main ? mainSession.parse(JSON.parse(main)) : null };
   }
 
   private record(id: string, attempt: number, outcome: string, feedback: string, evidence?: VerificationEvidence) {
@@ -117,7 +117,7 @@ export abstract class VerificationLedger {
         .get(receipt, this.session, id, attempt);
       if (!row) return false;
       this.record(id, attempt, "escalated", reason, evidence);
-      const spec = taskSpec.parse(JSON.parse(row.spec));
+      const spec = storedTaskSpec.parse(JSON.parse(row.spec));
       const artifact = this.session === "orchestrate"
         ? (spec.mode === "write" ? "\n작업 브랜치: codex/ein-task-" + id : "")
         : "\n전용 작업 폴더: " + join(snifferEnvironment().EIN_HOME, "task-worktrees", id);

@@ -32,6 +32,8 @@ type WorkerRequest = {
   readonly cwd: string;
   readonly task: string;
   readonly signal: AbortSignal;
+  // Only the interactive `ein task` command shows worker diagnostics; receiver paths discard them unread.
+  readonly showStderr?: boolean;
 };
 
 async function workerArgs({ purpose, runner, model, effort, cwd, signal, access, observer }: WorkerRequest, executable: string,
@@ -84,13 +86,19 @@ export async function workerTask(args: string[]) {
     const cwd = realpathSync(process.cwd());
     if (options.worktree) worktree = await createTaskWorktree(cwd, controller.signal);
     const reply = await runWorker({ ...options, purpose: "task", cwd: worktree ? await worktreeCwd(worktree.cwd) : cwd,
-      task, signal: controller.signal, ...(worktree && { env: worktreeEnvironment() }) });
+      task, signal: controller.signal, showStderr: true, ...(worktree && { env: worktreeEnvironment() }) });
     process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
   } finally {
     if (worktree) await reportTaskWorktree(worktree);
     process.off("SIGTERM", cancel);
     process.off("SIGINT", cancel);
   }
+}
+
+/** Reports each silent period once: after `ms` without progress, and again only after new progress. */
+export function silenceReporter(ms: number, report: () => void) {
+  const timer = setTimeout(report, ms);
+  return { progress: () => { timer.refresh(); }, stop: () => clearTimeout(timer) };
 }
 
 export async function runWorker(request: WorkerRequest): Promise<string> {
@@ -112,7 +120,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     "-c", 'IFS= read -r ready && exec "$@"', "ein-worker", executable, ...argv,
   ] : argv, {
     cwd: realpathSync(cwd), env,
-    stdio: ["pipe", "pipe", "inherit"], detached: true,
+    stdio: ["pipe", "pipe", request.showStderr ? "inherit" : "ignore"], detached: true,
   });
   const closed = once(child, "close").catch(() => {
     throw new SetupError(`Could not start the ${runner} worker. Check its executable on PATH.`);
@@ -132,7 +140,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     try { observer?.cleanupPending?.(pid); }
     finally { await terminateWorkerGroup(pid); }
   })();
-  if (observer && pid) child.once("exit", () => { void terminate().catch(interrupted.reject); });
+  if (pid) child.once("exit", () => { void terminate().catch(interrupted.reject); });
   let output: Promise<string> | undefined;
   let files: FSWatcher | undefined;
   let stopped: "cancelled" | "timeout" | undefined;
@@ -140,10 +148,16 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   function forceStop() {
     if (killed) return;
-    if (child.pid) signalGroup(child.pid, "SIGKILL");
     killed = true;
-    child.stdout.destroy();
-    child.stdin.destroy();
+    try { if (child.pid) signalGroup(child.pid, "SIGKILL"); }
+    catch (error) {
+      // Darwin can deny SIGKILL while reaping; terminate() independently confirms the group is gone.
+      if (!(error instanceof Error && "code" in error && error.code === "EPERM")) throw error;
+    }
+    finally {
+      child.stdout.destroy();
+      child.stdin.destroy();
+    }
   }
   function stop(reason: "cancelled" | "timeout") {
     if (stopped) return;
@@ -167,12 +181,12 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
       : `no progress event for ${quiet}s (last: ${lastEvent})`;
     console.error(`Ein: ${runner} task running for ${elapsed}s; ${detail}.`);
   };
-  const silence = silenceMs && setTimeout(warn, silenceMs);
+  const silence = silenceMs ? silenceReporter(silenceMs, warn) : undefined;
   const deadline = timeoutMs && setTimeout(() => stop("timeout"), timeoutMs);
   function progress(type: string) {
     lastActivity = performance.now();
     lastEvent = type;
-    if (silence) silence.refresh();
+    silence?.progress();
   }
   signal.addEventListener("abort", cancel, { once: true });
   if (signal.aborted) cancel();
@@ -194,22 +208,32 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     child.stdin.end(observer ? "ready\n" + task : task);
     output = finalReply(runner, child.stdout, progress, observer);
     const result = Promise.all([closed, output]);
-    const [[code, exitSignal], reply] = guard
-      ? await Promise.race([result, interrupted.promise, guard.lost]) : await result;
+    // A cleanup failure after the leader exits rejects interrupted even without an observer,
+    // so a descendant still holding stdout cannot keep the run waiting.
+    const [[code, exitSignal], reply] = await Promise.race([result, interrupted.promise, ...(guard ? [guard.lost] : [])]);
+    // Confirm the group is gone before judging the run, so a cancellation or timeout that
+    // arrives while cleanup is pending still fails it and no descendant outlives success.
+    if (!observer) await terminate();
     if (stopped || code !== 0) throw new SetupError(`${runner} task failed (${exitSignal ?? code}).`);
     if (!reply.trim()) throw new SetupError(`${runner} returned no final reply.`);
     return reply;
   } catch (error) {
     if (!observer) {
       forceStop();
+      // Failures confirm the group too, before waiting for close: a leader that survives a denied
+      // SIGKILL never closes, while terminate() is bounded. A cleanup failure outranks the original
+      // error, because TaskRunner must hold a task whose descendants may still be running.
+      await terminate();
       await closed;
     }
-    if (stopped === "timeout") throw new SetupError(`${runner} task exceeded EIN_TASK_TIMEOUT_MS (${timeoutMs} ms).`);
+    if (stopped === "timeout" && !(error instanceof WorkerCleanupError)) {
+      throw new SetupError(`${runner} task exceeded EIN_TASK_TIMEOUT_MS (${timeoutMs} ms).`);
+    }
     throw error;
   } finally {
     clearTimeout(timer);
     if (deadline) clearTimeout(deadline);
-    if (silence) clearTimeout(silence);
+    silence?.stop();
     signal.removeEventListener("abort", cancel);
     files?.close();
     if (observer) {

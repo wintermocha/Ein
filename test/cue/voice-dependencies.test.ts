@@ -96,10 +96,13 @@ test("a model placed at the destination during download is preserved", () => {
 });
 
 test("cancelling the download reaps a resistant child and removes its partial model", () => {
-  tool("curl", `import { writeFileSync } from "node:fs";
+  tool("curl", `import { renameSync, writeFileSync } from "node:fs";
     process.on("SIGTERM", () => {});
     writeFileSync(process.argv[process.argv.indexOf("--output") + 1], "a");
-    writeFileSync(process.env.HOME + "/ready", String(process.pid));
+    const readyFile = process.env.HOME + "/ready";
+    const readyTmp = readyFile + ".tmp." + process.pid;
+    writeFileSync(readyTmp, String(process.pid));
+    renameSync(readyTmp, readyFile);
     setInterval(() => {}, 1000);`);
   const result = run(`
     const controller = new AbortController();
@@ -109,7 +112,9 @@ test("cancelling the download reaps a resistant child and removes its partial mo
     await download;
   `);
   expect(result.error).toContain("AbortError");
-  expect(() => process.kill(Number(readFileSync(join(home, "ready"), "utf8")), 0)).toThrow();
+  const pid = Number(readFileSync(join(home, "ready"), "utf8").trim());
+  expect(Number.isInteger(pid) && pid > 0).toBe(true);
+  expect(() => process.kill(pid, 0)).toThrow();
   expect(readdirSync(join(home, "models", "whisper"))).toEqual([]);
 });
 

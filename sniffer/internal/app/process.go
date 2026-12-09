@@ -171,7 +171,7 @@ func (a app) serve(args []string) error {
 		dir := filepath.Join(runDir, "agents", hex.EncodeToString(hash[:]))
 		return native.New(native.Config{Host: name, Executable: c.Agents[name].Executable, Agent: c.Agents[name].Agent, Cwd: cwd, RuntimeDir: dir, SnifferExecutable: self, EinHome: a.paths.Home, ProjectID: *pid, FolderScope: binding.folder})
 	}
-	engine := worker.New(ctx, a.paths, c, name, *pid, *run, func(ctx context.Context) (model.Snapshot, error) { return a.projectSnapshot(ctx, binding) }, factory)
+	engine := worker.New(ctx, a.paths, c, name, *pid, *run, func(ctx context.Context) (model.Snapshot, error) { return a.projectSnapshot(ctx, binding, false) }, factory)
 	engine.Core.ExpectedFolder = binding.folder
 	defer engine.Close()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -228,7 +228,7 @@ func (a app) launch(args []string) error {
 		return err
 	}
 	pid := binding.id
-	if _, err = a.projectSnapshot(context.Background(), binding); err != nil {
+	if _, err = a.projectSnapshot(context.Background(), binding, false); err != nil {
 		return err
 	}
 	self, err := os.Executable()

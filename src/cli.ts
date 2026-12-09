@@ -75,7 +75,7 @@ async function main(args: string[], debug: boolean) {
   }
   if (command === "history") {
     const { historyCommand } = await import("./memory/history");
-    return historyCommand(args.slice(1));
+    return withShutdown(controller => historyCommand(args.slice(1), controller.signal));
   }
   if (command === "cue" || command === "voice") {
     const { cueCommand } = await import("./cue/command");

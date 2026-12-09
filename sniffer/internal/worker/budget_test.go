@@ -117,3 +117,44 @@ func TestHookBudgetStopSkipsUnrelatedLedger(t *testing.T) {
 		t.Fatalf("unexpected independent prompt response: %+v", r)
 	}
 }
+
+func TestHookBudgetRetriesCompletionCutOffByDeadline(t *testing.T) {
+	f := newEngineFixture(t, "codex", func(_ context.Context, _ native.Request, _ native.ToolHandler) (native.Decision, error) {
+		return native.Decision{Decision: "inject", References: []native.Reference{
+			{ID: "m-project", Revision: workerSnapshot().Memories[0].Revision},
+		}}, nil
+	})
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
+	var calls atomic.Int32
+	cutOff := make(chan struct{})
+	f.e.Core.Snapshot = func(ctx context.Context) (model.Snapshot, error) {
+		// Begin reads the first snapshot; only the first completion runs out of budget.
+		if calls.Add(1) == 2 {
+			close(cutOff)
+			<-ctx.Done()
+			return model.Snapshot{}, ctx.Err()
+		}
+		return f.box.read(ctx)
+	}
+	if r := budgetReply(t, startBudgetHook(f.e, f.event("prompt", "retry"))); r.Status != "pending" || r.Context != "" {
+		t.Fatalf("cut-off completion did not fail open: %+v", r)
+	}
+	select {
+	case <-cutOff:
+	default:
+		t.Fatal("the first hook never reached result revalidation")
+	}
+	assertUnclaimed(t, f)
+	// The same observation without new history: only the earlier result can answer it.
+	unchanged := func(id string) Response {
+		v := f.event(id, "retry")
+		v.Name = "PreToolUse"
+		return budgetReply(t, startBudgetHook(f.e, v))
+	}
+	if r := unchanged("tool-1"); r.Status != "claimed" || r.Context == "" {
+		t.Fatalf("next hook dropped the finished result: %+v", r)
+	}
+	if r := unchanged("tool-2"); r.Status != "already_considered" || r.Context != "" {
+		t.Fatalf("finished result was delivered twice: %+v", r)
+	}
+}

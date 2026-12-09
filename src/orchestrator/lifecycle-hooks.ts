@@ -10,7 +10,7 @@ const hookNames = {
   lost: "onSessionLost", held: "onTaskHeld",
 } as const satisfies Record<Status, keyof Templates>;
 
-type HookEvent = {
+export type HookEvent = {
   readonly taskId: string;
   readonly attempt: number;
   readonly project: string | null;
@@ -18,6 +18,8 @@ type HookEvent = {
   readonly text: string;
   readonly transition?: string;
 };
+
+export type LifecycleRecorder = Pick<LifecycleHooks, "record">;
 
 export class LifecycleHooks {
   constructor(private readonly db: Database, private readonly templates: Templates,

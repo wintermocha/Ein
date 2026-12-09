@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -69,6 +70,39 @@ test("orchestration dispatches lifecycle hook argv literally, including lost and
   } finally {
     await harness.close();
     receiver.close();
+  }
+});
+
+test("a project result reports its project and text once, and claiming the summary turn does not report again", async () => {
+  const receiver = await peer();
+  const folder = mkdtempSync(join(tmpdir(), "ein-hook-summary-"));
+  const file = join(folder, "state.sqlite");
+  const harness = createHarness(async request => {
+    if (request.role === "conversation" && request.input.includes("also inspect backend") && !request.input.includes("BACKEND_RESULT")) {
+      return { kind: "assign", project: "api" };
+    }
+    if (request.role === "project") return { kind: "reply", text: "BACKEND_RESULT" };
+    return { kind: "reply", text: request.input.includes("BACKEND_RESULT") ? "summarized" : "web ready" };
+  }, { file, hooks: { onTaskReport: [...template, "ok", receiver.port, "{taskId}", "{project}", "{status}", "{text}"] } });
+  try {
+    const root = harness.send("project:web inspect front end");
+    await harness.dispatcher.idle();
+    harness.settle();
+    harness.send("also inspect backend", { root });
+    await harness.dispatcher.idle();
+    expect(harness.settle().map(delivery => delivery.text)).toEqual(["summarized"]);
+    const rows = await receiver.read(4);
+    expect(rows.filter(([task, , status]) => task === "2" && status === "verifying"))
+      .toEqual([["2", "api", "verifying", "BACKEND_RESULT"]]);
+    using db = new Database(file, { readonly: true });
+    const claims = db.query<{ transition: string }, []>("SELECT transition FROM lifecycle_hook_claims").all()
+      .map(row => JSON.parse(row.transition) as [string, number, string, string | null])
+      .filter(([task, , status]) => task === "2" && status !== "done").sort((a, b) => a[1] - b[1]);
+    expect(claims.map(([, , status]) => status)).toEqual(["running", "running", "verifying"]);
+  } finally {
+    await harness.close();
+    receiver.close();
+    rmSync(folder, { recursive: true, force: true });
   }
 });
 

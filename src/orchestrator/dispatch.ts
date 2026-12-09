@@ -91,8 +91,8 @@ export class Dispatcher {
     this.wake();
   }
 
-  private hold(job: Job, reason: string): void {
-    this.options.queue.hold(job.id, job.attempt, reason);
+  private hold(job: Job, reason: string, lost = false): void {
+    this.options.queue.hold(job.id, job.attempt, lost ? { lost: reason } : reason);
     this.options.onIssue?.(`Job ${job.id} is held. ${reason}`);
     this.changed();
   }
@@ -184,7 +184,7 @@ export class Dispatcher {
         }
       }, () => { threadDelivered = false; });
     } catch (error) {
-      if (!signal.aborted) this.hold(job, holdReason(error, session.runner));
+      if (!signal.aborted) this.hold(job, holdReason(error, session.runner), error instanceof SessionLostError);
       return;
     }
     if (signal.aborted) return;

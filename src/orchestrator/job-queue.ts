@@ -12,13 +12,18 @@ import { DispatchHold } from "./turn-contract";
 import { JobQuestions } from "./job-questions";
 import { JobVerification } from "./job-verification";
 import { JobCorrections } from "./job-corrections";
+import type { LifecycleHooks } from "./lifecycle-hooks";
 
 export type { DeliverySettlement, OutgoingDelivery } from "../slack/delivery-store";
 export type { Job, JobInput } from "./job-schema";
 
 type SessionRow = Pick<SessionRef, "id" | "runner" | "cwd"> & { paneId: string | null; nativeId: string | null };
 type HistoryEntry = { user: string; text: string; answer: string };
-type Step = { stage: string; project?: string | null; sessionId?: string | null; context?: string | null };
+type Step = {
+  readonly stage: string; readonly project?: string | null; readonly sessionId?: string | null; readonly context?: string | null;
+  readonly report?: { readonly project: string | null; readonly text: string };
+};
+type JobHook = Pick<Job, "id" | "user" | "project" | "attempt">;
 
 export { confirmedProject, jobClarifications, threadCutoff } from "./job-questions";
 
@@ -30,7 +35,8 @@ export class JobQueue extends DeliveryStore {
   private choices?: ChoiceStore;
   private progress: ProgressStore | undefined;
 
-  constructor(private readonly db: Database, progress?: ProgressStore) {
+  constructor(private readonly db: Database, progress?: ProgressStore,
+    private readonly lifecycle?: { readonly hooks: LifecycleHooks; readonly ownerUser: string }) {
     super(db);
     this.progress = progress;
     db.exec(jobsSchema);
@@ -105,17 +111,24 @@ export class JobQueue extends DeliveryStore {
         ? "verifying"
         : "running";
       this.progress?.transition("job:" + current.key, { phase });
-      return this.get(id);
+      const next = this.get(id);
+      if (next) this.record(step.report ? { ...next, project: step.report.project } : next,
+        { status: phase, text: step.report?.text ?? "" });
+      return next;
     })();
   }
 
-  hold(id: number, attempt: number, reason: string): void {
+  hold(id: number, attempt: number, outcome: string | { readonly lost: string }): void {
+    const reason = typeof outcome === "string" ? outcome : outcome.lost;
     this.db.transaction(() => {
-      const row = this.db.query<{ key: string }, [string, number, number]>(`UPDATE jobs SET status = 'held', reason = ?
-        WHERE id = ? AND attempt = ? AND status IN ('queued', 'active') RETURNING key`).get(reason, id, attempt);
+      const row = this.db.query<JobHook & { key: string }, [string, number, number]>(`UPDATE jobs SET status = 'held', reason = ?
+        WHERE id = ? AND attempt = ? AND status IN ('queued', 'active') RETURNING key, id, user, project, attempt`)
+        .get(reason, id, attempt);
       if (row) {
         this.corrections.closeAttempt(id, attempt);
         this.progress?.transition("job:" + row.key, { phase: "held" });
+        this.record(row, { status: "held", text: reason });
+        if (typeof outcome !== "string") this.record(row, { status: "lost", text: reason });
       }
     })();
   }
@@ -129,6 +142,7 @@ export class JobQueue extends DeliveryStore {
       this.queueDelivery(jobDeliveryId(this.installationId, job, "reply"), job.conversation, job.channel, job.threadTs, reply);
       this.db.query("UPDATE jobs SET status = 'done', answer = ? WHERE id = ?").run(reply, id);
       this.progress?.transition("job:" + job.key, { phase: "completed" });
+      this.record(job, { status: "done", text: reply });
     })();
   }
 
@@ -151,12 +165,18 @@ export class JobQueue extends DeliveryStore {
       this.db.query("UPDATE jobs SET status = 'waiting', question = ?, questionDelivery = ? WHERE id = ?")
         .run(redacted, delivery, id);
       this.progress?.transition("job:" + job.key, { phase: "held", detail: "추가 확인 대기" });
+      this.record(job, { status: "held", text: redacted, transition: "waiting" });
     })();
   }
 
   private editable(id: number, attempt: number): Job | undefined {
     const job = this.get(id);
     return job?.attempt === attempt && (job.status === "queued" || job.status === "active") ? job : undefined;
+  }
+
+  private record(job: JobHook, event: Pick<Parameters<LifecycleHooks["record"]>[0], "status" | "text" | "transition">): void {
+    if (this.lifecycle?.ownerUser !== job.user) return;
+    this.lifecycle.hooks.record({ ...event, taskId: String(job.id), project: job.project, attempt: job.attempt });
   }
 
   createChoiceStore(): ChoiceStore {
@@ -177,10 +197,12 @@ export class JobQueue extends DeliveryStore {
   }
 
   protected override rejectQuestion(id: string, reason: string): boolean {
-    const held = this.db.query<{ key: string }, [string, string]>(`UPDATE jobs SET status = 'held', reason = ?
-      WHERE status = 'waiting' AND questionDelivery = ? RETURNING key`).get(`Slack 질문 게시 실패 (${reason})`, id);
+    const text = `Slack 질문 게시 실패 (${reason})`;
+    const held = this.db.query<JobHook & { key: string }, [string, string]>(`UPDATE jobs SET status = 'held', reason = ?
+      WHERE status = 'waiting' AND questionDelivery = ? RETURNING key, id, user, project, attempt`).get(text, id);
     if (!held) return super.rejectQuestion(id, reason);
     this.progress?.transition("job:" + held.key, { phase: "held", detail: "Slack 질문 게시 실패" });
+    this.record(held, { status: "held", text });
     return true;
   }
 

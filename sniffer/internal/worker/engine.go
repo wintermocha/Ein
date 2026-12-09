@@ -138,9 +138,10 @@ func canInject(h, event string) bool {
 
 // EventBudget bounds one hook request from hook entry; the hook and the worker
 // share it. Events that cannot inject context only record observations or clean
-// up, so they keep a short fixed budget even when recall waits for nothing.
+// up, so they keep a short fixed budget. A zero wait turns automatic recall off,
+// so every event is then recorded the same way and manual recall keeps working.
 func EventBudget(h string, v host.Event, waitMillis int) time.Duration {
-	if v.Cancel || v.EpochReset || !canInject(h, v.Name) {
+	if v.Cancel || v.EpochReset || waitMillis == 0 || !canInject(h, v.Name) {
 		return time.Second
 	}
 	return time.Duration(waitMillis) * time.Millisecond
@@ -156,7 +157,9 @@ func clipTail(s string, n int) string {
 	return "[older observations omitted]\n" + s
 }
 func (e *Engine) Handle(ctx context.Context, v host.Event) (Response, error) {
-	wait, cancel := context.WithTimeout(ctx, EventBudget(e.Host, v, e.Limits.WaitMillis))
+	// Read the limit once here: the handling goroutine may outlive this call.
+	waitMillis := e.Limits.WaitMillis
+	wait, cancel := context.WithTimeout(ctx, EventBudget(e.Host, v, waitMillis))
 	defer cancel()
 	stop := context.AfterFunc(e.ctx, cancel)
 	defer stop()
@@ -168,7 +171,7 @@ func (e *Engine) Handle(ctx context.Context, v host.Event) (Response, error) {
 	// The deadline also bounds callers when a filesystem operation cannot be
 	// interrupted. The operation retains its conversation gate until it exits.
 	go func() {
-		out, err := e.handle(wait, v)
+		out, err := e.handle(wait, v, waitMillis > 0)
 		done <- result{out, err}
 	}()
 	select {
@@ -187,7 +190,7 @@ func (e *Engine) Handle(ctx context.Context, v host.Event) (Response, error) {
 	return Response{Status: "pending", ConversationID: v.ConversationID}, nil
 }
 
-func (e *Engine) handle(ctx context.Context, v host.Event) (Response, error) {
+func (e *Engine) handle(ctx context.Context, v host.Event, autoRecall bool) (Response, error) {
 	if err := ctx.Err(); err != nil {
 		return Response{}, err
 	}
@@ -214,7 +217,7 @@ func (e *Engine) handle(ctx context.Context, v host.Event) (Response, error) {
 	if err := s.enter(ctx); err != nil {
 		return Response{}, err
 	}
-	current, out, err := e.prepare(ctx, s, v)
+	current, out, err := e.prepare(ctx, s, v, autoRecall)
 	s.leave()
 	if err != nil || current == nil {
 		return out, err
@@ -255,7 +258,7 @@ func (e *Engine) handle(ctx context.Context, v host.Event) (Response, error) {
 
 // prepare is serialized by the conversation gate. The engine mutex protects
 // shared state, but is released before factory or recall I/O.
-func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event) (*job, Response, error) {
+func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event, autoRecall bool) (*job, Response, error) {
 	e.mu.Lock()
 	e.latest = v.ConversationID
 	isPrompt := v.Name == "UserPromptSubmit" || v.Name == "prompt.submit"
@@ -324,7 +327,7 @@ func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event) (*j
 			s.pending = clipTail(s.pending+text, 24*1024)
 		}
 	}
-	if !canInject(e.Host, v.Name) {
+	if !canInject(e.Host, v.Name) || !autoRecall {
 		e.mu.Unlock()
 		return nil, Response{Status: "observed"}, nil
 	}

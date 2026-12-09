@@ -87,6 +87,21 @@ func TestHookBudgetIncludesSnapshots(t *testing.T) {
 	}
 }
 
+func TestHookBudgetZeroWaitObservesWithoutAutomaticRecall(t *testing.T) {
+	f := newEngineFixture(t, "codex", func(context.Context, native.Request, native.ToolHandler) (native.Decision, error) {
+		t.Error("automatic recall started with a zero wait")
+		return native.Decision{}, context.Canceled
+	})
+	f.e.Limits.WaitMillis = 0
+	if r := handleOK(t, f.e, f.event("prompt", "retry")); r.Status != "observed" {
+		t.Fatalf("zero wait prompt was not observed: %+v", r)
+	}
+	out, err := f.e.Recall(context.Background(), RecallRequest{IDs: []string{"m-project"}, EventID: "manual"})
+	if err != nil || out.Status != "claimed" || out.Context == "" {
+		t.Fatalf("manual recall after a zero wait prompt: %+v %v", out, err)
+	}
+}
+
 func TestHookBudgetStopSkipsUnrelatedLedger(t *testing.T) {
 	f := newEngineFixture(t, "codex", noneDecision)
 	other := ledger.Session{Host: "codex", ConversationID: "unrelated", ProjectID: "alpha"}

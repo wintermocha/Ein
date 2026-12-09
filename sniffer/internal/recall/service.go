@@ -341,7 +341,9 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 		return result, nil
 	}
 	base.Epoch = epoch
-	delivery, err := s.Ledger.Claim(base, "session-"+key, b.RequestID, memories, false)
+	delivery, err := s.Ledger.ClaimAutomatic(base, ledger.ClaimRequest{
+		Owner: "session-" + key, EventID: b.RequestID, Memories: memories,
+	})
 	if err != nil {
 		return Response{}, err
 	}

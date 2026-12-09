@@ -78,7 +78,13 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
       sender = runSender({
         queue, signal, botUser: config.botUser, botToken: options.botToken, onIssue, onSettled: wake,
         onIdle: () => {
-          const fired = queue.schedules.fireDue(Date.now(), config).length;
+          let fired = 0;
+          try {
+            fired = queue.schedules.fireDue(Date.now(), config).length;
+          } catch (error) {
+            // lint-ratchet: fail-open -- a CLI holding the state lock delays due schedules to the next idle tick instead of stopping the receiver
+            if (!(error instanceof Error && "code" in error && error.code === "SQLITE_BUSY")) throw error;
+          }
           const current = queue.dataVersion();
           if (fired > 0 || current !== observed) wake();
           observed = current;

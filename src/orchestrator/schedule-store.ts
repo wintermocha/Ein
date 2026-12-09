@@ -133,16 +133,19 @@ export class ScheduleStore {
     }).immediate();
   }
 
-  /** Runs inside the claim transaction: the job row is the delivery ledger for the occurrence. */
+  /**
+   * Runs inside the claim transaction: the job row is the delivery ledger for the occurrence.
+   * The validated project travels in `jobs.project` so routing never reads it from the prompt text.
+   */
   private deliver(row: ScheduleRow, occurrence: string, now: number, target: ScheduleTarget):
     Pick<Occurrence, "status" | "jobKey" | "reason"> {
     const key = occurrenceJobKey(occurrence);
     if (this.db.query("SELECT 1 FROM jobs WHERE key = ?").get(key)) return { status: "delivered", jobKey: key, reason: null };
     if (!Object.hasOwn(target.projects, row.project)) return { status: "failed", jobKey: null, reason: "등록되지 않은 프로젝트" };
     if (!target.ownerDm) return { status: "failed", jobKey: null, reason: "설정 파일에 ownerDm 없음" };
-    this.db.query(`INSERT INTO jobs (key, conversation, channel, threadTs, ts, source, user, text)
-      VALUES (?, ?, ?, NULL, ?, 'schedule', ?, ?)`).run(key, JSON.stringify([target.team, target.ownerDm, null]),
-        target.ownerDm, slackTs(now), target.ownerUser, `project:${row.project} ${row.prompt}`);
+    this.db.query(`INSERT INTO jobs (key, conversation, channel, threadTs, ts, source, user, text, project)
+      VALUES (?, ?, ?, NULL, ?, 'schedule', ?, ?, ?)`).run(key, JSON.stringify([target.team, target.ownerDm, null]),
+        target.ownerDm, slackTs(now), target.ownerUser, row.prompt, row.project);
     return { status: "delivered", jobKey: key, reason: null };
   }
 }

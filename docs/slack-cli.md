@@ -258,7 +258,7 @@ Codex와 Claude는 `ein jobs resend`를 실행해도 입력하지 않고 **원�
 
 ### 예약 프롬프트 실행
 
-`ein schedule`로 단회·반복 프롬프트를 예약하면 `ein orchestrate`가 실행 시각에 해당 프로젝트로 작업을 넣고, 결과를 설정 파일의 `ownerDm`으로 받습니다. 예약은 소유자 DM에서 `project:<ID> 프롬프트`를 보낸 것과 같은 경로로 처리되므로, 같은 DM의 앞선 작업이 끝난 뒤 순서대로 실행됩니다.
+`ein schedule`로 단회·반복 프롬프트를 예약하면 `ein orchestrate`가 실행 시각에 해당 프로젝트로 작업을 넣고, 결과를 설정 파일의 `ownerDm`으로 받습니다. 예약은 소유자 DM 대화의 작업으로 들어가 예약할 때 지정한 프로젝트로 바로 배정되므로, 같은 DM의 앞선 작업이 끝난 뒤 순서대로 실행됩니다. 프롬프트 본문에 경로나 `project:` 표기가 있어도 대상 프로젝트는 바뀌지 않습니다.
 
 ```sh
 ein schedule create --project ein --in 30m -- 배포 상태를 확인해 줘

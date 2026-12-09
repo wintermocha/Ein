@@ -47,6 +47,7 @@ type plan struct {
 	resultPath           string
 	targetScope          string
 	newlyVisibleProjects []string
+	notice               string
 }
 
 func contentDigest(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
@@ -73,6 +74,13 @@ func (s *Store) Save(ctx context.Context, mem model.Memory, expectedRevision, re
 		}
 		if exists && old.ScopeID != mem.ScopeID {
 			return p, fmt.Errorf("scope changes require memory promote")
+		}
+		mem, needsHuman, err := s.writer.save(old, exists, mem)
+		if err != nil {
+			return p, err
+		}
+		if needsHuman {
+			p.notice = needsHumanNotice(mem)
 		}
 		if err := keyConflict(snap, mem.ScopeID, mem.Key, mem.ID); err != nil {
 			return p, err
@@ -133,6 +141,9 @@ func (s *Store) Promote(ctx context.Context, id, target, expectedRevision, reque
 		if err := checkRevision(old, true, expectedRevision); err != nil {
 			return p, err
 		}
+		if err := s.writer.guardExisting(old); err != nil {
+			return p, err
+		}
 		ancestors, err := model.Ancestors(snap.Registry, old.ScopeID)
 		if err != nil {
 			return p, err
@@ -185,7 +196,10 @@ func (s *Store) Promote(ctx context.Context, id, target, expectedRevision, reque
 			}
 			p.changes[old.Path], p.changes[p.resultPath] = nil, data
 		} else {
-			shared := partial.New
+			shared, err := s.writer.shared(old, partial.New)
+			if err != nil {
+				return p, err
+			}
 			if shared.ID == id || shared.ScopeID != target {
 				return p, fmt.Errorf("partial promotion requires a new ID and the target scope")
 			}
@@ -403,7 +417,7 @@ func (s *Store) mutate(ctx context.Context, requestID string, input any, build f
 	if err != nil {
 		return result, err
 	}
-	j := journal{StoreRoot: storeRoot, RequestID: requestID, InputHash: inputHash, BeforeCommit: snap.Commit, Ref: strings.TrimSpace(string(refBytes)), Status: "prepared", Result: Result{MemoryID: p.memoryID, ChangedPaths: sortedPaths(p.changes), TargetScope: p.targetScope, NewlyVisibleProjects: p.newlyVisibleProjects}}
+	j := journal{StoreRoot: storeRoot, RequestID: requestID, InputHash: inputHash, BeforeCommit: snap.Commit, Ref: strings.TrimSpace(string(refBytes)), Status: "prepared", Result: Result{MemoryID: p.memoryID, ChangedPaths: sortedPaths(p.changes), TargetScope: p.targetScope, NewlyVisibleProjects: p.newlyVisibleProjects, NeedsHuman: p.notice != "", Notice: p.notice}}
 	for _, name := range j.Result.ChangedPaths {
 		full, err := safeChild(s.root, name)
 		if err != nil {

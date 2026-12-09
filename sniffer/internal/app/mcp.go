@@ -303,7 +303,11 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 		if err = allowedScope(snap, pid, m.ScopeID); err != nil {
 			return nil, err
 		}
-		return a.st().Save(ctx, m, p.Revision, p.RequestID)
+		w, err := a.writer(false)
+		if err != nil {
+			return nil, err
+		}
+		return w.Save(ctx, m, p.Revision, p.RequestID)
 	case "memory_promote":
 		var p struct {
 			ID        string `json:"id"`
@@ -330,7 +334,11 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 		if err = allowedScope(snap, pid, p.To); err != nil {
 			return nil, err
 		}
-		return a.st().Promote(ctx, p.ID, p.To, p.Revision, p.RequestID, nil, !*p.Apply)
+		w, err := a.writer(false)
+		if err != nil {
+			return nil, err
+		}
+		return w.Promote(ctx, p.ID, p.To, p.Revision, p.RequestID, nil, !*p.Apply)
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
 	}

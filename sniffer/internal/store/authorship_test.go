@@ -1,0 +1,174 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"ein.local/sniffer/internal/model"
+)
+
+func authorshipStore(t *testing.T) *Store {
+	t.Helper()
+	s := newStore(t)
+	addScope(t, s, "group:payments", "global")
+	addScope(t, s, "project:alpha", "group:payments")
+	return s
+}
+
+func TestAuthorshipFrontmatterIsStrict(t *testing.T) {
+	m := fixtureMemory("m-agreement", "global")
+	m.By, m.N, m.Status, m.ReadOnly = model.ByAgent, 2, model.StatusNeedsHuman, "true"
+	b, err := Render(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse(b)
+	if err != nil || got.By != m.By || got.N != 2 || got.Status != m.Status || got.ReadOnly != "true" {
+		t.Fatalf("round trip = %+v, %v", got, err)
+	}
+	header := "---\nschema_version: 1\nid: m-x\nscope_id: global\ndescription: d\n"
+	for _, field := range []string{"by: robot", `n: "3"`, "n: -1", "read_only: true", "status: done"} {
+		if _, err := Parse([]byte(header + field + "\n---\nbody\n")); err == nil {
+			t.Errorf("%s was accepted", field)
+		}
+	}
+}
+
+func TestAgentCannotChangeHumanOwnedMemory(t *testing.T) {
+	for name, owned := range map[string]func(*model.Memory){
+		"by human":         func(m *model.Memory) { m.By = model.ByHuman },
+		"legacy agreement": func(m *model.Memory) { m.Key = model.AgreementKeyPrefix + "review" },
+		"legacy read_only": func(m *model.Memory) { m.ReadOnly = "true" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := authorshipStore(t)
+			m := fixtureMemory("m-rule", "project:alpha")
+			owned(&m)
+			r := save(t, s.As(Writer{Human: true}), m, "new", "human-rule")
+			head := snapshot(t, s).Commit
+			changed := m
+			changed.Body = "에이전트가 바꾼 규칙"
+			changed.By = ""
+			ctx := context.Background()
+			partial := &Partial{New: model.Memory{SchemaVersion: 1, ID: "m-shared", ScopeID: "group:payments", Description: "공유", Body: "공유 본문"}, RemainingBody: "남은 본문"}
+			attempts := map[string]error{}
+			_, attempts["save"] = s.Save(ctx, changed, r.Revision, "agent-edit")
+			_, attempts["move"] = s.Promote(ctx, m.ID, "group:payments", r.Revision, "agent-move", nil, false)
+			_, attempts["split"] = s.Promote(ctx, m.ID, "group:payments", r.Revision, "agent-split", partial, false)
+			_, attempts["preview"] = s.Promote(ctx, m.ID, "group:payments", r.Revision, "agent-preview", nil, true)
+			for op, err := range attempts {
+				if !errors.Is(err, errHumanOwned) {
+					t.Errorf("agent %s error = %v", op, err)
+				}
+			}
+			if got := snapshot(t, s).Commit; got != head {
+				t.Fatalf("agent write changed HEAD %s -> %s", head, got)
+			}
+			save(t, s.As(Writer{Human: true}), changed, r.Revision, "human-edit")
+		})
+	}
+}
+
+func TestAgentCannotForgeAuthorshipMetadata(t *testing.T) {
+	s := authorshipStore(t)
+	for name, forge := range map[string]func(*model.Memory){
+		"by human":  func(m *model.Memory) { m.By = model.ByHuman },
+		"status":    func(m *model.Memory) { m.Status = model.StatusNeedsHuman },
+		"read_only": func(m *model.Memory) { m.ReadOnly = "true" },
+		"count":     func(m *model.Memory) { m.N = 3 },
+	} {
+		m := fixtureMemory("m-forged", "project:alpha")
+		forge(&m)
+		if _, err := s.Save(context.Background(), m, "new", "forge-"+strings.ReplaceAll(name, " ", "-")); err == nil {
+			t.Errorf("agent created a memory with forged %s", name)
+		}
+	}
+	m := fixtureMemory("m-agent", "project:alpha")
+	m.Key = model.AgreementKeyPrefix + "agent"
+	save(t, s, m, "new", "agent-agreement")
+	got, _ := findMemory(snapshot(t, s), m.ID)
+	if got.By != model.ByAgent || got.HumanOwned() {
+		t.Fatalf("agent agreement was not stamped as agent: %+v", got)
+	}
+}
+
+func TestCorrectionCountCannotResetAndPromotesOnceAtThreshold(t *testing.T) {
+	s := authorshipStore(t)
+	agent := s.As(Writer{Threshold: 3})
+	m := fixtureMemory("m-count", "project:alpha")
+	r := save(t, agent, m, "new", "count-new")
+	revise := func(body string, n int, req string) (Result, error) {
+		t.Helper()
+		next := m
+		next.Body, next.N = body, n
+		return agent.Save(context.Background(), next, r.Revision, req)
+	}
+	expect := func(n int, status string) model.Memory {
+		t.Helper()
+		got, _ := findMemory(snapshot(t, s), m.ID)
+		if got.N != n || got.Status != status || got.By != model.ByAgent {
+			t.Fatalf("memory = by %q n %d status %q, want n %d status %q", got.By, got.N, got.Status, n, status)
+		}
+		return got
+	}
+	var err error
+	if r, err = revise("첫 번째 교정", 0, "count-1"); err != nil || r.NeedsHuman {
+		t.Fatalf("first correction = %+v, %v", r, err)
+	}
+	m = expect(1, "")
+	if r, err = revise("두 번째 교정", 0, "count-2"); err != nil {
+		t.Fatal(err)
+	}
+	m = expect(2, "")
+	if _, err = revise("횟수 초기화 시도", 1, "count-reset"); !errors.Is(err, errCorrectionCount) {
+		t.Fatalf("lowering n error = %v", err)
+	}
+	expiring := m
+	expiring.Expires = "2000-01-01T00:00:00Z"
+	if _, err = agent.Save(context.Background(), expiring, r.Revision, "count-expire"); !errors.Is(err, errCountedExpiry) {
+		t.Fatalf("expiring a counted memory error = %v", err)
+	}
+	renamed := m
+	renamed.Aliases = []string{"metadata only"}
+	if r, err = agent.Save(context.Background(), renamed, r.Revision, "count-alias"); err != nil {
+		t.Fatal(err)
+	}
+	m = expect(2, "")
+	if r, err = revise("세 번째 교정", 2, "count-3"); err != nil || !r.NeedsHuman || !strings.Contains(r.Notice, m.ID) {
+		t.Fatalf("threshold correction = %+v, %v", r, err)
+	}
+	m = expect(3, model.StatusNeedsHuman)
+	if _, err = revise("네 번째 교정", 0, "count-4"); !errors.Is(err, errNeedsHuman) {
+		t.Fatalf("agent write after promotion error = %v", err)
+	}
+	if _, err = agent.Promote(context.Background(), m.ID, "group:payments", r.Revision, "count-move", nil, false); !errors.Is(err, errNeedsHuman) {
+		t.Fatalf("agent move after promotion error = %v", err)
+	}
+	released := m
+	released.N, released.Status = 0, ""
+	if r, err = s.As(Writer{Human: true, Threshold: 3}).Save(context.Background(), released, r.Revision, "count-release"); err != nil || r.NeedsHuman {
+		t.Fatalf("human release = %+v, %v", r, err)
+	}
+	expect(0, "")
+}
+
+func TestPartialPromotionKeepsCorrectionCount(t *testing.T) {
+	s := authorshipStore(t)
+	m := fixtureMemory("m-split", "project:alpha")
+	m.Key = ""
+	r := save(t, s, m, "new", "split-new")
+	m.Body = "교정된 본문\n공유할 문단"
+	r = save(t, s, m, r.Revision, "split-correct")
+	partial := &Partial{New: model.Memory{SchemaVersion: 1, ID: "m-split-shared", ScopeID: "group:payments", Description: "공유", Body: "공유할 문단"}, RemainingBody: "교정된 본문"}
+	if _, err := s.Promote(context.Background(), m.ID, "group:payments", r.Revision, "split-apply", partial, false); err != nil {
+		t.Fatal(err)
+	}
+	snap := snapshot(t, s)
+	for _, id := range []string{m.ID, "m-split-shared"} {
+		if got, _ := findMemory(snap, id); got.N != 1 || got.By != model.ByAgent {
+			t.Fatalf("%s = by %q n %d, want agent n 1", id, got.By, got.N)
+		}
+	}
+}

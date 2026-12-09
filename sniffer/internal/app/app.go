@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"ein.local/sniffer/internal/config"
 	"ein.local/sniffer/internal/model"
@@ -117,6 +118,7 @@ Usage: sniffer [--home DIRECTORY] COMMAND
   memory read --id MEMORY_ID [--format json|markdown] [--project app]
   memory save --input memory.md --if-revision new|BLOB --request-id ID [--project app | --global]
   memory promote --id ID --to group:work --if-revision BLOB --request-id ID --dry-run|--apply
+  memory human save|release ...      (person at a terminal only; by: human memories)
   memory recover --request-id ID
   memory recall --id ID [--force]     (inside a sniffer run session)
   doctor --host claude|codex|agy [--executable PATH]
@@ -146,6 +148,16 @@ func (a app) json(v any) error {
 	return enc.Encode(v)
 }
 func (a app) st() *store.Store { return store.New(a.paths.Store, a.paths.State) }
+
+// writer returns a store that applies the caller's authorship rules and the
+// configured correction threshold to memory writes.
+func (a app) writer(human bool) (*store.Store, error) {
+	c, err := config.Load(a.paths)
+	if err != nil {
+		return nil, err
+	}
+	return a.st().As(store.Writer{Human: human, Threshold: c.LessonThreshold}), nil
+}
 func parse(f *flag.FlagSet, args []string) error {
 	if err := f.Parse(args); err != nil {
 		return err
@@ -261,55 +273,9 @@ func (a app) memory(args []string) error {
 			return a.json(m)
 		}
 	case "save":
-		f := a.flags("memory save")
-		project := f.String("project", "", "registered project ID")
-		global := f.Bool("global", false, "save only global memory")
-		input := f.String("input", "", "Markdown file or - for stdin")
-		revision := f.String("if-revision", "", "new or exact blob revision")
-		req := f.String("request-id", "", "idempotency ID")
-		if err := parse(f, args[1:]); err != nil {
-			return err
-		}
-		if err := required("--input", *input, "--if-revision", *revision, "--request-id", *req); err != nil {
-			return err
-		}
-		b, err := a.readInput(*input, 128*1024)
-		if err != nil {
-			return err
-		}
-		m, err := store.Parse(b)
-		if err != nil {
-			return err
-		}
-		if *global {
-			if err := globalOperator(*project); err != nil {
-				return err
-			}
-			if m.ScopeID != "global" {
-				return errors.New("--global can save only global memory")
-			}
-			if err := s.Init(ctx); err != nil {
-				return err
-			}
-		} else {
-			binding, err := a.bindProject(*project, "", false)
-			if err != nil {
-				return err
-			}
-			snap, err := a.projectSnapshot(ctx, binding, true)
-			if err != nil {
-				return err
-			}
-			m.ScopeID = binding.saveScope(m.ScopeID)
-			if err = allowedScope(snap, binding.id, m.ScopeID); err != nil {
-				return err
-			}
-		}
-		result, err := s.Save(ctx, m, *revision, *req)
-		if err != nil {
-			return err
-		}
-		return a.json(result)
+		return a.saveMemory(ctx, "memory save", args[1:], false)
+	case "human":
+		return a.humanMemory(ctx, args[1:])
 	case "promote":
 		f := a.flags("memory promote")
 		project := f.String("project", "", "registered project ID")
@@ -356,7 +322,11 @@ func (a app) memory(args []string) error {
 		if err = allowedScope(snap, pid, *target); err != nil {
 			return err
 		}
-		result, err := s.Promote(ctx, *id, *target, *revision, *req, part, *preview)
+		w, err := a.writer(false)
+		if err != nil {
+			return err
+		}
+		result, err := w.Promote(ctx, *id, *target, *revision, *req, part, *preview)
 		if err != nil {
 			return err
 		}
@@ -372,6 +342,68 @@ func (a app) memory(args []string) error {
 	}
 	return fmt.Errorf("unknown memory command %q", args[0])
 }
+
+// saveMemory parses one Markdown memory and saves it in the selected scope.
+// Human saves stamp `by: human`; the store owns every agent authorship field.
+func (a app) saveMemory(ctx context.Context, name string, args []string, human bool) error {
+	f := a.flags(name)
+	project := f.String("project", "", "registered project ID")
+	global := f.Bool("global", false, "save only global memory")
+	input := f.String("input", "", "Markdown file or - for stdin")
+	revision := f.String("if-revision", "", "new or exact blob revision")
+	req := f.String("request-id", "", "idempotency ID")
+	if err := parse(f, args); err != nil {
+		return err
+	}
+	if err := required("--input", *input, "--if-revision", *revision, "--request-id", *req); err != nil {
+		return err
+	}
+	b, err := a.readInput(*input, 128*1024)
+	if err != nil {
+		return err
+	}
+	m, err := store.Parse(b)
+	if err != nil {
+		return err
+	}
+	if human {
+		m.By, m.Status = model.ByHuman, ""
+	}
+	s, err := a.writer(human)
+	if err != nil {
+		return err
+	}
+	if *global {
+		if err := globalOperator(*project); err != nil {
+			return err
+		}
+		if m.ScopeID != "global" {
+			return errors.New("--global can save only global memory")
+		}
+		if err := s.Init(ctx); err != nil {
+			return err
+		}
+	} else {
+		binding, err := a.bindProject(*project, "", false)
+		if err != nil {
+			return err
+		}
+		snap, err := a.projectSnapshot(ctx, binding, true)
+		if err != nil {
+			return err
+		}
+		m.ScopeID = binding.saveScope(m.ScopeID)
+		if err = allowedScope(snap, binding.id, m.ScopeID); err != nil {
+			return err
+		}
+	}
+	result, err := s.Save(ctx, m, *revision, *req)
+	if err != nil {
+		return err
+	}
+	return a.json(result)
+}
+
 func allowedScope(s model.Snapshot, pid, scope string) error {
 	anc, err := s.AccessChain(pid)
 	if err != nil {

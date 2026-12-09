@@ -73,6 +73,19 @@ sniffer memory save --project folder-1 \
 
 새 기억을 만들 때만 `--if-revision new`를 쓰고, 기존 기억을 고칠 때는 `memory read`에서 받은 `revision` 값을 넣어야 합니다(`new`를 수정용으로 쓸 수 없습니다). `--request-id`는 같은 작업을 재시도할 때만 동일하게 유지하고, 내용을 바꿀 때는 새 ID를 부여하세요. 같은 `request_id`에 다른 본문을 넣으면 거부합니다. 전역(`global`)이나 그룹(`group:*`) 범위에 저장할 때는 Markdown 안에 해당 `scope_id`를 적어야 하며, 선택한 프로젝트의 상위 범위여야 합니다.
 
+## 사람 작성 기억
+
+사람이 확정한 규칙은 에이전트 세션 밖의 터미널에서 직접 저장합니다. 저장된 기억은 `by: human`으로 표시되며, 에이전트 도구로는 수정·이동할 수 없습니다.
+
+```bash
+sniffer memory human save --project folder-1 \
+  --input /tmp/rule.md --if-revision new --request-id human-rule-001
+sniffer memory human release --project folder-1 --id m-rule \
+  --if-revision BLOB_REVISION --request-id release-rule-001
+```
+
+`release`는 사람 작성 기억이나 `needs-human` 기억을 `by: agent`, `n: 0`으로 되돌려 다시 에이전트가 고칠 수 있게 합니다. 전역 기억은 `--project` 대신 `--global`을 씁니다. 에이전트 세션 환경변수가 있거나 표준 입력이 터미널이 아니면 두 명령 모두 거부합니다. 보호 규칙은 [STORAGE.md](STORAGE.md#작성-주체-보호와-승격)를 참고하세요.
+
 ## 반복 교훈 후보
 
 프로젝트 턴에서 전달을 확인한 소유자 정정과 Task Verification에서 다시 시도한 실패 사유는 로컬 관측 기록에 남습니다. 세션·메시지·작업 식별자를 해시해 같은 사건의 재전송을 한 번만 집계합니다. 파일 경로, 명령 인자 배열, 실패한 기준 문장 또는 정규화된 피드백으로 검수 실패를 묶습니다. 정정은 같은 프로젝트와 도메인에서 대소문자와 공백을 정리했을 때 키워드 순서까지 같은 경우에만 묶습니다. 세 단어 미만의 짧은 정정이나 도메인을 알 수 없는 정정은 서로 합치지 않습니다.

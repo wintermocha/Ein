@@ -81,6 +81,10 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 | `updated_at` | 아니요 | RFC 3339 시각 문자열 |
 | `expires` | 아니요 | 시간대가 있는 RFC 3339 시각. 해당 시각부터 만료되며, 없으면 만료되지 않음 |
 | `derived_from` | 아니요 | 원본 `id`와 Git blob `revision` 객체 |
+| `by` | 아니요 | 작성 주체 `human` 또는 `agent`. 에이전트 저장은 Sniffer가 `agent`로 기록하고, `human`은 사람 전용 CLI만 기록한다 |
+| `n` | 아니요 | 0 이상의 정수. 에이전트 기억의 누적 교정 횟수로, Sniffer가 관리한다 |
+| `status` | 아니요 | `needs-human`만 허용. 누적 교정 횟수가 임계치에 도달한 에이전트 기억 |
+| `read_only` | 아니요 | 문자열 `"true"`만 허용. 사람 작성 기억과 같이 보호한다 |
 
 전체 입력 파일은 최대 96 KiB, frontmatter는 최대 16 KiB, 정규화된 본문은 최대 64 KiB까지 허용합니다. `description`, `body`, `key`는 Unicode NFC와 LF 줄바꿈을 기준으로 다룹니다.
 
@@ -96,6 +100,13 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 `memory search`, `memory list`, `memory read`는 기억 파일이나 Git 인덱스, 저널, 전달 원장을 건드리지 않습니다. 검색 단계에서부터 현재 프로젝트와 상위 범위로 대상을 좁히므로, 다른 프로젝트의 비공개 기억을 LLM에 넘긴 뒤 나중에 걸러 내는 일이 없습니다. 로컬 검색에는 벡터 DB나 임베딩 API가 필요 없으며, 자동 회상의 LLM 판단 단계만 각 제품의 네이티브 에이전트가 담당합니다.
 
 자동 회상과 CLI 검색은 만료된 기억을 제외합니다. 가까운 범위의 만료된 기억은 같은 `key`를 가진 상위 범위 기억을 가리지 않습니다. `memory list --expired`로 만료된 기억만 확인하거나, `memory read --format markdown`으로 문서를 읽어 `expires`를 변경 또는 삭제한 뒤 `memory save --if-revision <revision>`으로 갱신할 수 있습니다.
+
+### 작성 주체 보호와 승격
+
+- **사람 작성 기억**: `by: human`, `read_only: "true"`, 그리고 `by`가 없는 레거시 합의 항목(`key`가 `agreement:`로 시작)은 사람 작성으로 봅니다. 에이전트 경로(`memory save`, `memory promote`, `memory lessons save`, MCP `memory_save`·`memory_promote`)는 이 기억의 수정·이동·부분 승격(미리보기 포함)을 HEAD를 바꾸지 않고 거부합니다. 에이전트는 새 기억에 `by: human`, `status`, `read_only`, `n`을 지정할 수 없습니다.
+- **누적 교정 횟수**: 기존 에이전트 기억의 `content_hash`를 바꾸는 저장은 `n`을 1 늘립니다. 에이전트는 `n`을 낮추거나 초기화할 수 없고, `n > 0`인 기억의 `expires`도 바꿀 수 없습니다(만료 후 재추가로 횟수를 비우지 못하게 함). Sniffer에는 기억 삭제 명령이 없으며, 전체·부분 승격도 원본의 `n`을 그대로 옮깁니다.
+- **승격**: `n`이 `lesson_threshold`(기본 2)에 도달하면 `status: needs-human`으로 표시하고, 그 저장 결과에 `needs_human: true`와 `notice`를 한 번 돌려줍니다. 이후 에이전트의 수정·이동은 거부되므로 안내가 반복되지 않습니다. `memory audit`의 `needs_human`은 확인 대기 기억 ID를 보여 줍니다.
+- **사람 전용 CLI**: `memory human save|release`는 표준 입력이 대화형 터미널이고, 에이전트·바인딩 세션 환경변수(`EIN_SNIFFER_HOST`, `CLAUDECODE`, `CODEX_THREAD_ID`, `OMO_SESSION_ID` 등)가 하나도 없을 때만 실행됩니다. 에이전트도 PTY를 가질 수 있으므로 터미널만으로는 인정하지 않습니다.
 
 `memory audit [--project ID | --global] [--scope SCOPE]`는 보이는 범위 안에서 같은 범위에 속하며 정규화된 본문이 동일한 문서의 ID를 보고합니다. 만료 여부나 설명의 차이는 중복 판정에 영향을 주지 않습니다. 다른 범위는 함께 묶지 않으며, 본문을 출력하거나 문서를 변경하지 않습니다.
 

@@ -143,6 +143,20 @@ func ValidateMemory(m Memory) error {
 			return fmt.Errorf("expires는 시간대가 포함된 RFC3339 시각이어야 합니다")
 		}
 	}
+	switch m.By {
+	case "", ByHuman, ByAgent:
+	default:
+		return fmt.Errorf("by는 human 또는 agent여야 합니다")
+	}
+	if m.N < 0 || m.N > MaxCorrections {
+		return fmt.Errorf("n은 0 이상 %d 이하의 정수여야 합니다", MaxCorrections)
+	}
+	if m.Status != "" && m.Status != StatusNeedsHuman {
+		return fmt.Errorf("status는 needs-human만 허용합니다")
+	}
+	if m.ReadOnly != "" && m.ReadOnly != "true" {
+		return fmt.Errorf(`read_only는 문자열 "true"만 허용합니다`)
+	}
 	if m.DerivedFrom != nil {
 		if !slugPattern.MatchString(m.DerivedFrom.ID) || m.DerivedFrom.ID == m.ID || !revisionPattern.MatchString(m.DerivedFrom.Revision) {
 			return fmt.Errorf("invalid derived_from provenance")

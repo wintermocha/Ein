@@ -24,8 +24,9 @@ const markerName = ".ein-store.json"
 const markerBody = "{\"format\":\"sniffer-memory\",\"schema_version\":1}\n"
 
 type Store struct {
-	root  string
-	state string
+	root   string
+	state  string
+	writer Writer
 	// fault is an internal test seam for deterministic crash-boundary tests.
 	fault func(string) error
 }
@@ -38,6 +39,8 @@ type Result struct {
 	Preview              bool     `json:"preview,omitempty"`
 	TargetScope          string   `json:"target_scope,omitempty"`
 	NewlyVisibleProjects []string `json:"newly_visible_projects,omitempty"`
+	NeedsHuman           bool     `json:"needs_human,omitempty"`
+	Notice               string   `json:"notice,omitempty"`
 }
 
 type Partial struct {

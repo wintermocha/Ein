@@ -48,6 +48,18 @@ func sameScopeDuplicates(memories []model.Memory) []duplicateMemories {
 	return result
 }
 
+// needsHuman lists the agent memories promoted to the owner's confirmation queue.
+func needsHuman(memories []model.Memory) []string {
+	ids := []string{}
+	for _, m := range memories {
+		if m.Status == model.StatusNeedsHuman {
+			ids = append(ids, m.ID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 func (a app) auditMemories(ctx context.Context, args []string) error {
 	f := a.flags("memory audit")
 	project := f.String("project", "", "등록된 프로젝트 ID")
@@ -64,7 +76,7 @@ func (a app) auditMemories(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return a.json(map[string]any{"snapshot": commit, "duplicates": sameScopeDuplicates(items)})
+		return a.json(map[string]any{"snapshot": commit, "duplicates": sameScopeDuplicates(items), "needs_human": needsHuman(items)})
 	}
 	binding, err := a.bindProject(*project, "", false)
 	if err != nil {
@@ -78,5 +90,5 @@ func (a app) auditMemories(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return a.json(map[string]any{"snapshot": snap.Commit, "duplicates": sameScopeDuplicates(items)})
+	return a.json(map[string]any{"snapshot": snap.Commit, "duplicates": sameScopeDuplicates(items), "needs_human": needsHuman(items)})
 }

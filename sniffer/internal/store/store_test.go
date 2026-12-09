@@ -151,6 +151,10 @@ func TestSaveCASReadCommittedAndIdempotency(t *testing.T) {
 	}
 	before := snapshot(t, s)
 	path := filepath.Join(s.root, "global", "m-payment.md")
+	committed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte("uncommitted private changes"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -161,8 +165,7 @@ func TestSaveCASReadCommittedAndIdempotency(t *testing.T) {
 	if _, err := s.Save(context.Background(), changed, r.Revision, "request-two"); err == nil || !strings.Contains(err.Error(), "dirty") {
 		t.Fatalf("dirty write: %v", err)
 	}
-	b, _ := Render(m)
-	if err := os.WriteFile(path, b, 0600); err != nil {
+	if err := os.WriteFile(path, committed, 0600); err != nil {
 		t.Fatal(err)
 	}
 	r2 := save(t, s, changed, r.Revision, "request-two")

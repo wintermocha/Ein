@@ -16,6 +16,10 @@ type Memory struct {
 	UpdatedAt     string      `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
 	Expires       string      `json:"expires,omitempty" yaml:"expires,omitempty"`
 	DerivedFrom   *Provenance `json:"derived_from,omitempty" yaml:"derived_from,omitempty"`
+	By            string      `json:"by,omitempty" yaml:"by,omitempty"`
+	N             int         `json:"n,omitempty" yaml:"n,omitempty"`
+	Status        string      `json:"status,omitempty" yaml:"status,omitempty"`
+	ReadOnly      string      `json:"read_only,omitempty" yaml:"read_only,omitempty"`
 	Body          string      `json:"body" yaml:"-"`
 	Path          string      `json:"path,omitempty" yaml:"-"`
 	Revision      string      `json:"revision,omitempty" yaml:"-"`

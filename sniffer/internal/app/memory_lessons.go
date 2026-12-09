@@ -79,7 +79,7 @@ func (a app) memoryLessons(ctx context.Context, args []string) error {
 	if err := allowedScope(snap, binding.id, m.ScopeID); err != nil {
 		return err
 	}
-	result, err := a.st().Save(ctx, m, "new", req)
+	result, err := a.st().As(store.Writer{Threshold: c.LessonThreshold}).Save(ctx, m, "new", req)
 	if err != nil {
 		return err
 	}

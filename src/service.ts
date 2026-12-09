@@ -64,8 +64,12 @@ function install(plist: string, domain: string, logs: readonly [string, string])
   mkdirSync(dirname(dirname(stdout)), { recursive: true, mode: 0o700 });
   ensurePrivateDirectory(dirname(stdout));
   writeFileSync(plist, content, { flag: "wx", mode: 0o600 });
-  if (launchctl("bootstrap", domain, plist).exitCode !== 0) {
-    throw new PublicSetupError("서비스를 등록하지 못했습니다. GUI 로그인 상태를 확인한 뒤 제거하고 다시 설치하세요.");
+  try {
+    if (launchctl("bootstrap", domain, plist).exitCode !== 0) throw new Error("launchctl bootstrap found no service");
+  } catch (cause) {
+    // Leave nothing behind so the next install can start over.
+    rmSync(plist, { force: true });
+    throw new PublicSetupError("서비스를 등록하지 못해 설정 파일을 제거했습니다. macOS GUI 로그인 상태를 확인한 뒤 다시 설치하세요.", { cause });
   }
   console.log("Ein 서비스를 설치했습니다.");
 }
@@ -97,8 +101,11 @@ export async function serviceCommand(args: readonly string[]): Promise<void> {
       return;
     }
     case "uninstall":
-      if (launchctl("print", target).exitCode === 0 && launchctl("bootout", target).exitCode !== 0) {
-        throw new PublicSetupError("서비스를 중지할 수 없어 설정 파일을 보존했습니다.");
+      // bootout exiting 113 means the service was already unloaded; other failures throw and keep the plist.
+      if (launchctl("print", target).exitCode === 0) {
+        try { launchctl("bootout", target); } catch (cause) {
+          throw new PublicSetupError("서비스를 중지할 수 없어 설정 파일을 보존했습니다.", { cause });
+        }
       }
       rmSync(plist, { force: true });
       console.log("Ein 서비스를 제거했습니다. 로그와 상태 데이터는 보존했습니다.");
@@ -116,8 +123,10 @@ export async function serviceCommand(args: readonly string[]): Promise<void> {
         if (!(await log.exists())) { console.log("아직 로그가 없습니다."); continue; }
         const start = Math.max(0, log.size - 64 * 1024);
         const text = await log.slice(start).text();
+        // Drop the partial first line of a truncated tail unless it is the only line there is.
         const firstBreak = text.indexOf("\n");
-        process.stdout.write(redactCredentials(start ? text.slice(firstBreak === -1 ? text.length : firstBreak + 1) : text));
+        const tail = start && firstBreak !== -1 ? text.slice(firstBreak + 1) : text;
+        process.stdout.write(redactCredentials(tail.endsWith("\n") || !tail ? tail : `${tail}\n`));
       }
   }
 }

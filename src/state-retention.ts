@@ -27,12 +27,16 @@ export function pruneHistory(db: Database, cutoff: number): void {
         WHERE d.id = 'task-confirm:' || v.id AND v.phase = 'awaiting_approval')` : ""}
       ${hasTable(db, "command_requests") ? `AND NOT EXISTS (SELECT 1 FROM command_requests r
         WHERE d.id = 'check-approval:' || r.id AND r.decision = 'waiting')` : ""}
+      ${hasTable(db, "bookmarks") ? `AND NOT EXISTS (SELECT 1 FROM bookmarks b
+        WHERE b.phase = 'lookup' AND b.channel = d.channel AND b.itemTs = d.slackTs)` : ""}
     `).run(cutoff, cutoff);
 
     // An idle thread is removed together with all of its bot-post parent mappings.
     db.query(`DELETE FROM threads AS t WHERE t.updatedAt < ?
       AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.channel = t.channel AND COALESCE(j.threadTs, j.ts) = t.threadTs
         AND j.status != 'done')
+      AND NOT EXISTS (SELECT 1 FROM jobs j JOIN slack_deliveries d ON d.id = j.questionDelivery
+        WHERE j.status != 'done' AND d.channel = t.channel AND COALESCE(d.threadTs, d.slackTs) = t.threadTs)
       AND NOT EXISTS (SELECT 1 FROM slack_deliveries d WHERE d.channel = t.channel
         AND (d.threadTs = t.threadTs OR d.threadTs IS NULL) AND d.status != 'sent')
       AND NOT EXISTS (SELECT 1 FROM slack_choice_prompts p WHERE p.channel = t.channel
@@ -43,6 +47,8 @@ export function pruneHistory(db: Database, cutoff: number): void {
         AND substr(o.key, 3, length(t.channel) + 1) = t.channel || ':')
       ${hasTable(db, "attached_inbox") ? `AND NOT EXISTS (SELECT 1 FROM attached_inbox a WHERE a.channel = t.channel
         AND (a.threadTs = t.threadTs OR a.threadTs IS NULL) AND a.answerHash IS NULL)` : ""}
+      ${hasTable(db, "bookmarks") ? `AND NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.channel = t.channel
+        AND b.threadTs = t.threadTs AND b.phase != 'closed')` : ""}
     `).run(cutoff);
   }).immediate();
 }

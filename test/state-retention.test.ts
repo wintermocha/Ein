@@ -20,15 +20,15 @@ test("retention deletes only expired terminal history and keeps recovery anchors
   try {
     using db = new Database(path, { strict: true });
     const channels = ["CDONE", "CFRESH", "CRUNNING", "CHELD", "CWAITING", "CQUEUED", "CSENDING",
-      "CUNCERTAIN", "CCHECKING", "CUNSENT", "CATTACHED", "CACTIVITY", "CBOUNDARY"];
+      "CUNCERTAIN", "CCHECKING", "CUNSENT", "CATTACHED", "CACTIVITY", "CBOUNDARY", "DQUESTION", "CBOOKMARK"];
     for (const channel of channels) {
       state.consume({ type: "message", bot_id: "BONE", user: "UBOT", channel, ts: root, text: "reply" }, policy);
     }
     state.consume({ type: "message", user: "UBOT", channel: "CACTIVITY", thread_ts: root, ts: recent, text: "follow-up" }, policy);
     db.query("UPDATE threads SET updatedAt = ? WHERE channel = 'CBOUNDARY'").run(cutoff);
 
-    const addJob = (channel: string, status: string) => {
-      state.jobs.enqueue({ key: channel, conversation: channel, channel, threadTs: root, ts: root,
+    const addJob = (channel: string, status: string, threadTs: string | null = root, ts = root) => {
+      state.jobs.enqueue({ key: channel, conversation: channel, channel, threadTs, ts,
         source: "mention", user: "UOWNER", text: "request" });
       db.query("UPDATE jobs SET status = ? WHERE key = ?").run(status, channel);
       const row = db.query<{ id: number }, [string]>("SELECT id FROM jobs WHERE key = ?").get(channel);
@@ -40,6 +40,8 @@ test("retention deletes only expired terminal history and keeps recovery anchors
     const waiting = addJob("CWAITING", "waiting");
     addJob("CQUEUED", "queued");
     const unsent = addJob("CUNSENT", "queued");
+    // A DM question opens its own thread: the question post at root, after the user's top-level request.
+    const dmQuestion = addJob("DQUESTION", "waiting", null, "1699999999.000001");
     const fresh = addJob("CFRESH", "done");
     // A freshly completed job can have an ancient request. Move its completion past the test cutoff deterministically.
     db.query("UPDATE jobs SET finishedAt = finishedAt + ? WHERE id = ?").run(cutoff, fresh);
@@ -49,10 +51,20 @@ test("retention deletes only expired terminal history and keeps recovery anchors
     db.query("UPDATE jobs SET finishedAt = ? WHERE id = ?").run(cutoff - 1, unsent);
 
     db.query("UPDATE jobs SET questionDelivery = 'waiting-question' WHERE id = ?").run(waiting);
-    const delivery = (id: string, channel: string, status: string, slackTs: string | null = null) => {
+    db.query("UPDATE jobs SET questionDelivery = 'dm-question' WHERE id = ?").run(dmQuestion);
+    const delivery = (id: string, channel: string, status: string, slackTs: string | null = null,
+      threadTs: string | null = root) => {
       db.query(`INSERT INTO slack_deliveries(id, conversation, channel, threadTs, createdAt, status, slackTs)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, channel, channel, root, cutoff - 1000, status, slackTs);
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, channel, channel, threadTs, cutoff - 1000, status, slackTs);
     };
+    delivery("dm-question", "DQUESTION", "sent", root, null);
+    delivery("bookmarked-post", "CBOOKMARK", "sent", root);
+    const bookmark = (key: string, channel: string, phase: string) => {
+      db.query(`INSERT INTO bookmarks(eventKey, owner, channel, itemTs, threadTs, phase)
+        VALUES (?, 'UOWNER', ?, ?, ?, ?)`).run(key, channel, root, root, phase);
+    };
+    bookmark("open", "CBOOKMARK", "lookup");
+    bookmark("closed", "CDONE", "closed");
     delivery("old-sent", "CDONE", "sent", root);
     delivery("fresh-sent", "CFRESH", "sent", recent);
     delivery("waiting-question", "CWAITING", "sent", root);
@@ -66,10 +78,10 @@ test("retention deletes only expired terminal history and keeps recovery anchors
     state.pruneHistory(cutoff);
 
     expect(db.query("SELECT key FROM jobs ORDER BY key").values().flat()).toEqual([
-      "CFRESH", "CHELD", "CQUEUED", "CRUNNING", "CUNSENT", "CWAITING",
+      "CFRESH", "CHELD", "CQUEUED", "CRUNNING", "CUNSENT", "CWAITING", "DQUESTION",
     ]);
     expect(db.query("SELECT id FROM slack_deliveries WHERE id NOT LIKE '[%' ORDER BY id").values().flat()).toEqual([
-      "checking", "fresh-sent", "held", "queued", "sending", "uncertain", "waiting-question",
+      "bookmarked-post", "checking", "dm-question", "fresh-sent", "held", "queued", "sending", "uncertain", "waiting-question",
     ]);
     expect(db.query("SELECT status FROM slack_deliveries WHERE conversation = 'CUNSENT'").values().flat()).toEqual(["queued"]);
     const retained = channels.filter(channel => channel !== "CDONE" && channel !== "CFRESH").sort();

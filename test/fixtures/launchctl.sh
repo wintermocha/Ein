@@ -9,6 +9,7 @@ case "$1" in
     [ "$2" = "gui/$EIN_TEST_UID" ]
     [ "$3" = "$HOME/Library/LaunchAgents/$label.plist" ]
     [ -s "$3" ]
+    [ -z "${EIN_TEST_BOOTSTRAP_EXIT:-}" ] || exit "$EIN_TEST_BOOTSTRAP_EXIT"
     printf 'state = running\npid = 100\n' > "$state"
     ;;
   print)
@@ -24,7 +25,10 @@ case "$1" in
     ;;
   bootout)
     [ "$2" = "$target" ]
-    [ "${EIN_TEST_BOOTOUT_FAILURE:-}" != "1" ] || exit 5
+    case "${EIN_TEST_BOOTOUT_EXIT:-}" in
+      113) : > "$state"; exit 113 ;; # unloaded between print and bootout
+      ?*) exit "$EIN_TEST_BOOTOUT_EXIT" ;;
+    esac
     [ -s "$state" ]
     : > "$state"
     ;;

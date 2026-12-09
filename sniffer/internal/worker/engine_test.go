@@ -108,6 +108,10 @@ type engineFixture struct {
 	agents      *fakeSessions
 }
 
+// Give the on-disk setup time to finish. The fake native session is held
+// by channels until the hook returns pending, not by elapsed wall time.
+const pendingHookWaitMillis = 500
+
 func workerSnapshot() model.Snapshot {
 	return model.Snapshot{
 		Commit: strings.Repeat("a", 40),
@@ -434,7 +438,7 @@ func TestWorkerPendingAgentDrainsAtToolBoundaryAndObservesToolContext(t *testing
 		}
 		return oneDecision(ctx, req, tools)
 	})
-	f.e.Limits.WaitMillis = 5
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	prompt := f.event("prompt", "original human question")
 	if out := handleOK(t, f.e, prompt); out.Status != "pending" {
 		t.Fatalf("slow agent blocked the hook: %+v", out)
@@ -544,7 +548,7 @@ func TestWorkerRevalidatesExactRevisionAndAncestorScopeAfterAgentRun(t *testing.
 					return native.Decision{}, ctx.Err()
 				}
 			})
-			f.e.Limits.WaitMillis = 5
+			f.e.Limits.WaitMillis = pendingHookWaitMillis
 			v := f.event("first", "retry")
 			if out := handleOK(t, f.e, v); out.Status != "pending" {
 				t.Fatal(out.Status)
@@ -575,7 +579,7 @@ func TestWorkerPendingInheritedMemoryLosesToNewNearerKeyOverride(t *testing.T) {
 		}
 	})
 	f.box.change(func(s *model.Snapshot) { s.Memories[2].Key = "payment-policy" })
-	f.e.Limits.WaitMillis = 5
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	v := f.event("first", "retry")
 	_ = handleOK(t, f.e, v)
 	waitSignal(t, read)
@@ -630,7 +634,7 @@ func TestWorkerCancelStopsAgentAndLateToolsCannotRestartIt(t *testing.T) {
 		}
 		return oneDecision(ctx, req, tools)
 	})
-	f.e.Limits.WaitMillis = 5
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	v := f.event("first", "old question")
 	_ = handleOK(t, f.e, v)
 	waitSignal(t, started)
@@ -689,7 +693,7 @@ func TestWorkerNewPromptDetachesBusySessionAndIgnoresOldTurnCallbacks(t *testing
 		return oneDecision(ctx, req, tools)
 	})
 	t.Cleanup(func() { oldOnce.Do(func() { close(releaseOld) }); newOnce.Do(func() { close(releaseNew) }) })
-	f.e.Limits.WaitMillis = 5
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	old := f.event("old", "old query")
 	old.TurnID = "turn-old"
 	_ = handleOK(t, f.e, old)
@@ -753,7 +757,7 @@ func TestWorkerLateRedeliveredPromptKeepsCurrentRecall(t *testing.T) {
 	first := f.event("prompt-a", "first query")
 	first.TurnID = "turn-a"
 	_ = handleOK(t, f.e, first)
-	f.e.Limits.WaitMillis = 5
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	second := f.event("prompt-b", "second query")
 	second.TurnID = "turn-b"
 	if out := handleOK(t, f.e, second); out.Status != "pending" {
@@ -812,7 +816,7 @@ func TestWorkerAgyLateRedeliveryWithCurrentQueryIsStale(t *testing.T) {
 	first := f.event("prompt-x1", "question X")
 	_ = handleOK(t, f.e, first)
 	_ = handleOK(t, f.e, f.event("prompt-y", "question Y"))
-	f.e.Limits.WaitMillis = 5
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	if out := handleOK(t, f.e, f.event("prompt-x3", "question X")); out.Status != "pending" {
 		t.Fatalf("current recall did not start: %+v", out)
 	}
@@ -850,7 +854,7 @@ func TestWorkerCurrentPromptRedeliveredAfterToolEventJoinsRecall(t *testing.T) {
 		return oneDecision(ctx, req, tools)
 	})
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-	f.e.Limits.WaitMillis = 5
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	prompt := f.event("prompt-b", "current query")
 	if out := handleOK(t, f.e, prompt); out.Status != "pending" {
 		t.Fatalf("recall did not start: %+v", out)
@@ -898,7 +902,7 @@ func TestWorkerEpochResetUsesEachEventIDAndReplayDoesNotCancelCurrentRun(t *test
 	if out := handleOK(t, f.e, secondReset); out.Status != "cancelled" || out.Epoch != 2 {
 		t.Fatalf("distinct compaction collapsed into the previous reset: %+v", out)
 	}
-	f.e.Limits.WaitMillis = 5
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	newPrompt := f.event("after-compact", "recheck current question")
 	if out := handleOK(t, f.e, newPrompt); out.Status != "pending" {
 		t.Fatal(out.Status)
@@ -987,7 +991,7 @@ func TestWorkerOwnerExitCancelsActiveAgent(t *testing.T) {
 		close(stopped)
 		return native.Decision{}, ctx.Err()
 	})
-	f.e.Limits.WaitMillis = 5
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	_ = handleOK(t, f.e, f.event("first", "retry"))
 	waitSignal(t, started)
 	f.e.Close()

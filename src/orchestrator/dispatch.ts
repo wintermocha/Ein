@@ -11,6 +11,12 @@ function holdReason(error: unknown, runner: Runner): string {
   if (error instanceof SessionLostError || error instanceof TurnLimitError) return error.message;
   if (error instanceof DispatchHold || error instanceof AmbiguousWorkspaceError) return error.message;
   if (error instanceof RunnerError) {
+    if (error.message === "The original pane and live native session are required for resend.")
+      return "원래 pane과 실행 중인 세션을 확인할 수 없습니다.";
+    if (error.message === "OMO bridge could not verify the session.")
+      return "예약한 pane의 OMO 브리지에서 세션을 확인할 수 없습니다.";
+    if (error.message === "OMO bridge rejected the prompt before admission.")
+      return "OMO 브리지가 세션 일치 여부나 준비 상태를 확인하지 못해 입력을 거부했습니다.";
     if (error.message === "Cannot verify the foreground agent; no input sent.")
       return "pane 전경에서 예약한 에이전트를 확인할 수 없어 입력하지 않았습니다.";
     for (const executable of [runner, "herdr"]) {
@@ -94,9 +100,9 @@ export class Dispatcher {
     this.wake();
   }
 
-  private hold(job: Job, reason: string): void {
+  private hold(job: Job, reason: string, detail?: string): void {
     this.options.queue.hold(job.id, job.attempt, reason);
-    this.options.onIssue?.(`Job ${job.id} is held. ${reason}`);
+    this.options.onIssue?.(`Job ${job.id} is held. ${reason}${detail ? `: ${detail}` : ""}`);
     this.changed();
   }
 
@@ -189,8 +195,11 @@ export class Dispatcher {
         }
       }, () => { threadDelivered = false; });
     } catch (error) {
-      if (!signal.aborted) this.hold(job, session.requireLiveSession && error instanceof RunnerError ?
-        "DELIVERY-AMBIGUOUS" : holdReason(error, session.runner));
+      if (!signal.aborted) {
+        const reason = holdReason(error, session.runner);
+        if (session.requireLiveSession && error instanceof RunnerError) this.hold(job, "DELIVERY-AMBIGUOUS", reason);
+        else this.hold(job, reason);
+      }
       return;
     }
     if (signal.aborted) return;

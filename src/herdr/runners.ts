@@ -32,6 +32,11 @@ export class RunnerError extends Error {}
 export class DeliveryAmbiguousError extends Error {
   constructor() { super("DELIVERY-AMBIGUOUS"); }
 }
+class OmoRequestError extends RunnerError {
+  constructor(readonly status: number) {
+    super("OMO session refused the request or could not confirm admission.");
+  }
+}
 export class AmbiguousWorkspaceError extends RunnerError {
   constructor() {
     super("Ein has an ambiguous workspace label. Rename the duplicate in herdr so the assigned workspace name is unique.");
@@ -173,7 +178,7 @@ export class HerdrRunner {
       unix: this.socket(ref), method: "POST", body: JSON.stringify(body),
       signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     });
-    if (!reply.ok) throw new RunnerError("OMO session refused the request or could not confirm admission.");
+    if (!reply.ok) throw new OmoRequestError(reply.status);
     return reply.json();
   }
 
@@ -311,7 +316,14 @@ export class HerdrRunner {
     if (!existsSync(join(this.codexHome, "state_5.sqlite"))) return undefined;
     if (findCodexSession(this.codexHome, label, ref.cwd))
       throw new RunnerError("Codex reservation name already belongs to an indexed session.");
-    await this.submitNative(ref, "/rename " + label, signal);
+    await this.verifyForeground(ref, signal);
+    try { await this.call(["agent", "prompt", label, "/rename " + label], signal, this.namespaceFor(ref.id)); }
+    catch (error) {
+      // Identification is best-effort; no turn prompt has been attempted.
+      signal.throwIfAborted();
+      if (!(error instanceof RunnerError)) throw error;
+      return undefined;
+    }
     mkdirSync(this.stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(binding, paneId, { mode: 0o600, flag: "wx" });
     const deadline = Date.now() + 2_500;
@@ -404,12 +416,22 @@ export class HerdrRunner {
   }
 
   async prompt(ref: SessionRef, text: string, signal: AbortSignal, turnKey?: string): Promise<void> {
+    signal.throwIfAborted();
     if (!ref.paneId) throw new RunnerError("Session has no verified pane.");
     if (ref.runner === "omo") {
       if (!ref.nativeId) throw new RunnerError("Missing OMO native session identity.");
       try {
         z.object({ accepted: z.literal(true) }).parse(await this.omoRequest(ref, { command: "prompt", nativeId: ref.nativeId, text, turnKey }, signal));
-      } catch { throw new DeliveryAmbiguousError(); }
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof Error && error.name === "AbortError") throw error;
+        // A conflict is rejected by the bridge before it forwards the prompt.
+        if (error instanceof OmoRequestError && error.status === 409)
+          throw new RunnerError("OMO bridge rejected the prompt before admission.");
+        if (missingSocket(error)) throw new RunnerError("OMO bridge could not verify the session.");
+        if (error instanceof RunnerError && !(error instanceof OmoRequestError)) throw error;
+        throw new DeliveryAmbiguousError();
+      }
       return;
     }
     await this.builtIn(ref, this.labelFor(ref.id), false, signal);
@@ -433,7 +455,11 @@ export class HerdrRunner {
     if (ref.requireLiveSession) throw new RunnerError("herdr cannot condition input on the original native session.");
     await this.verifyForeground(ref, signal);
     try { await this.call(["agent", "prompt", this.labelFor(ref.id), input], signal, this.namespaceFor(ref.id)); }
-    catch { throw new DeliveryAmbiguousError(); }
+    catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      throw new DeliveryAmbiguousError();
+    }
   }
 
   private async correction(ref: SessionRef, input: object, signal: AbortSignal): Promise<SteerStatus> {

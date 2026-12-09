@@ -37,7 +37,7 @@ export function trackCorrections(store: TurnCorrections, runtime: Steering, requ
     if (settled?.status === "confirmed" && settled.sessionId && settled.text && settled.jobId !== null &&
         memory?.kind === "project") {
       await recordLesson(memory.projectId, {
-        kind: "correction", tags: ["conversation"],
+        kind: "correction",
         source: { session: settled.sessionId, message: settled.key, task: String(settled.jobId) },
         reasons: [{ feedback: settled.text }],
       });

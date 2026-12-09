@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import agentPrinciples from "../../docs/AGENT-PRINCIPLES.md" with { type: "text" };
-import type { HerdrRunner, SessionHealth, SessionRef } from "../herdr/runners";
+import { DeliveryAmbiguousError, RunnerError, type HerdrRunner, type SessionHealth, type SessionRef } from "../herdr/runners";
 import { snifferTurnArgv } from "../memory/sniffer";
 import { RecoveryIssue } from "../slack/api";
 import type { ThreadMessage } from "../slack/thread-history";
@@ -119,9 +119,10 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
     let session = { ...request.session, resultDir: files.resultDir } satisfies SessionRef;
     let claim = files.existing();
     if (!claim) {
-      const setup = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-      const ensured = await runtime.ensure(session, setup, onUpdate,
+      // The durable queue head owns this session while busy. Start the turn budget after readiness.
+      const ensured = await runtime.ensure(session, signal, onUpdate,
         request.memoryScope?.kind === "project" ? request.memoryScope.command.env : undefined);
+      const setup = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
       session = { ...ensured, resultDir: files.resultDir };
       let thread: readonly ThreadMessage[] | undefined;
       if (request.threadWindow) {
@@ -141,14 +142,17 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
         const prompt = makePrompt(request, resultFile, thread);
         try {
           await runtime.prompt(session, prompt, setup, claim.nonce);
-        } catch {
+          files.acknowledge(claim.nonce);
+        } catch (error) {
           // Herdr may have accepted the prompt before losing its acknowledgement.
           // Keep the same address live so its result can still complete this job.
           signal.throwIfAborted();
+          if (error instanceof RunnerError) throw error;
         }
       }
     }
     const resultFile = join(files.resultDir, `${claim.nonce}.json`);
+    const acknowledged = files.acknowledged(claim.nonce);
     let nextProbeAt = claim.deadline - timeoutMs + probeMs;
     let observed: SessionHealth | undefined;
     for (;;) {
@@ -172,13 +176,13 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
         return result;
       }
       // A worker may finish during the status lookup. Consume its result before acting on the observation.
-      if (observed === "gone") throw new SessionLostError();
+      if (observed === "gone") throw acknowledged ? new SessionLostError() : new DeliveryAmbiguousError();
       if (observed && options.onIssue && files.blockedNotice(observed, blockedWarningMs)) {
         options.onIssue(`Job ${request.jobId} (${session.runner}) has remained blocked or in error. Check its reserved pane.`);
       }
       observed = undefined;
       const remaining = claim.deadline - Date.now();
-      if (remaining <= 0) throw new TurnError("Turn result timed out; prompt delivery may already have occurred.");
+      if (remaining <= 0) throw acknowledged ? new TurnError("Turn result timed out.") : new DeliveryAmbiguousError();
       if (runtime.probe && session.paneId && Date.now() >= nextProbeAt) {
         nextProbeAt = Date.now() + probeMs;
         try {
@@ -189,7 +193,7 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
         }
         continue;
       }
-      if (await corrections?.(session, claim.nonce, signal, false)) options.onCorrectionChange?.();
+      if (acknowledged && await corrections?.(session, claim.nonce, signal, false)) options.onCorrectionChange?.();
       await delay(Math.min(remaining, pollMs), undefined, { signal });
     }
   };

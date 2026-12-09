@@ -14,6 +14,7 @@ import { ensurePrivateDirectory } from "../private-directory";
 import { snifferPaneEnvironment } from "../memory/sniffer";
 import type { ProjectMemoryEnvironment } from "../orchestrator/turn-contract";
 import { standalone } from "../cli-invocation";
+import { foregroundAgent, processGroup } from "./foreground-agent";
 
 export interface SessionRef {
   id: string;
@@ -22,10 +23,15 @@ export interface SessionRef {
   paneId?: string;
   nativeId?: string;
   resultDir?: string;
+  /** Manual resend must verify the live native ID, never a past index or a new launch. */
+  requireLiveSession?: true;
 }
 
 export type SessionHealth = "present" | "blocked" | "gone" | "unknown";
 export class RunnerError extends Error {}
+export class DeliveryAmbiguousError extends Error {
+  constructor() { super("DELIVERY-AMBIGUOUS"); }
+}
 export class AmbiguousWorkspaceError extends RunnerError {
   constructor() {
     super("Ein has an ambiguous workspace label. Rename the duplicate in herdr so the assigned workspace name is unique.");
@@ -183,7 +189,7 @@ export class HerdrRunner {
 
   private async ensureOmo(ref: SessionRef, start: boolean, signal: AbortSignal) {
     const file = join(this.stateDir, this.labelFor(ref.id) + ".jsonl");
-    if (!start && ref.nativeId && ref.paneId && await this.atShell(ref, ref.paneId, signal)) {
+    if (!ref.requireLiveSession && !start && ref.nativeId && ref.paneId && await this.atShell(ref, ref.paneId, signal)) {
       // A restored herdr layout can reopen the old tab as a shell. Resume only its verified file.
       try {
         const identity = omoIdentity.parse(await this.omoRequest(ref, { command: "state" }, signal));
@@ -234,7 +240,6 @@ export class HerdrRunner {
         if (identity.blocked || (ref.nativeId && ref.nativeId !== identity.nativeId))
           throw new RunnerError("OMO session identity or readiness could not be confirmed.");
         if (identity.ready) return identity.nativeId;
-        if (Date.now() >= deadline) throw new RunnerError("OMO session is still working.");
       }
       await delay(150, undefined, { signal });
     }
@@ -257,8 +262,8 @@ export class HerdrRunner {
       if (ref.resultDir) native.push("--add-dir", ref.resultDir);
       await this.call(native.length ? [...args, "--", ...native] : args, signal, this.namespaceFor(ref.id));
     }
-    const deadline = Date.now() + 30_000;
     const resumeDeadline = Date.now() + 2_500;
+    let expectedId = ref.nativeId;
     for (;;) {
       const result = await this.call(["agent", "get", ref.paneId ?? ""], signal, this.namespaceFor(ref.id));
       const live = z.object({ agent }).parse(result).agent;
@@ -267,10 +272,10 @@ export class HerdrRunner {
       const recorded = live.agent_session;
       let id = recorded?.agent === ref.runner && recorded.kind === "id" && uuid.safeParse(recorded.value).success
         ? recorded.value : undefined;
-      if (!recorded && ref.runner === "codex" && !start && this.namedInPane(binding, live.pane_id)) {
+      if (!recorded && !ref.requireLiveSession && ref.runner === "codex" && !start && this.namedInPane(binding, live.pane_id)) {
         id = findCodexSession(this.codexHome, label, ref.cwd);
       }
-      if (ref.nativeId && ref.nativeId !== id) {
+      if (expectedId && expectedId !== id) {
         // Disk indexes describe past sessions. Only the newly started live agent can
         // confirm a cold resume; a missing initial hook report may arrive just after startup.
         if (start && !recorded && Date.now() < resumeDeadline) {
@@ -279,14 +284,16 @@ export class HerdrRunner {
         }
         throw new RunnerError("Native session identity could not be verified.");
       }
+      expectedId ??= id;
       if (captureOnly) return id;
       if (["idle", "done"].includes(live.agent_status) && live.interactive_ready !== false && !live.launch_pending) {
         if (!recorded && start && !ref.nativeId && ref.runner === "codex")
           return this.identifyNewCodex(label, ref, live.pane_id, binding, signal);
         return id;
       }
-      if (live.agent_status !== "working" || Date.now() >= deadline)
+      if (live.agent_status !== "working")
         throw new RunnerError(`${ref.runner} session is not ready for input.`);
+      await this.verifyForeground(ref, signal);
       await delay(250, undefined, { signal });
     }
   }
@@ -304,12 +311,7 @@ export class HerdrRunner {
     if (!existsSync(join(this.codexHome, "state_5.sqlite"))) return undefined;
     if (findCodexSession(this.codexHome, label, ref.cwd))
       throw new RunnerError("Codex reservation name already belongs to an indexed session.");
-    try { await this.call(["agent", "prompt", label, "/rename " + label], signal, this.namespaceFor(ref.id)); }
-    catch (error) {
-      signal.throwIfAborted();
-      if (!(error instanceof RunnerError)) throw error;
-      return undefined;
-    }
+    await this.submitNative(ref, "/rename " + label, signal);
     mkdirSync(this.stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(binding, paneId, { mode: 0o600, flag: "wx" });
     const deadline = Date.now() + 2_500;
@@ -342,6 +344,8 @@ export class HerdrRunner {
     const workspace = this.workspaceId(layout);
     const foreign = matched && tabs[0]?.workspace_id !== workspace;
     const existing = layout.agents.find(a => a.pane_id === found && a.agent);
+    if (ref.requireLiveSession && (!ref.nativeId || !found || found !== ref.paneId || (ref.runner !== "omo" && !existing)))
+      throw new RunnerError("The original pane and live native session are required for resend.");
     if (foreign && (ref.paneId !== found || (!ref.nativeId && (ref.runner === "omo" || !existing))))
       throw new RunnerError("Reservation outside the assigned workspace requires its recorded pane and session identity.");
     const paneId = found ?? await this.createTab(label, ref, workspace, signal, projectEnv);
@@ -403,7 +407,9 @@ export class HerdrRunner {
     if (!ref.paneId) throw new RunnerError("Session has no verified pane.");
     if (ref.runner === "omo") {
       if (!ref.nativeId) throw new RunnerError("Missing OMO native session identity.");
-      z.object({ accepted: z.literal(true) }).parse(await this.omoRequest(ref, { command: "prompt", nativeId: ref.nativeId, text, turnKey }, signal));
+      try {
+        z.object({ accepted: z.literal(true) }).parse(await this.omoRequest(ref, { command: "prompt", nativeId: ref.nativeId, text, turnKey }, signal));
+      } catch { throw new DeliveryAmbiguousError(); }
       return;
     }
     await this.builtIn(ref, this.labelFor(ref.id), false, signal);
@@ -411,7 +417,21 @@ export class HerdrRunner {
       throw new RunnerError("Prompt contains unsupported terminal controls.");
     // This CLI parses a standalone "--" as prompt text. Keep leading dashes out of option position.
     const input = text.startsWith("-") ? "Ein\n" + text : text;
-    await this.call(["agent", "prompt", this.labelFor(ref.id), input], signal, this.namespaceFor(ref.id));
+    await this.submitNative(ref, input, signal);
+  }
+
+  private async verifyForeground(ref: SessionRef, signal: AbortSignal) {
+    if (!ref.paneId || ref.runner === "omo") throw new RunnerError("No native pane for prompt delivery.");
+    const info = z.object({ process_info: processGroup }).safeParse(
+      await this.call(["pane", "process-info", "--pane", ref.paneId], signal, this.namespaceFor(ref.id)));
+    if (!info.success || !foregroundAgent(info.data.process_info, ref.paneId, ref.runner))
+      throw new RunnerError("Cannot verify the foreground agent; no input sent.");
+  }
+
+  private async submitNative(ref: SessionRef, input: string, signal: AbortSignal) {
+    await this.verifyForeground(ref, signal);
+    try { await this.call(["agent", "prompt", this.labelFor(ref.id), input], signal, this.namespaceFor(ref.id)); }
+    catch { throw new DeliveryAmbiguousError(); }
   }
 
   private async correction(ref: SessionRef, input: object, signal: AbortSignal): Promise<SteerStatus> {

@@ -4,10 +4,13 @@ import { loadConfig, SetupError, type Config } from "../config";
 import { jobDeliveryId, type Job } from "./job-schema";
 import { recheckHeldDelivery } from "./job-recheck";
 import { hasDeliveryTerminal } from "../slack/delivery-store";
+import { transitionProgress } from "../slack/progress-store";
+import { JobCorrections } from "./job-corrections";
 import { redactCredentials } from "../redaction";
 import { checkReceiverIdentity, hasPrivateStateFile, StateError } from "../state-file";
 
-const usage = `사용법: ${einCommand} jobs | ${einCommand} jobs show <작업 번호> | ${einCommand} jobs recheck <작업 번호>`;
+const usage = `사용법: ${einCommand} jobs | jobs show|recheck <작업 번호> | jobs drop|resend <작업 번호> <시도> --pane-cleared`;
+const positiveId = (value?: string) => value && /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
 const recentLimit = 20;
 
 type StoredJob = Pick<Job, "id" | "project" | "status" | "stage" | "attempt" | "reason" | "sessionId" |
@@ -103,6 +106,10 @@ function details(job: InspectedJob): string {
     lines.push(`보류 사유: ${job.reason ?? "기록 없음"}`, delivery?.terminal
       ? "확인할 곳: 위 Slack 대화에서 봇의 채널 접근과 게시 권한을 확인하세요."
       : "확인할 곳: 수신기 로그와 herdr pane에서 실행기 세션 및 해당 시도의 결과 파일을 확인하세요.");
+    if (job.reason === "DELIVERY-AMBIGUOUS") lines.push(
+      "원래 작업이 실행됐는지 확인하고 pane에 남은 초안을 지우세요. 자동으로 Enter를 보내지 않습니다.",
+      `폐기: ${einCommand} jobs drop ${job.id} ${job.attempt} --pane-cleared`,
+      `새 시도로 재전송: ${einCommand} jobs resend ${job.id} ${job.attempt} --pane-cleared`);
   } else if (delivery?.status === "held") {
     lines.push(`보류 사유: ${delivery.reason ?? "기록 없음"}`,
       "확인할 곳: 위 Slack 대화에서 실제 게시 여부와 봇의 채널 접근 및 기록 조회 권한을 확인하세요.");
@@ -122,24 +129,40 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
     console.log(usage);
     return;
   }
-  let id: number | undefined;
-  const recheck = args[0] === "recheck";
+  const [command, value, attemptText, confirmation] = args;
+  const recover = command === "drop" || command === "resend";
+  const recheck = command === "recheck";
+  const id = positiveId(value);
+  const attempt = positiveId(attemptText);
   if (args.length) {
-    const [command, value] = args;
-    if ((command !== "show" && !recheck) || args.length !== 2 || !value || !/^[1-9]\d*$/u.test(value) ||
-      !Number.isSafeInteger(Number(value))) throw new SetupError(usage);
-    id = Number(value);
+    if (!id || (recover ? args.length !== 4 || !attempt || confirmation !== "--pane-cleared" :
+      (command !== "show" && !recheck) || args.length !== 2)) throw new SetupError(usage);
   }
   const config = loadConfig(configPath);
   try {
     using db = hasPrivateStateFile(config.stateFile) ? new Database(config.stateFile,
-      recheck ? { readwrite: true, strict: true } : { readonly: true, strict: true }) : null;
+      recheck || recover ? { readwrite: true, strict: true } : { readonly: true, strict: true }) : null;
     db?.exec("PRAGMA busy_timeout = 200");
     const jobs = db ? readJobs(db, config, id) : [];
     if (id !== undefined) {
       let [job] = jobs;
       if (!job) throw new SetupError(`작업 #${id} 정보를 찾을 수 없습니다.`);
-      if (recheck && db && (job.hasAnswer || job.questionDelivery) && job.delivery?.status === "held" && !job.delivery.terminal) {
+      if (recover && db && attempt) {
+        // Keep the routing stage and session pinned. A new attempt gets a distinct durable reservation.
+        const resend = command === "resend";
+        db.transaction(() => {
+          const changed = db.query<{ key: string }, [string, string | null, number, number, number, number]>(`UPDATE jobs SET status = ?, reason = ?, attempt = attempt + ?
+          WHERE id = ? AND attempt = ? AND status = 'held' AND reason = 'DELIVERY-AMBIGUOUS'
+          AND stage LIKE 'running/%' AND (? = 0 OR EXISTS (
+            SELECT 1 FROM job_sessions s WHERE s.id = jobs.sessionId AND s.nativeId IS NOT NULL)) RETURNING key`)
+            .get(resend ? "active" : "done", resend ? `resend:${attempt + 1}` : null, Number(resend), id, attempt, Number(resend));
+          if (!changed) throw new SetupError("해당 보류 시도를 찾을 수 없거나 원래 세션 ID가 없어 재전송할 수 없습니다.");
+          if (!resend) new JobCorrections(db, () => undefined).finishJob(id, attempt);
+          transitionProgress(db, "job:" + changed.key, resend ? { phase: "running" } : { phase: "completed", detail: "운영자 폐기" });
+        }).immediate();
+        [job] = readJobs(db, config, id);
+        if (!job) throw new StateError(`작업 #${id} 정보를 찾을 수 없습니다.`);
+      } else if (recheck && db && (job.hasAnswer || job.questionDelivery) && job.delivery?.status === "held" && !job.delivery.terminal) {
         const retryAfter = await recheckHeldDelivery(db, config, job.delivery.id, signal);
         [job] = readJobs(db, config, id);
         if (!job) throw new StateError(`작업 #${id} 정보를 찾을 수 없습니다.`);

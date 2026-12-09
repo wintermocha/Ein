@@ -27,10 +27,10 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function jobs(verb: string, id: number) {
+async function jobs(verb: string, id: number, ...confirmation: string[]) {
   const preload = peer ? "sdk-slack-redirect" : "orchestrate-slack";
   const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", `./test/fixtures/${preload}.ts`,
-    "src/cli.ts", "jobs", verb, String(id)], {
+    "src/cli.ts", "jobs", verb, String(id), ...confirmation], {
     env: { HOME: dir, PATH: dir, EIN_CONFIG: join(dir, "config.json"), EIN_BOT_TOKEN: "xoxb-fixture",
       ...(peer ? { EIN_TEST_SLACK_API: peer.apiUrl, NODE_EXTRA_CA_CERTS: peer.caFile } :
         { FIXTURE_PHASE: "choice-recheck", FIXTURE_ROOT: dir }) },
@@ -63,6 +63,24 @@ function holdOutgoing() {
       } } },
   };
 }
+
+test.each(["drop", "resend"])("jobs %s resolves only the specified ambiguous attempt once", async verb => {
+  enqueue(1);
+  const ref = state.jobs.reserveSession({ id: "session", cwd: dir, runner: "codex", paneId: "p1" });
+  state.jobs.advance(1, 0, { stage: "running/main", sessionId: ref.id });
+  state.jobs.hold(1, 1, "DELIVERY-AMBIGUOUS");
+  expect((await jobs(verb, 1, "2", "--pane-cleared")).code).toBe(1);
+  expect((await jobs(verb, 1, "1")).code).toBe(1);
+  if (verb === "resend") {
+    expect((await jobs(verb, 1, "1", "--pane-cleared")).code).toBe(1);
+    state.jobs.updateSession({ ...ref, nativeId: crypto.randomUUID() });
+  }
+  expect(state.jobs.get(1)?.status).toBe("held");
+  expect((await jobs(verb, 1, "1", "--pane-cleared")).code).toBe(0);
+  expect(state.jobs.get(1)).toMatchObject(verb === "drop" ? { status: "done", attempt: 1 } :
+    { status: "active", stage: "running/main", attempt: 2, sessionId: ref.id });
+  expect((await jobs(verb, 1, "1", "--pane-cleared")).code).toBe(1);
+});
 
 test("concurrent and repeated rechecks confirm the original reply once and unblock later replies in order", async () => {
   enqueue(1);

@@ -9,10 +9,8 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	"ein.local/sniffer/internal/config"
-	"ein.local/sniffer/internal/host"
 	"ein.local/sniffer/internal/model"
 	"ein.local/sniffer/internal/search"
 	"ein.local/sniffer/internal/store"
@@ -47,8 +45,7 @@ func Run(args []string, in io.Reader, out, errout io.Writer) error {
 	if policy != "" && (policy != "assigned" || !validBindingID(os.Getenv(expectedProjectEnv))) {
 		switch args[0] {
 		case "hook":
-			_, err = io.WriteString(out, "{}\n")
-			return err
+			return a.hook(args[1:])
 		case "version", "help", "-h", "--help":
 		default:
 			return errors.New("delegated session has no assigned memory project")
@@ -56,10 +53,8 @@ func Run(args []string, in io.Reader, out, errout io.Writer) error {
 	}
 	if os.Getenv("EIN_SNIFFER_ROLE") == "memory-agent" {
 		switch args[0] {
-		case "hook":
-			_, err = io.WriteString(out, "{}\n")
-			return err
-		case "version", "help", "agent-guard", "mcp":
+		// hook applies the process check and skips recall inside the memory agent.
+		case "hook", "version", "help", "agent-guard", "mcp":
 		default:
 			return errors.New("read-only memory-agent role cannot invoke this Sniffer command")
 		}
@@ -524,84 +519,6 @@ func (a app) project(args []string) error {
 	return a.json(map[string]string{"project_id": bare, "root": root, "parent": *parent})
 }
 
-func (a app) hook(args []string) error {
-	started := time.Now()
-	// Launcher-only activation also applies when the hook is installed globally.
-	if os.Getenv("EIN_SNIFFER_RUN_ID") == "" || os.Getenv("EIN_SNIFFER_ROLE") == "memory-agent" {
-		_, err := io.WriteString(a.out, "{}\n")
-		return err
-	}
-	if len(args) == 0 {
-		return errors.New("hook host required")
-	}
-	h, err := host.Canonical(args[0])
-	if err != nil {
-		return err
-	}
-	f := a.flags("hook")
-	name := f.String("event", "", "known event name")
-	if err = parse(f, args[1:]); err != nil {
-		return err
-	}
-	// Hooks fail open for the main task: diagnostics never echo prompts or memory.
-	fail := func(reason string) error {
-		fmt.Fprintln(a.err, "sniffer hook:", reason)
-		_, e := io.WriteString(a.out, "{}\n")
-		return e
-	}
-	raw, err := io.ReadAll(io.LimitReader(a.in, host.MaxEventBytes+1))
-	if err != nil {
-		return fail("cannot read host event")
-	}
-	if *name != "" {
-		raw, err = host.WithEventName(raw, *name)
-		if err != nil {
-			return fail("invalid host event")
-		}
-	}
-	event, err := host.Decode(h, raw)
-	if err != nil {
-		return fail("unsupported or invalid host event")
-	}
-	if event.EventID == "" {
-		event.EventID = worker.RandomID()
-	}
-	c, err := config.Load(a.paths)
-	if err != nil {
-		return fail("recall configuration unavailable")
-	}
-	ctx, cancel := context.WithDeadline(context.Background(), started.Add(worker.EventBudget(h, event, c.Recall.WaitMillis)))
-	defer cancel()
-	client, err := worker.ClientFromEnv()
-	if err != nil {
-		return fail("worker unavailable")
-	}
-	var response worker.Response
-	if err = client.Post(ctx, "/v1/event", event, &response); err != nil && ctx.Err() == nil {
-		return fail("recall unavailable")
-	}
-	if ctx.Err() != nil {
-		response = worker.Response{}
-	}
-	hookContext := response.Context
-	if (h == "codex" && event.Name == "SessionStart") || (h == "agy" && event.Name == "PreInvocation") {
-		hookContext = strings.TrimSpace(delegationGuide + "\n\n" + hookContext)
-	}
-	b, err := host.Encode(h, event.Name, hookContext)
-	if err != nil {
-		return fail("invalid adapter output")
-	}
-	_, writeErr := a.out.Write(b)
-	if response.DeliveryID != "" {
-		outcome := "emitted"
-		if writeErr != nil {
-			outcome = "uncertain"
-		}
-		var ignored any
-		_ = client.Post(ctx, "/v1/ack", worker.Ack{ConversationID: response.ConversationID, Epoch: response.Epoch, DeliveryID: response.DeliveryID, Outcome: outcome}, &ignored)
-	}
-	return writeErr
-}
 func (a app) recall(args []string) error {
 	f := a.flags("memory recall")
 	id := f.String("id", "", "memory ID")

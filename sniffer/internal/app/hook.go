@@ -61,10 +61,10 @@ func (a app) hook(args []string) error {
 		}
 	}
 
-	// The process check works without recall. Recall remains launcher-only and
-	// must not cross the delegated memory boundary.
+	// The process check works without recall. Recall remains launcher-only, never
+	// runs inside the memory agent, and must not cross the delegated memory boundary.
 	policy := os.Getenv(delegationEnv)
-	if os.Getenv("EIN_SNIFFER_RUN_ID") == "" ||
+	if os.Getenv("EIN_SNIFFER_RUN_ID") == "" || os.Getenv("EIN_SNIFFER_ROLE") == "memory-agent" ||
 		policy != "" && (policy != "assigned" || !validBindingID(os.Getenv(expectedProjectEnv))) {
 		_, err := io.WriteString(a.out, neutral)
 		return err

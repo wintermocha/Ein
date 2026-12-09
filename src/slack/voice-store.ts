@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { AudioAttachment } from "./routing";
+import type { AudioAttachment, RecordFields } from "./routing";
 
 export type VoiceSource = "dm" | "dm-thread" | "mention" | "thread-mention" | "own-thread";
 export type VoiceReceiver = "listen" | "orchestrate" | { readonly session: string };
@@ -63,6 +63,8 @@ export class VoiceStore {
       for (const name of ["receiveMode", "receiveSession"]) {
         if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE slack_voice_inputs ADD COLUMN ${name} TEXT`);
       }
+      db.exec(`CREATE INDEX IF NOT EXISTS slack_voice_pending_thread
+        ON slack_voice_inputs(receiveMode, receiveSession, channel, id) WHERE phase = 'pending'`);
     }).immediate();
   }
 
@@ -94,13 +96,23 @@ export class VoiceStore {
     `).get(channel, threadTs, this.mode, this.session));
   }
 
-  next(ownerUser: string): PendingVoiceInput | undefined {
-    const row = this.db.query<VoiceRow, [string, string, string]>(`
+  /** The worker settles voice rows by id, so followers only need the last preceding reservation. */
+  blockingVoice({ channel, threadTs, source }: Pick<RecordFields, "channel" | "threadTs" | "source">): number | null {
+    return this.db.query<{ id: number }, [string, string, string, string, string]>(`
+      SELECT id FROM slack_voice_inputs
+      WHERE phase = 'pending' AND receiveMode = ? AND receiveSession = ? AND channel = ?
+        AND (threadTs = ? OR (source = 'dm' AND ? = 'dm'))
+      ORDER BY id DESC LIMIT 1
+    `).get(this.mode, this.session, channel, threadTs, source)?.id ?? null;
+  }
+
+  next(ownerUser?: string): PendingVoiceInput | undefined {
+    const row = this.db.query<VoiceRow, [string, string, string | null, string | null]>(`
       SELECT id, eventKey, channel, threadTs, ts, source, user, caption, filesJson
       FROM slack_voice_inputs
-      WHERE user = ? AND phase = 'pending' AND receiveMode = ? AND receiveSession = ?
+      WHERE phase = 'pending' AND receiveMode = ? AND receiveSession = ? AND (? IS NULL OR user = ?)
       ORDER BY id LIMIT 1
-    `).get(ownerUser, this.mode, this.session);
+    `).get(this.mode, this.session, ownerUser ?? null, ownerUser ?? null);
     return row ? this.decode(row) : undefined;
   }
 
@@ -121,7 +133,7 @@ export class VoiceStore {
     `).run(id);
   }
 
-  markFailed(id: number, notice: string): void {
+  markFailed(id: number, notice: string | null): void {
     this.db.query(`
       UPDATE slack_voice_inputs
       SET phase = 'failed', caption = NULL, filesJson = NULL, error = ?

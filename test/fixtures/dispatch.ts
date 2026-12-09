@@ -13,6 +13,7 @@ type Options = {
   readonly runner?: Runner;
   readonly verification?: boolean;
   readonly projects?: Config["projects"];
+  readonly hooks?: Config["hooks"];
 };
 let sequence = 0;
 export const timestamp = () => `1700000000.${String(++sequence).padStart(6, "0")}`;
@@ -27,7 +28,8 @@ export function createHarness(runTurn: RunTurn, options: Options = {}) {
     ...(options.verification && { taskVerification: { enabled: true } }),
     projects: options.projects ?? { web: { path: "/repo/web", channels: ["CWEB"] }, api: { path: "/repo/api", channels: ["CAPI"] } },
   };
-  const state = new ReceiverState(config.stateFile, config.team, config.botUser, "orchestrate");
+  const state = new ReceiverState(config.stateFile, config.team, config.botUser, "orchestrate", [],
+    { hooks: options.hooks, ownerUser: config.ownerUser });
   const calls: TurnRequest[] = [];
   let fatal = false;
   const dispatcher = new Dispatcher({

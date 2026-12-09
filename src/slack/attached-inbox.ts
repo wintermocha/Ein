@@ -5,6 +5,7 @@ import { retireSupersededQuestion, type DeliveryStore } from "./delivery-store";
 import type { ProgressStore } from "./progress-store";
 import { redactCredentials } from "../redaction";
 import { VerificationStore } from "../orchestrator/verification-store";
+import type { LifecycleHooks } from "../orchestrator/lifecycle-hooks";
 import { cancelChoicePrompt, ChoiceStore, registerChoicePrompt, type ChoicePrompt } from "./choice-store";
 import { MAX_SLACK_TEXT_LENGTH, sanitizeChoicePrompt, type ChoiceSpec } from "./choice-spec";
 import { compareSlackTs } from "./thread-history";
@@ -26,7 +27,7 @@ export class AttachedInbox {
   readonly tasks: VerificationStore;
   readonly sessionId: string;
   constructor(private readonly db: Database, private readonly deliveries: DeliveryStore,
-    private readonly session: string, private readonly progress?: ProgressStore) {
+    private readonly session: string, private readonly progress?: ProgressStore, private readonly hooks?: LifecycleHooks) {
     this.sessionId = session;
     db.exec(`
       CREATE TABLE IF NOT EXISTS attached_inbox (
@@ -134,6 +135,7 @@ export class AttachedInbox {
       this.db.query("UPDATE attached_inbox SET offered = 1 WHERE receipt = ?").run(message.receipt);
       if (!this.tasks.isEscalationReceipt(message.receipt)) {
         this.progress?.transition("attached:" + message.receipt, { phase: "running" });
+        this.hooks?.record({ taskId: message.receipt, attempt: 1, project: null, status: "running", text: "" });
       }
       return message;
     })();
@@ -165,6 +167,7 @@ export class AttachedInbox {
       registerChoicePrompt(this.db, { deliveryId, targetKind: "attached", targetId: this.session,
         channel: message.channel, threadTs: message.threadTs, expectedUser, sourceReceipt: isReview ? receipt : null }, sanitized);
       if (!isReview) this.progress?.transition("attached:" + receipt, { phase: "completed" });
+      this.hooks?.record({ taskId: receipt, attempt: 1, project: null, status: "held", text: sanitized.question });
     }).immediate();
   }
 
@@ -193,6 +196,7 @@ export class AttachedInbox {
       if (!destination) throw new SetupError("검수 작업의 원래 Slack 대화를 찾을 수 없습니다.");
       this.deliveries.queueDelivery("attached:" + targetReceipt, this.session, destination.channel, destination.threadTs, answer);
       this.progress?.transition("attached:" + targetReceipt, { phase: "completed" });
+      this.hooks?.record({ taskId: targetReceipt, attempt: 1, project: null, status: "done", text: answer });
     })();
   }
 }

@@ -199,6 +199,30 @@ ein listen
 
 리드와 연결할 이벤트 출력은 stdout으로 나가고, 운영 로그와 오류 진단은 stderr로 출력됩니다. 같은 Slack 앱에 Socket Mode 연결을 여러 개 띄우면 Slack이 이벤트를 연결마다 나누어 보내므로 하나만 유지하세요. 사내 Gateway CA 인증서가 필요한 Mac에서는 신뢰할 PEM 파일 경로를 `NODE_EXTRA_CA_CERTS` 환경변수에 지정합니다. 실행 스크립트는 Bun의 `--use-system-ca` 옵션을 사용합니다.
 
+### 작업 수명주기 hook
+
+`config.json`의 `hooks`에 필요한 항목만 넣은 뒤 수신기를 다시 시작하세요.
+
+```json
+{
+  "hooks": {
+    "onTaskDone": ["/usr/bin/osascript", "-e", "display notification \"Ein 작업 완료\""],
+    "onTaskReport": ["/절대/경로/기록-도구", "--", "{taskId}", "{project}", "{status}", "{text}"],
+    "onSessionLost": ["/절대/경로/알림-도구", "--", "{taskId}", "{text}"],
+    "onTaskHeld": ["/절대/경로/알림-도구", "--", "{taskId}", "{text}"]
+  }
+}
+```
+
+- `onTaskDone`: 최종 답변이 발송 큐에 기록될 때 (`done`).
+- `onTaskReport`: 실행 또는 검수 단계에 진입할 때 (`running`, `verifying`). Slack 상태 메시지의 경과 시간 갱신이나 재전송은 포함하지 않습니다.
+- `onSessionLost`: 오케스트레이션 턴의 세션이 사라졌음을 확인할 때 (`lost`). 이때 작업도 보류되므로 `onTaskHeld`를 함께 설정했다면 두 hook 모두 실행합니다.
+- `onTaskHeld`: 오케스트레이션이 작업을 보류하거나 추가 답변을 기다릴 때, 또는 연결된 세션에서 Slack 질문을 등록할 때 (`held`).
+
+`{taskId}`는 작업 번호(연결된 세션에서는 요청 영수증), `{project}`는 배정된 프로젝트 ID(없으면 빈 문자열), `{status}`는 위 상태, `{text}`는 회신·질문·보류 사유·중간 결과(없으면 빈 문자열)입니다. 첫 요소는 고정된 실행 파일이며, 치환은 이후 인수에만 적용합니다. 셸을 거치지 않고 인수 경계를 그대로 보존합니다. 텍스트는 데이터이므로 이를 명령으로 해석하는 스크립트나 옵션에는 연결하지 마세요.
+
+hook은 상태 기록 후 백그라운드에서 실행됩니다. 표준 입출력은 연결하지 않으며, 실행 프로세스는 2초가 지나면 종료합니다. 실패해도 작업 처리와 Slack 발송을 계속하고 재시도하지 않습니다. 상태 DB에 전이별 실행 예약을 기록하므로 같은 전이를 재시작이나 복구 때 반복하지 않습니다. 예약 직후 수신기가 종료되면 해당 hook은 실행되지 않을 수 있습니다.
+
 ## 리드 입력 계약
 
 ```text

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, linkSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, selectVerifier, sessionModel } from "../src/config";
+import { loadConfig, selectVerifier, sessionModel, type Config } from "../src/config";
 
 const minimum = { team: "TTEST", appId: "ATEST", botUser: "UBOT", ownerUser: "UOWNER", watchChannels: [] };
 let folder: string;
@@ -40,6 +40,22 @@ test("receiver-only configs require no runner or projects", () => {
   expect(result.projects).toEqual({});
   expect(preflight().err).toContain("runner");
 });
+
+test("loads all four lifecycle hook argv templates", () => {
+  const hooks = {
+    onTaskDone: ["/path with spaces/notify", "--", "{text}"],
+    onTaskReport: ["notify", "{taskId}", "{project}"],
+    onSessionLost: ["notify", "{status}"],
+    onTaskHeld: ["notify", ""],
+  } satisfies NonNullable<Config["hooks"]>;
+  expect(config({ stateFile: "test.sqlite", hooks }).hooks).toEqual(hooks);
+});
+
+test.each([[], [" "], "{text}", ["{project}/notify"], ["notify", 42], ["notify", "\0"]].map(argv => ({ argv })))(
+  "rejects invalid hook argv: %j", ({ argv }) => {
+    expect(() => config({ stateFile: "test.sqlite", hooks: { onTaskDone: argv } })).toThrow("hooks");
+  },
+);
 
 test("each host uses its configured model or its own default", () => {
   const { models } = config({ models: { claude: "opus[1m]", omo: "provider/custom-model" } });

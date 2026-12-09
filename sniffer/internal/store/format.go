@@ -39,7 +39,15 @@ func Parse(data []byte) (model.Memory, error) {
 	if len(node.Content) != 1 || node.Content[0].Kind != yaml.MappingNode {
 		return m, fmt.Errorf("frontmatter must be a mapping")
 	}
-	if err := checkYAML(node.Content[0]); err != nil {
+	fields := node.Content[0]
+	for i := 0; i < len(fields.Content); i += 2 {
+		key, value := fields.Content[i], fields.Content[i+1]
+		// Only this field accepts an implicit YAML timestamp in addition to a string.
+		if key.Value == "expires" && value.Tag == "!!timestamp" && value.Style&yaml.TaggedStyle == 0 {
+			value.Tag = "!!str"
+		}
+	}
+	if err := checkYAML(fields); err != nil {
 		return m, err
 	}
 	if err := checkFields(node.Content[0]); err != nil {
@@ -102,6 +110,10 @@ func checkFields(n *yaml.Node) error {
 		case "id", "scope_id", "description", "key", "updated_at":
 			if v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
 				return fmt.Errorf("%s must be a YAML string", k)
+			}
+		case "expires":
+			if v.Kind != yaml.ScalarNode || v.Tag != "!!str" || v.Value == "" {
+				return fmt.Errorf("expires는 시간대가 포함된 RFC3339 시각이어야 합니다")
 			}
 		case "aliases", "tags":
 			if v.Kind != yaml.SequenceNode {

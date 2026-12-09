@@ -122,7 +122,10 @@ func (s *Service) resolve(b Binding) (string, string, ledger.Session, error) {
 	return project, hex.EncodeToString(hash[:]), base, nil
 }
 
-func (s *Service) lock(key string) (string, func(), error) {
+func (s *Service) lock(ctx context.Context, key string) (string, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	dir := filepath.Join(s.Paths.State, "sessions")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", nil, err
@@ -135,7 +138,7 @@ func (s *Service) lock(key string) (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err = ledger.LockExclusive(ctx, f); err != nil {
 		f.Close()
 		return "", nil, err
 	}
@@ -174,7 +177,7 @@ func (s *Service) Begin(ctx context.Context, in BeginInput) (Response, error) {
 	if strings.TrimSpace(in.Query) == "" || len(in.Query) > 8192 || len(in.Context) > 32*1024 || !utf8.ValidString(in.Query+in.Context) {
 		return Response{}, errors.New("invalid observation size or encoding")
 	}
-	path, unlock, err := s.lock(key)
+	path, unlock, err := s.lock(ctx, key)
 	if err != nil {
 		return Response{}, err
 	}
@@ -197,6 +200,9 @@ func (s *Service) Begin(ctx context.Context, in BeginInput) (Response, error) {
 	}
 	req := native.Request{ConversationID: in.ConversationID, RequestID: ID(), TurnID: in.TurnID, Query: in.Query, Context: in.Context}
 	a := active{Request: req, Project: project, Epoch: epoch, Ancestors: anc, Expires: time.Now().Add(3 * time.Minute).Unix(), EventID: in.EventID}
+	if err := ctx.Err(); err != nil {
+		return Response{}, err
+	}
 	if err = writeActive(path, a); err != nil {
 		return Response{}, err
 	}
@@ -214,7 +220,7 @@ func (s *Service) Tool(ctx context.Context, b Binding, name string, args json.Ra
 	if err != nil {
 		return nil, err
 	}
-	path, unlock, err := s.lock(key)
+	path, unlock, err := s.lock(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +266,7 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	if err != nil {
 		return Response{}, err
 	}
-	path, unlock, err := s.lock(key)
+	path, unlock, err := s.lock(ctx, key)
 	if err != nil {
 		return Response{}, err
 	}
@@ -283,13 +289,19 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	if err != nil {
 		return Response{}, err
 	}
-	a.Finished = true
-	if err = writeActive(path, a); err != nil {
-		return Response{}, err
+	// Finish the request only with its final outcome. A completion cut off before
+	// then stays retryable; the claim is keyed by request ID, so a retry never
+	// delivers the same batch twice.
+	finish := func(r Response) (Response, error) {
+		a.Finished = true
+		if err := writeActive(path, a); err != nil {
+			return Response{}, err
+		}
+		return r, nil
 	}
 	if d.Decision == "none" {
 		result.Status = "none_selected"
-		return result, nil
+		return finish(result)
 	}
 	snap, err := s.Snapshot(ctx)
 	if err != nil {
@@ -298,7 +310,7 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	anc, err := snap.AccessChain(project)
 	if err != nil || strings.Join(anc, "\x00") != strings.Join(a.Ancestors, "\x00") {
 		result.Status = "stale_scope"
-		return result, nil
+		return finish(result)
 	}
 	memories := []model.Memory{}
 	distance := map[string]int{}
@@ -311,7 +323,7 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 		m, e := search.Read(snap, project, ref.ID)
 		if e != nil || m.Revision != ref.Revision {
 			result.Status = "stale_memory"
-			return result, nil
+			return finish(result)
 		}
 		if m.ExpiredAt(now) {
 			continue
@@ -322,7 +334,7 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 			for _, other := range active.Memories {
 				if n, allowed := distance[other.ScopeID]; allowed && other.Key == m.Key && n < distance[m.ScopeID] {
 					result.Status = "stale_memory"
-					return result, nil
+					return finish(result)
 				}
 			}
 		}
@@ -338,10 +350,10 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	memories = Bound(memories, s.Config.Recall.OutputBytes)
 	if len(memories) == 0 {
 		result.Status = "output_budget"
-		return result, nil
+		return finish(result)
 	}
 	base.Epoch = epoch
-	delivery, err := s.Ledger.ClaimAutomatic(base, ledger.ClaimRequest{
+	delivery, err := s.Ledger.ClaimAutomatic(ctx, base, ledger.ClaimRequest{
 		Owner: "session-" + key, EventID: b.RequestID, Memories: memories,
 	})
 	if err != nil {
@@ -349,16 +361,20 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 	}
 	if len(delivery.Memories) == 0 {
 		result.Status = "duplicate"
-		return result, nil
+		return finish(result)
 	}
 	result.Status = "claimed"
 	result.Context = Format(delivery.Memories)
 	result.DeliveryID = delivery.ID
 	result.Snapshot = snap.Commit
-	return result, nil
+	return finish(result)
 }
 
 func (s *Service) Ack(b Binding, id string, epoch int, outcome string) error {
+	return s.AckContext(context.Background(), b, id, epoch, outcome)
+}
+
+func (s *Service) AckContext(ctx context.Context, b Binding, id string, epoch int, outcome string) error {
 	_, key, base, err := s.resolve(b)
 	if err != nil {
 		return err
@@ -366,20 +382,24 @@ func (s *Service) Ack(b Binding, id string, epoch int, outcome string) error {
 	base.Epoch = epoch
 	switch outcome {
 	case "emitted":
-		return s.Ledger.Emitted(base, id, "session-"+key)
+		return s.Ledger.EmittedContext(ctx, base, id, "session-"+key)
 	case "uncertain":
-		return s.Ledger.Uncertain(base, id, "session-"+key)
+		return s.Ledger.UncertainContext(ctx, base, id, "session-"+key)
 	default:
 		return errors.New("invalid delivery outcome")
 	}
 }
 
 func (s *Service) Cancel(b Binding, reset bool) (Response, error) {
+	return s.CancelContext(context.Background(), b, reset)
+}
+
+func (s *Service) CancelContext(ctx context.Context, b Binding, reset bool) (Response, error) {
 	project, key, base, err := s.resolve(b)
 	if err != nil {
 		return Response{}, err
 	}
-	path, unlock, err := s.lock(key)
+	path, unlock, err := s.lock(ctx, key)
 	if err != nil {
 		return Response{}, err
 	}
@@ -400,7 +420,7 @@ func (s *Service) Cancel(b Binding, reset bool) (Response, error) {
 			b.EventID = ID()
 		}
 		before := epoch
-		epoch, err = s.Ledger.AdvanceEpoch(base, b.EventID)
+		epoch, err = s.Ledger.AdvanceEpochContext(ctx, base, b.EventID)
 		if err == nil && epoch == before {
 			return Response{Status: "duplicate_reset", ProjectID: project, ConversationID: b.ConversationID, Epoch: epoch}, nil
 		}
@@ -414,7 +434,7 @@ func (s *Service) Cancel(b Binding, reset bool) (Response, error) {
 			return Response{}, err
 		}
 	}
-	_ = s.Ledger.RecoverOwner("session-" + key)
+	_ = s.Ledger.RecoverSession(ctx, base, "session-"+key)
 	return Response{Status: "cancelled", ProjectID: project, ConversationID: b.ConversationID, Epoch: epoch}, nil
 }
 
@@ -454,7 +474,7 @@ func (s *Service) Manual(ctx context.Context, b Binding, ids []string, force boo
 	if b.EventID == "" {
 		b.EventID = ID()
 	}
-	d, err := s.Ledger.Claim(base, "session-"+key, b.EventID, memories, force)
+	d, err := s.Ledger.ClaimContext(ctx, base, "session-"+key, b.EventID, memories, force)
 	if err != nil {
 		return Response{}, err
 	}

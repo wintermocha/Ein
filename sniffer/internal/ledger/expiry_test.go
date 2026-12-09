@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,7 +37,7 @@ func TestAutomaticClaimOmitsMemoriesExpiringAtLockedClaim(t *testing.T) {
 		return boundary
 	}
 
-	delivery, err := l.ClaimAutomatic(session, ClaimRequest{
+	delivery, err := l.ClaimAutomatic(context.Background(), session, ClaimRequest{
 		Owner: "recall", EventID: "expiry", Memories: []model.Memory{expiring, active},
 	})
 	if err != nil {

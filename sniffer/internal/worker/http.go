@@ -11,11 +11,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"ein.local/sniffer/internal/host"
 )
+
+const deadlineHeader = "X-Sniffer-Deadline-Nanos"
 
 func (e *Engine) Handler(token string) http.Handler {
 	mux := http.NewServeMux()
@@ -39,7 +42,7 @@ func (e *Engine) Handler(token string) http.Handler {
 		if !decode(w, r, &a) {
 			return
 		}
-		respond(w, map[string]string{"status": "ok"}, e.Acknowledge(a))
+		respond(w, map[string]string{"status": "ok"}, e.acknowledge(r.Context(), a))
 	})
 	mux.HandleFunc("/v1/recall", func(w http.ResponseWriter, r *http.Request) {
 		var v RecallRequest
@@ -64,6 +67,13 @@ func (e *Engine) Handler(token string) http.Handler {
 		if len(token) < 32 || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
 			http.Error(w, "unauthorized", 401)
 			return
+		}
+		// The hook and worker are on the same machine. Do not restart the
+		// hook's budget after transport and request decoding.
+		if ns, err := strconv.ParseInt(r.Header.Get(deadlineHeader), 10, 64); err == nil {
+			ctx, cancel := context.WithDeadline(r.Context(), time.Unix(0, ns))
+			defer cancel()
+			r = r.WithContext(ctx)
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -140,6 +150,9 @@ func (c Client) Post(ctx context.Context, path string, in, out any) error {
 	}
 	r.Header.Set("Authorization", "Bearer "+c.Token)
 	r.Header.Set("Content-Type", "application/json")
+	if deadline, ok := ctx.Deadline(); ok {
+		r.Header.Set(deadlineHeader, strconv.FormatInt(deadline.UnixNano(), 10))
+	}
 	resp, err := c.HTTP.Do(r)
 	if err != nil {
 		return err

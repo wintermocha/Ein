@@ -6,6 +6,7 @@ package ledger
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -150,7 +151,44 @@ func (l *Ledger) ensureDir(create bool) (bool, error) {
 	return true, nil
 }
 
-func (l *Ledger) lock(key string) (func(), error) {
+// LockExclusive waits for a flock without trapping a cancelled request in the kernel.
+func LockExclusive(ctx context.Context, f *os.File) error {
+	const retry = 5 * time.Millisecond
+	var ticker *time.Ticker
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
+		}
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		switch err {
+		case nil:
+			return nil
+		case syscall.EINTR:
+			continue
+		case syscall.EWOULDBLOCK:
+			if ticker == nil {
+				ticker = time.NewTicker(retry)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
+		default:
+			return err
+		}
+	}
+}
+
+func (l *Ledger) lock(ctx context.Context, key string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if _, err := l.ensureDir(true); err != nil {
 		return nil, err
 	}
@@ -163,7 +201,7 @@ func (l *Ledger) lock(key string) (func(), error) {
 		f.Close()
 		return nil, errors.New("ledger lock must be a private regular file")
 	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err = LockExclusive(ctx, f); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -256,7 +294,10 @@ func (l *Ledger) read(key string) (state, error) {
 	return s, nil
 }
 
-func (l *Ledger) write(key string, s state) error {
+func (l *Ledger) write(ctx context.Context, key string, s state) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := validateState(s, key); err != nil {
 		return err
 	}
@@ -286,6 +327,9 @@ func (l *Ledger) write(key string, s state) error {
 		return err
 	}
 	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
 		return err
 	}
 	if err = os.Rename(name, filepath.Join(l.dir, key+".json")); err != nil {
@@ -378,12 +422,16 @@ type ClaimRequest struct {
 // repeated event returns its receipt/status with no payload, including when the
 // prior owner crashed. force permits a new explicit recall, never an event retry.
 func (l *Ledger) Claim(session Session, owner, eventID string, memories []model.Memory, force bool) (Delivery, error) {
-	return l.claim(session, ClaimRequest{Owner: owner, EventID: eventID, Memories: memories}, claimPolicy{force: force})
+	return l.ClaimContext(context.Background(), session, owner, eventID, memories, force)
+}
+
+func (l *Ledger) ClaimContext(ctx context.Context, session Session, owner, eventID string, memories []model.Memory, force bool) (Delivery, error) {
+	return l.claim(ctx, session, ClaimRequest{Owner: owner, EventID: eventID, Memories: memories}, claimPolicy{force: force})
 }
 
 // ClaimAutomatic excludes memories that have expired by the time the claim lock is held.
-func (l *Ledger) ClaimAutomatic(session Session, request ClaimRequest) (Delivery, error) {
-	return l.claim(session, request, claimPolicy{activeOnly: true})
+func (l *Ledger) ClaimAutomatic(ctx context.Context, session Session, request ClaimRequest) (Delivery, error) {
+	return l.claim(ctx, session, request, claimPolicy{activeOnly: true})
 }
 
 type claimPolicy struct {
@@ -391,7 +439,7 @@ type claimPolicy struct {
 	activeOnly bool
 }
 
-func (l *Ledger) claim(session Session, request ClaimRequest, policy claimPolicy) (Delivery, error) {
+func (l *Ledger) claim(ctx context.Context, session Session, request ClaimRequest, policy claimPolicy) (Delivery, error) {
 	key, err := baseKey(session)
 	if err != nil {
 		return Delivery{}, err
@@ -403,7 +451,7 @@ func (l *Ledger) claim(session Session, request ClaimRequest, policy claimPolicy
 	if err != nil {
 		return Delivery{}, err
 	}
-	unlock, err := l.lock(key)
+	unlock, err := l.lock(ctx, key)
 	if err != nil {
 		return Delivery{}, err
 	}
@@ -438,7 +486,7 @@ func (l *Ledger) claim(session Session, request ClaimRequest, policy claimPolicy
 	}
 	if len(selected) == 0 {
 		s.Events[event] = ""
-		if err = l.write(key, s); err != nil {
+		if err = l.write(ctx, key, s); err != nil {
 			return Delivery{}, err
 		}
 		return Delivery{State: "suppressed"}, nil
@@ -455,13 +503,13 @@ func (l *Ledger) claim(session Session, request ClaimRequest, policy claimPolicy
 	r := record{ID: id, Owner: request.Owner, Event: event, Epoch: session.Epoch, State: "claimed", CreatedAt: now, UpdatedAt: now, Memories: chosen}
 	s.Events[event] = id
 	s.Deliveries[id] = r
-	if err = l.write(key, s); err != nil {
+	if err = l.write(ctx, key, s); err != nil {
 		return Delivery{}, err
 	}
 	return Delivery{ID: id, Memories: selected, State: "claimed"}, nil
 }
 
-func (l *Ledger) transition(session Session, id, owner, target string) error {
+func (l *Ledger) transition(ctx context.Context, session Session, id, owner, target string) error {
 	key, err := baseKey(session)
 	if err != nil {
 		return err
@@ -469,7 +517,7 @@ func (l *Ledger) transition(session Session, id, owner, target string) error {
 	if !validToken(id, 256) || !validToken(owner, 256) {
 		return errors.New("delivery ID and owner are required")
 	}
-	unlock, err := l.lock(key)
+	unlock, err := l.lock(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -488,14 +536,20 @@ func (l *Ledger) transition(session Session, id, owner, target string) error {
 	r.State = target
 	r.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	s.Deliveries[id] = r
-	return l.write(key, s)
+	return l.write(ctx, key, s)
 }
 
 func (l *Ledger) Emitted(session Session, deliveryID, owner string) error {
-	return l.transition(session, deliveryID, owner, "emitted")
+	return l.EmittedContext(context.Background(), session, deliveryID, owner)
 }
 func (l *Ledger) Uncertain(session Session, deliveryID, owner string) error {
-	return l.transition(session, deliveryID, owner, "uncertain")
+	return l.UncertainContext(context.Background(), session, deliveryID, owner)
+}
+func (l *Ledger) EmittedContext(ctx context.Context, session Session, deliveryID, owner string) error {
+	return l.transition(ctx, session, deliveryID, owner, "emitted")
+}
+func (l *Ledger) UncertainContext(ctx context.Context, session Session, deliveryID, owner string) error {
+	return l.transition(ctx, session, deliveryID, owner, "uncertain")
 }
 
 // RecoverOwner marks the stopped worker's outstanding handoffs uncertain. It
@@ -521,34 +575,57 @@ func (l *Ledger) RecoverOwner(owner string) error {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		err = func() error {
-			unlock, err := l.lock(key)
-			if err != nil {
-				return err
-			}
-			defer unlock()
-			s, err := l.read(key)
-			if err != nil {
-				return err
-			}
-			changed := false
-			for id, r := range s.Deliveries {
-				if r.Owner != owner || r.State != "claimed" {
-					continue
-				}
-				r.State = "uncertain"
-				r.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-				s.Deliveries[id] = r
-				changed = true
-			}
-			if changed {
-				return l.write(key, s)
-			}
-			return nil
-		}()
-		if err != nil {
+		if err := l.recover(context.Background(), key, owner); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// RecoverSession only visits the affected conversation's ledger.
+func (l *Ledger) RecoverSession(ctx context.Context, session Session, owner string) error {
+	key, err := baseKey(session)
+	if err != nil {
+		return err
+	}
+	if !validToken(owner, 256) {
+		return errors.New("owner is required")
+	}
+	exists, err := l.ensureDir(false)
+	if err != nil || !exists {
+		return err
+	}
+	// No state means there is no outstanding claim to recover.
+	if _, err := os.Lstat(filepath.Join(l.dir, key+".json")); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return l.recover(ctx, key, owner)
+}
+
+func (l *Ledger) recover(ctx context.Context, key, owner string) error {
+	unlock, err := l.lock(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := l.read(key)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for id, r := range s.Deliveries {
+		if r.Owner != owner || r.State != "claimed" {
+			continue
+		}
+		r.State = "uncertain"
+		r.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		s.Deliveries[id] = r
+		changed = true
+	}
+	if changed {
+		return l.write(ctx, key, s)
 	}
 	return nil
 }
@@ -566,6 +643,10 @@ func (l *Ledger) Epoch(sessionbase Session) (int, error) {
 // AdvanceEpoch handles a documented compaction/reset signal. Repeated event IDs
 // never increment twice and return the active epoch, including after later resets.
 func (l *Ledger) AdvanceEpoch(sessionbase Session, eventID string) (int, error) {
+	return l.AdvanceEpochContext(context.Background(), sessionbase, eventID)
+}
+
+func (l *Ledger) AdvanceEpochContext(ctx context.Context, sessionbase Session, eventID string) (int, error) {
 	key, err := baseKey(sessionbase)
 	if err != nil {
 		return 0, err
@@ -573,7 +654,7 @@ func (l *Ledger) AdvanceEpoch(sessionbase Session, eventID string) (int, error) 
 	if !validToken(eventID, 2048) {
 		return 0, errors.New("reset event ID is required")
 	}
-	unlock, err := l.lock(key)
+	unlock, err := l.lock(ctx, key)
 	if err != nil {
 		return 0, err
 	}
@@ -591,7 +672,7 @@ func (l *Ledger) AdvanceEpoch(sessionbase Session, eventID string) (int, error) 
 	}
 	s.Epoch++
 	s.Advances[event] = s.Epoch
-	if err = l.write(key, s); err != nil {
+	if err = l.write(ctx, key, s); err != nil {
 		return 0, err
 	}
 	return s.Epoch, nil

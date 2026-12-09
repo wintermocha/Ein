@@ -14,6 +14,8 @@ import { ThreadStore } from "./thread-store";
 import { pruneHistory } from "./state-retention";
 export { StateError } from "./state-file";
 
+type Inbound = NonNullable<RoutedEvent["inbound"]>;
+
 const schema = `
   CREATE TABLE IF NOT EXISTS receiver (
     id INTEGER PRIMARY KEY CHECK (id = 1), team TEXT NOT NULL, botUser TEXT NOT NULL, cursor TEXT
@@ -54,6 +56,13 @@ export class ReceiverState {
       `);
       this.#db.transaction(() => {
         this.#db.exec(schema);
+        const columns = this.#db.query<{ name: string }, []>("PRAGMA table_info(outbox)").all();
+        if (!columns.some(column => column.name === "voiceBlocker")) {
+          this.#db.exec("ALTER TABLE outbox ADD COLUMN voiceBlocker INTEGER");
+          this.#db.exec("ALTER TABLE outbox ADD COLUMN deferredInbound TEXT");
+        }
+        this.#db.exec(`CREATE INDEX IF NOT EXISTS outbox_voice_blocker ON outbox(voiceBlocker, id)
+          WHERE voiceBlocker IS NOT NULL`);
         this.#db.query("INSERT OR IGNORE INTO receiver (id, team, botUser) VALUES (1, ?, ?)")
           .run(team, botUser);
         checkReceiverIdentity(this.#db, team, botUser);
@@ -83,7 +92,7 @@ export class ReceiverState {
     }
   }
 
-  consume(event: unknown, policy: Policy & BookmarkPolicy): RoutedEvent["track"] {
+  consume(event: unknown, policy: Policy & BookmarkPolicy, transcribeVoice = true): RoutedEvent["track"] {
     const ownsThread = (channel: string, threadTs: string) => {
       if (this.#threads.owns(channel, threadTs)) return true;
       // Orchestration accepts follow-ups as soon as a first mention queues, even before our reply.
@@ -105,11 +114,13 @@ export class ReceiverState {
       if (inbound) {
         if (inbound.recoverThread !== false) this.#threads.record(inbound, false);
         const { key, channel, source, user, ts } = inbound;
-        const marker = this.#db.query("INSERT OR IGNORE INTO outbox (key, line) VALUES (?, ?)")
-          .run(key, this.mode === "listen" && !inbound.voice ? inbound.line : null);
+        const voiceBlocker = !inbound.voice && !inbound.reaction ? this.voice.blockingVoice(inbound) : null;
+        const line = this.mode === "listen" && !inbound.voice && voiceBlocker === null ? inbound.line : null;
+        const marker = this.#db.query(`INSERT OR IGNORE INTO outbox (key, line, voiceBlocker, deferredInbound)
+          VALUES (?, ?, ?, ?)`).run(key, line, voiceBlocker, voiceBlocker === null ? null : JSON.stringify(inbound));
         if (marker.changes) {
           if (inbound.voice && source !== "reaction") {
-            this.voice.enqueue({
+            if (transcribeVoice) this.voice.enqueue({
               key,
               channel,
               threadTs: inbound.threadTs,
@@ -119,7 +130,7 @@ export class ReceiverState {
               caption: inbound.voice.caption,
               files: inbound.voice.files,
             });
-          } else if (this.deliverInbound(inbound, policy) === "command") {
+          } else if (voiceBlocker === null && this.deliverInbound(inbound, policy) === "command") {
             return track;
           }
         }
@@ -133,7 +144,7 @@ export class ReceiverState {
     })();
   }
 
-  private deliverInbound(inbound: NonNullable<RoutedEvent["inbound"]>, policy: Policy & BookmarkPolicy): "command" | void {
+  private deliverInbound(inbound: Inbound, policy: Policy & BookmarkPolicy): "command" | void {
     const { key, channel, source, user, text, ts } = inbound;
     if (user === policy.ownerUser && this.bookmarks?.consume(inbound, policy)) return "command";
     if (inbound.reaction) {
@@ -162,7 +173,7 @@ export class ReceiverState {
     }
   }
 
-  nextVoice(ownerUser: string): PendingVoiceInput | undefined {
+  nextVoice(ownerUser?: string): PendingVoiceInput | undefined {
     return this.voice.next(ownerUser);
   }
 
@@ -192,8 +203,22 @@ export class ReceiverState {
       } else {
         this.deliverInbound(resolved, policy);
       }
+      this.releaseVoiceFollowers(id, policy);
       return true;
     })();
+  }
+
+  private releaseVoiceFollowers(id: number, policy: Policy & BookmarkPolicy): void {
+    const followers = this.#db.query<{ id: number; deferredInbound: string }, [number]>(
+      "SELECT id, deferredInbound FROM outbox WHERE voiceBlocker = ? ORDER BY id",
+    ).all(id);
+    const release = this.#db.query("UPDATE outbox SET voiceBlocker = NULL, deferredInbound = NULL, line = ? WHERE id = ?");
+    for (const follower of followers) {
+      // Only consume writes this payload, after routing and redacting the event.
+      const inbound: Inbound = JSON.parse(follower.deferredInbound);
+      if (this.mode !== "listen") this.deliverInbound(inbound, policy);
+      release.run(this.mode === "listen" ? inbound.line : null, follower.id);
+    }
   }
 
   /**
@@ -206,12 +231,15 @@ export class ReceiverState {
   };
 
   /** The notice commits with the failure, so the sender retries or confirms it after any restart. */
-  failVoice(id: number, notice: string): void {
+  failVoice(id: number, notice: string | null, policy: Policy & BookmarkPolicy): void {
     this.#db.transaction(() => {
       const row = this.voice.getPending(id);
       if (!row) return;
       this.voice.markFailed(id, notice);
-      this.jobs.queueDelivery(voiceNoticePrefix + row.eventKey, "voice:" + row.id, row.channel, row.threadTs, notice);
+      if (notice !== null) {
+        this.jobs.queueDelivery(voiceNoticePrefix + row.eventKey, "voice:" + row.id, row.channel, row.threadTs, notice);
+      }
+      this.releaseVoiceFollowers(id, policy);
     })();
   }
 

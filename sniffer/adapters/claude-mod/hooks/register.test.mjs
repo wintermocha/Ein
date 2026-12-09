@@ -20,6 +20,18 @@ const picked = { decision: 'inject', references: [{ id: 'fictional-rule', revisi
 const none = { decision: 'none', references: [], reason: 'No useful memory' };
 const canonical = 'Ein / Sniffer memory references. Fictional canonical memory body.';
 
+test('Bash denial stops the mod chain and guard failure delegates to normal permissions', async () => {
+  const h = harness();
+  const event = { tool: 'Bash', command: 'kill 123', tool_use_id: 'kill-guard' };
+  const deny = 'Protected fixture process';
+  h.processOverride = ({ argv, input }) => argv[1] === 'hook' &&
+    input.tool_input?.command === event.command ? { exitCode: 0, stdout: JSON.stringify({ deny }) } : undefined;
+  const next = () => ({ result: 'normal permission chain' });
+  assert.deepEqual(await h.emit('tool.call', event, next), { deny });
+  h.failBridge = true;
+  assert.deepEqual(await h.emit('tool.call', event, next), { result: 'normal permission chain' });
+});
+
 function harness(options = {}) {
   const handlers = new Map(), calls = [], trace = [], specs = [], toolSpecs = [], agents = new Map(), timers = [];
   let request = 0, child = 0, turn = 0, delivery = 0;

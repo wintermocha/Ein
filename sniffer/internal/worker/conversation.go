@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"slices"
 
 	"ein.local/sniffer/internal/native"
@@ -16,7 +17,24 @@ type conversation struct {
 	session                                       native.Session
 	job                                           *job
 	suspended                                     bool
+	eventGate                                     chan struct{}
 }
+
+// Keep disk transitions ordered within this conversation, not across workers.
+func (s *conversation) enter(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case s.eventGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			s.leave()
+			return err
+		}
+		return nil
+	}
+}
+
+func (s *conversation) leave() { <-s.eventGate }
 
 // Detach a busy transport before accepting another prompt. Native APIs are
 // sequential; a cancelled Run must never race a new Run on the same thread.

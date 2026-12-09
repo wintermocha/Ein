@@ -498,23 +498,27 @@ export async function processSlackVoice(
 ): Promise<void> {
   const { signal } = deps;
   while (!signal.aborted) {
-    if (!config.slackVoice?.enabled) return;
-    const work = state.nextVoice(config.ownerUser);
+    const work = state.nextVoice();
     if (!work) return;
+    if (!config.slackVoice?.enabled || work.user !== config.ownerUser) {
+      state.failVoice(work.id, null, config);
+      deps.onDelivered?.();
+      continue;
+    }
+    let combined: string;
     try {
       const transcript = await transcribeSlackFiles(work.files, config, deps);
-      if (signal.aborted) return;
-      const combined = work.caption ? `${work.caption}\n${transcript}` : transcript;
-      if (!combined.trim()) {
-        throw new SlackVoiceError("인식된 음성 텍스트가 없습니다.");
-      }
-      if (state.completeVoice(work.id, combined, config)) {
-        deps.onDelivered?.();
-      }
+      combined = work.caption ? `${work.caption}\n${transcript}` : transcript;
     } catch (error) {
       if (signal.aborted) return;
-      state.failVoice(work.id, formatVoiceFailure(error));
+      state.failVoice(work.id, formatVoiceFailure(error), config);
       deps.onDelivered?.();
+      continue;
     }
+    if (signal.aborted) return;
+    if (!state.completeVoice(work.id, combined, config)) {
+      state.failVoice(work.id, formatVoiceFailure(new SlackVoiceError("인식된 음성 텍스트가 없습니다.")), config);
+    }
+    deps.onDelivered?.();
   }
 }

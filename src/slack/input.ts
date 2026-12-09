@@ -27,7 +27,8 @@ export async function replay(config: Config): Promise<void> {
       const result = callback.safeParse(raw);
       if (!result.success) throw new PublicSetupError(`입력 ${number}번째 줄에 Events API 콜백이 필요합니다.`, { cause: result.error });
       if (result.data.team_id === config.team) {
-        state.consume(result.data.event, config);
+        // Offline replay has no transcription worker; do not reserve an order slot for skipped audio.
+        state.consume(result.data.event, config, false);
         state.drain(writeRecord);
       }
     }

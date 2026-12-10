@@ -7,6 +7,7 @@ const repoId = 1473262063;
 const appId = 6091254;
 const installationId = 189868093;
 const bot = 'ein-reviewer-1';
+const botId = 365796746;
 const scope = { pull_requests: 'write', contents: 'write' };
 const sha = /^[a-f0-9]{40}$/;
 const commentId = /^PRRC_[A-Za-z0-9_-]{1,120}$/;
@@ -28,9 +29,11 @@ export function parseRequest(raw) {
   return x;
 }
 
-const query = 'query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved resolvedBy{login} pullRequest{number state isDraft headRefOid baseRefOid repository{nameWithOwner}} comments(first:50){totalCount nodes{id updatedAt author{login}}}}}}';
-const resolve = 'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved resolvedBy{login}}}}';
-const isBot = actor => actor?.login === bot || actor?.login === bot + '[bot]';
+const query = 'query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved resolvedBy{databaseId} pullRequest{number state isDraft headRefOid baseRefOid repository{nameWithOwner}} comments(first:50){totalCount nodes{id updatedAt author{__typename ... on Bot{databaseId}}}}}}}';
+const resolve = 'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved resolvedBy{databaseId}}}}';
+const isBotAuthor = actor => actor?.__typename === 'Bot' && actor.databaseId === botId;
+// GitHub exposes resolvedBy as User, not Actor.
+const isBotResolver = user => user?.databaseId === botId;
 
 export async function resolveChecked(x, graphql) {
   const vars = { id: x.thread };
@@ -40,12 +43,12 @@ export async function resolveChecked(x, graphql) {
   if (t?.id !== x.thread || pr?.repository?.nameWithOwner !== repo || pr?.number !== x.pr ||
       pr.state !== 'OPEN' || pr.isDraft !== false || pr.headRefOid !== x.head || pr.baseRefOid !== x.base ||
       t.comments?.totalCount !== x.comments.length || !Array.isArray(observed) ||
-      observed.length !== x.comments.length || !isBot(observed[0]?.author) ||
+      observed.length !== x.comments.length || !isBotAuthor(observed[0]?.author) ||
       !x.comments.every((c, i) => observed[i]?.id === c.id && observed[i]?.updatedAt === c.updatedAt)) throw Error('Thread or reviewed snapshot changed');
-  if (t.isResolved === true) return isBot(t.resolvedBy) ? 'already-resolved-by-bot' : 'already-resolved';
+  if (t.isResolved === true) return isBotResolver(t.resolvedBy) ? 'already-resolved-by-bot' : 'already-resolved';
   if (t.isResolved !== false) throw Error('Invalid resolution state');
   const result = (await graphql(resolve, vars)).resolveReviewThread?.thread;
-  if (result?.id !== x.thread || result.isResolved !== true || !isBot(result.resolvedBy))
+  if (result?.id !== x.thread || result.isResolved !== true || !isBotResolver(result.resolvedBy))
     throw Error('Cannot verify bot resolution');
   return 'resolved-by-bot';
 }

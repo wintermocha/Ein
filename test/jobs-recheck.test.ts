@@ -96,6 +96,70 @@ test.each(["codex", "claude"] as const)("jobs resend leaves the original %s atte
   expect(state.jobs.get(1)).toMatchObject({ status: "held", reason: "DELIVERY-AMBIGUOUS", attempt: 1 });
 });
 
+const missingCodex = "Missing executable on PATH: codex. Install it before resuming this session.";
+const readyIds = () => state.jobs.ready().map(job => job.id);
+
+test.each(["drop", "rerun"])("jobs %s releases a non-ambiguous hold once and lets later requests run in order", async verb => {
+  enqueue(1);
+  enqueue(2);
+  const ref = state.jobs.reserveSession({ id: "session", cwd: dir, runner: "codex", paneId: "p1" });
+  state.jobs.advance(1, 0, { stage: "running/main", sessionId: ref.id });
+  state.jobs.hold(1, 1, missingCodex);
+  expect(readyIds()).toEqual([]);
+  // The DELIVERY-AMBIGUOUS confirmation cannot release other holds.
+  expect((await jobs("drop", 1, "1", "--pane-cleared")).code).toBe(1);
+  expect((await jobs(verb, 1, "2", "--checked")).code).toBe(1);
+  expect((await jobs(verb, 1, "1")).code).toBe(1);
+  expect(state.jobs.get(1)).toMatchObject({ status: "held", reason: missingCodex, attempt: 1 });
+  expect((await jobs(verb, 1, "1", "--checked")).code).toBe(0);
+  if (verb === "drop") {
+    expect(state.jobs.get(1)).toMatchObject({ status: "done", attempt: 1, reason: null });
+  } else {
+    expect(state.jobs.get(1)).toMatchObject({ status: "active", stage: "running/main", attempt: 2, reason: null, sessionId: ref.id });
+    expect(readyIds()).toEqual([1]);
+    state.jobs.answer(1, 2, "private reply");
+  }
+  expect(readyIds()).toEqual([2]);
+  expect((await jobs(verb, 1, "1", "--checked")).code).toBe(1);
+});
+
+test("jobs rerun returns a hold raised before the first claim to the queue as a new attempt", async () => {
+  enqueue(1);
+  state.jobs.hold(1, 0, "The selected project is not registered.");
+  const shown = await jobs("show", 1);
+  expect(shown.output).toContain("입력하기 전에 보류");
+  expect(shown.output).toContain("jobs rerun 1 0 --checked");
+  expect((await jobs("rerun", 1, "0", "--checked")).code).toBe(0);
+  expect(state.jobs.get(1)).toMatchObject({ status: "queued", stage: "new", attempt: 1, reason: null });
+  expect(readyIds()).toEqual([1]);
+});
+
+test("jobs --checked never releases a DELIVERY-AMBIGUOUS hold", async () => {
+  enqueue(1);
+  const ref = state.jobs.reserveSession({ id: "session", cwd: dir, runner: "omo", paneId: "p1", nativeId: crypto.randomUUID() });
+  state.jobs.advance(1, 0, { stage: "running/main", sessionId: ref.id });
+  state.jobs.hold(1, 1, "DELIVERY-AMBIGUOUS");
+  for (const verb of ["drop", "rerun"]) expect((await jobs(verb, 1, "1", "--checked")).code).toBe(1);
+  expect((await jobs("rerun", 1, "1", "--pane-cleared")).code).toBe(1);
+  expect(state.jobs.get(1)).toMatchObject({ status: "held", reason: "DELIVERY-AMBIGUOUS", attempt: 1 });
+});
+
+test.each([
+  [missingCodex, "입력하기 전에 보류"],
+  ["Agent returned an invalid decision.", "입력됐을 수 있습니다"],
+])("jobs show tells which release is safe for %s", async (reason, guidance) => {
+  enqueue(1);
+  const ref = state.jobs.reserveSession({ id: "session", cwd: dir, runner: "codex", paneId: "p1" });
+  state.jobs.advance(1, 0, { stage: "running/main", sessionId: ref.id });
+  state.jobs.hold(1, 1, reason);
+  const { code, output } = await jobs("show", 1);
+  expect(code).toBe(0);
+  expect(output).toContain(guidance);
+  expect(output).toContain("jobs drop 1 1 --checked");
+  expect(output).toContain("jobs rerun 1 1 --checked");
+  expect(output).not.toContain("--pane-cleared");
+});
+
 test("jobs resend stays held and logs why when the dispatcher cannot find the original OMO pane", async () => {
   const loaded = loadConfig(join(dir, "config.json"));
   const unexpectedWrite = join(dir, "unexpected-herdr-write");

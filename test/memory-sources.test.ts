@@ -31,7 +31,7 @@ test("memory import rejects every credential shape and keeps ordinary prose", ()
   const rejected = [
     fake("sk-", 24), fake("sk-ant-api03-", 30), fake("ghp_", 20), fake("gho_", 20), fake("github_pat_", 30),
     fake("AKIA", 16).toUpperCase(), fake("AIza", 35), fake("xoxb-", 24), `Bearer ${fake("", 24)}`,
-    "password=hunter2fake", "api_key: hunter2fake", "access token = hunter2fake", "secret=hunter2fake",
+    "password=hunter2fake", "api_key: hunter2fake", "password: string", "const token = readToken();", "access token = hunter2fake", "secret=hunter2fake",
     "password is hunter2fake", "비밀번호는 hunter2fake", "-----BEGIN RSA PRIVATE KEY-----", "value [REDACTED]",
     "Basic dXNlcjpwYXNzd29yZA==", "postgres://user:hunter2fake@host/db",
   ];

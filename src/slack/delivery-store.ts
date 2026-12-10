@@ -43,16 +43,20 @@ export function initializeDeliveryRecovery(db: Database): void {
   }).immediate();
 }
 
-/** After the operator fixes the cause, post the same delivery ID again. Uncertain rows are never eligible. */
-export function resendRejectedDelivery(db: Database, id: string): boolean {
+/**
+ * After the operator fixes the cause, post the same delivery ID again. `notPosted` also admits a held row the
+ * operator confirmed absent from Slack, such as one held before refusals were recorded. Uncertain rows never qualify.
+ */
+export function resendRejectedDelivery(db: Database, id: string, notPosted = false): boolean {
   return db.query(`UPDATE slack_deliveries SET status = 'queued', rejected = 0, reason = NULL, dueAt = 0
-    WHERE id = ? AND status = 'held' AND rejected = 1 AND terminal = 0 AND text IS NOT NULL`).run(id).changes > 0;
+    WHERE id = ? AND status = 'held' AND (rejected = 1 OR ? = 1) AND terminal = 0 AND text IS NOT NULL`)
+    .run(id, Number(notPosted)).changes > 0;
 }
 
-export function dropRejectedDelivery(db: Database, id: string): boolean {
+export function dropRejectedDelivery(db: Database, id: string, notPosted = false): boolean {
   return db.transaction(() => {
     const dropped = db.query(`UPDATE slack_deliveries SET terminal = 1, text = NULL
-      WHERE id = ? AND status = 'held' AND rejected = 1 AND terminal = 0`).run(id).changes > 0;
+      WHERE id = ? AND status = 'held' AND (rejected = 1 OR ? = 1) AND terminal = 0`).run(id, Number(notPosted)).changes > 0;
     if (dropped) cancelChoicePrompt(db, id);
     return dropped;
   }).immediate();

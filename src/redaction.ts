@@ -13,14 +13,10 @@ export const credentialAssignment = new RegExp(String.raw`${secretKey}\s*[:=]\s*
 // unquoted one. `==`, `===` and `=>` are comparisons and arrows, not values, and
 // an unquoted value followed by `(` or `.` is a call or member access.
 const assignment = new RegExp(String.raw`(${secretKey}\s*(?:=(?![=>])|:)\s*)(?:(["'])([^"'\n]+)\2|([^\s"'(),;{}\[\]<>]+)(?![\w.(]))`, "gi");
-const codeWords = new Set(["string", "number", "boolean", "undefined", "null", "true", "false", "any", "unknown", "never", "none", "required", "optional"]);
-
-// An unquoted value is a secret when it looks like one: it has a digit, or it is
-// long and not a dotted path such as `process.env.SLACK_TOKEN`.
-function secretValue(value: string) {
-  if (codeWords.has(value.toLowerCase()) || value.startsWith("$")) return false;
-  return /\d/.test(value) || (value.length >= 16 && !value.includes("."));
-}
+// An unquoted secret value is masked whatever it looks like. Only values that are
+// plainly code stay: type and literal keywords, `await`/`new` before an
+// expression, shell or template variables, and environment lookups.
+const codeValue = /^(?:string|number|boolean|undefined|null|true|false|any|unknown|never|await|new|typeof|this)$|^\$|^(?:process\.env|import\.meta\.env|Bun\.env)\./u;
 
 export function redactCredentials(text: string): string {
   return text
@@ -29,6 +25,6 @@ export function redactCredentials(text: string): string {
     .replace(apiKey, "[REDACTED]")
     .replace(assignment, (match, key: string, quote: string | undefined, quoted: string | undefined, bare: string | undefined) => {
       if (quoted !== undefined) return `${key}${quote}[REDACTED]${quote}`;
-      return bare !== undefined && secretValue(bare) ? `${key}[REDACTED]` : match;
+      return bare !== undefined && !codeValue.test(bare) ? `${key}[REDACTED]` : match;
     });
 }

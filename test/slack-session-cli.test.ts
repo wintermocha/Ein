@@ -206,6 +206,12 @@ test("slack delegate names the specification byte limit before contacting the se
     const incomplete = await delegate({ goal: "Check" });
     expect(incomplete.code).toBe(1);
     expect(incomplete.err).toContain("checks 또는 criteria");
+    const unbounded = await delegate({ goal: "Check", criteria: ["Reviewed"], scope: [], stopWhen: "" });
+    expect(unbounded.code).toBe(1);
+    expect(unbounded.err).toContain("확인할 항목: scope, stopWhen");
+    const unreviewed = await delegate({ goal: "Check", checks: [{ path: "README.md" }], scope: ["docs/"] });
+    expect(unreviewed.code).toBe(1);
+    expect(unreviewed.err).toContain("확인할 항목: criteria");
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 

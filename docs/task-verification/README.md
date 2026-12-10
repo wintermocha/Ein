@@ -187,15 +187,15 @@ EOF
 | `checks` | 선택* | 배열 (최대 20개) | `{"path":"상대/경로"}` 또는 `{"command":["실행 파일","인자"]}` 형태의 자동 검사. 파일의 `contains`, `sha256`, `jsonPath`와 `equals`, 명령의 `reason`, `stdoutMatches`를 지정할 수 있습니다. |
 | `maxMinutes` / `maxTokens` | 선택 | 양수(토큰은 정수) 또는 `null` | 이 작업의 추가 상한. config와 명세가 모두 지정하면 더 작은 값을 적용합니다. |
 | `criteria` | 선택* | 문자열 배열 (최대 20개) | Verifier Session이 근거와 답변을 대조해 판정할 정성 완료 기준 |
-| `scope` / `outOfScope` | 선택 | 문자열 배열 (1~20개) | 워커가 다뤄도 되는 범위와 건드리면 안 되는 대상 |
-| `undecided` | 선택 | 문자열 배열 (1~20개) | 워커가 정하지 말고 소유자에게 남길 결정 사항 |
+| `scope` / `outOfScope` | 선택 | 문자열 배열 (1~20개) | 워커가 다뤄도 되는 범위와 건드리면 안 되는 대상. **`criteria`가 있을 때만 사용 가능** |
+| `undecided` | 선택 | 문자열 배열 (1~20개) | 워커가 정하지 말고 소유자에게 남길 결정 사항. **`criteria`가 있을 때만 사용 가능** |
 | `stopWhen` | 선택 | 문자열 (1~4,000자) | 작업을 마칠 상태 |
 
 \* **`checks`와 `criteria` 중 최소 하나는 반드시 포함해야 합니다.**
 
 `criteria`의 각 항목에는 Verifier가 무엇을 보고 어떤 결과면 통과로 판정할지를 함께 적습니다. 예를 들어 "기존 문서 형식과 맞는다" 대신 "CHANGELOG.md의 새 항목이 바로 위 항목과 같은 제목 수준과 날짜 형식을 쓴다"처럼 확인할 대상(파일, 명령 출력, 답변의 특정 부분)과 통과 조건을 밝힙니다. 파일 내용이나 명령 결과만으로 확인할 수 있는 조건은 `criteria` 대신 `checks`로 적습니다. 자연어 기준의 구체성은 Ein이 자동으로 판별할 수 없으므로 접수 단계에서 거부하지 않고, 메인 세션 안내문으로 작성 규칙을 전달합니다.
 
-`scope`, `outOfScope`, `undecided`, `stopWhen`은 워커와 Verifier에 그대로 전달됩니다. 워커는 범위 안에서만 작업하고 `undecided`의 결정을 직접 내리지 않으며, `stopWhen`을 충족하면 작업을 마칩니다. `criteria`가 있으면 Verifier는 범위 밖 작업을 재작업 사유로 보고, `undecided` 항목을 워커가 정해 버린 경우 메인 세션으로 이관합니다.
+`scope`, `outOfScope`, `undecided`, `stopWhen`은 워커와 Verifier에 그대로 전달됩니다. 워커는 범위 안에서만 작업하고 `undecided`의 결정을 직접 내리지 않으며, `stopWhen`을 충족하면 작업을 마칩니다. Verifier는 범위 밖 작업을 재작업 사유로 보고, `undecided` 항목을 워커가 정해 버린 경우 메인 세션으로 이관합니다. Verifier는 `criteria`가 있을 때만 실행되므로, `scope`·`outOfScope`·`undecided`를 쓰는 명세에는 `criteria`가 하나 이상 있어야 합니다. `checks`만 있는 명세는 이 항목 없이 기존처럼 접수됩니다.
 
 필드별 제약과 함께 명세 전체를 JSON으로 직렬화한 크기가 UTF-8 기준 64 KiB를 넘지 않아야 합니다. 한글처럼 여러 바이트인 문자를 `\uXXXX`로 이스케이프해 써도 이 한도 안의 명세는 메인 세션 결과 파일 제한(256 KiB)에 들어갑니다. 한도를 넘은 명세는 받지 않습니다. 메인 세션의 `assign` 결과라면 작업 상태에 넘은 한도를 표시하고 보류하며, `ein slack delegate`는 한도를 알리는 오류로 바로 거부합니다. 한도가 생기기 전에 이미 접수된 작업은 그대로 진행합니다.
 

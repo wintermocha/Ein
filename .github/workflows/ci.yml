@@ -17,6 +17,8 @@ jobs:
   ein:
     name: Ein (Bun & TypeScript)
     runs-on: macos-15
+    # Usually 5 minutes; a test stuck waiting for a signal must not hold the runner for 6 hours.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,6 +51,7 @@ jobs:
           - runner: macos-15-intel
             arch: amd64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +70,7 @@ jobs:
   herdr-voice:
     name: Ein Cue (herdr-voice)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,6 +84,7 @@ jobs:
   sniffer:
     name: Sniffer (Go & Claude adapter)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: sniffer

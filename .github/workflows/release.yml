@@ -17,6 +17,7 @@ jobs:
           - runner: macos-15-intel
             arch: amd64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     outputs:
       release_tag: ${{ steps.release.outputs.tag }}
     steps:
@@ -49,6 +50,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # The signing key is an Environment secret; the release Environment only allows main.
     environment: release
     permissions:

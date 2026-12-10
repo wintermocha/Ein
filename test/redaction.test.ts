@@ -1,0 +1,46 @@
+import { expect, test } from "bun:test";
+import { redactCredentials } from "../src/redaction";
+
+const fake = (prefix: string, length: number) => prefix + "a1B2".repeat(Math.ceil(length / 4)).slice(0, length);
+
+test("redactCredentials masks every supported credential format", () => {
+  const secrets = [
+    fake("xoxb-", 24),
+    fake("xapp-1-", 24),
+    fake("sk-", 24),
+    fake("sk-ant-api03-", 30),
+    fake("sk-proj-", 30),
+    fake("ghp_", 20),
+    fake("gho_", 20),
+    fake("ghu_", 20),
+    fake("ghs_", 20),
+    fake("ghr_", 20),
+    fake("github_pat_", 30),
+    fake("AKIA", 16).toUpperCase(),
+    fake("AIza", 35),
+  ];
+  for (const secret of secrets) {
+    expect(redactCredentials(`value ${secret} end`)).toBe("value [REDACTED] end");
+  }
+  expect(redactCredentials(`Authorization: Bearer ${fake("", 24)}`)).toBe("Authorization: Bearer [REDACTED]");
+});
+
+test("redactCredentials keeps the key name and masks only the secret value", () => {
+  for (const key of ["password", "passwd", "secret", "token", "api_key", "API_KEY", "access_token"]) {
+    expect(redactCredentials(`${key}=hunter2fake`)).toBe(`${key}=[REDACTED]`);
+  }
+  expect(redactCredentials(`{"password": "hunter2fake", "user": "ted"}`)).toBe(`{"password": "[REDACTED]", "user": "ted"}`);
+  expect(redactCredentials("DB_PASSWORD=hunter2fake")).toBe("DB_PASSWORD=[REDACTED]");
+});
+
+test("redactCredentials leaves ordinary prose and code untouched", () => {
+  const harmless = [
+    "Reset your password from the settings page.",
+    "the task-runner skips the sketch step",
+    "ask-me, risk-based, disk-usage and sk-1 are plain words",
+    "function readToken(token) { if (!token) return; }",
+    "A token is required, but no value is shown here.",
+    "ghp_short and AKIA123 and AIza-short stay as they are",
+  ];
+  for (const text of harmless) expect(redactCredentials(text)).toBe(text);
+});

@@ -52,6 +52,10 @@ test("an explicit secret assignment is masked even when its value looks like cod
     ["token=process.env", "token=[REDACTED]"],
     ["spring.datasource.password=p(ss", "spring.datasource.password=[REDACTED]"],
     ["db.password=hunter2", "db.password=[REDACTED]"],
+    ['const password: string = "hunter2";', 'const password: string = "[REDACTED]";'],
+    ["let token: string | undefined = 'abc123';", "let token: string | undefined = '[REDACTED]';"],
+    ["private secret: string = s3cr3t-value;", "private secret: string = [REDACTED];"],
+    ["password?: string = 42", "password?: string = [REDACTED]"],
   ];
   for (const [text, masked] of cases) expect(redactCredentials(text)).toBe(masked);
 });
@@ -69,6 +73,8 @@ test("redactCredentials leaves ordinary prose and code untouched", () => {
     "secret => secret.trim()",
     "api_key: $API_KEY",
     "const token = await fetchToken();",
+    "const token: string = readToken();",
+    "const password: string;",
     "const secret: typeof value = load();",
     "interface Login { password: string; token?: string }",
     "function login(password: string, token: string | null) {}",

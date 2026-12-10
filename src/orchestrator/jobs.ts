@@ -118,12 +118,13 @@ function details(job: InspectedJob): string {
       `폐기: ${einCommand} jobs drop ${job.id} ${job.attempt} --pane-cleared`,
       job.canResend ? `새 시도로 재전송: ${einCommand} jobs resend ${job.id} ${job.attempt} --pane-cleared` :
         "원래 pane과 native 세션에 입력을 묶을 수 없어 재전송하지 않습니다.");
-  } else if (delivery?.status === "held" && delivery.rejected) {
+  } else if (delivery?.status === "held" && delivery.rejected && !job.questionDelivery) {
     lines.push(...rejectedReplyDetails(job.id, delivery));
   } else if (delivery?.status === "held") {
     lines.push(`보류 사유: ${delivery.reason ?? "기록 없음"}`,
       "확인할 곳: 위 Slack 대화에서 실제 게시 여부와 봇의 채널 접근 및 기록 조회 권한을 확인하세요.");
-    if (!delivery.terminal) lines.push(`게시 기록 재확인: ${einCommand} jobs recheck ${job.id}`,
+    if (!delivery.terminal) lines.push(`게시 기록 재확인: ${einCommand} jobs recheck ${job.id}`);
+    if (!delivery.terminal && !job.questionDelivery) lines.push(
       `Slack에 게시되지 않은 것을 직접 확인했다면 재전송: ${einCommand} jobs resend-reply ${job.id} --not-posted`,
       `또는 폐기: ${einCommand} jobs drop-reply ${job.id} --not-posted`);
   } else if (job.status === "waiting" && delivery?.status === "sent") {
@@ -144,6 +145,8 @@ function rejectedReplyDetails(id: number, delivery: Delivery): string[] {
 }
 
 function settleRejectedReply(db: Database, job: InspectedJob, command: string, notPosted: boolean): void {
+  // A job question also settles its job, so only replies are released here.
+  if (job.questionDelivery) throw new SetupError(`작업 #${job.id}의 Slack 전송은 답장이 아니라 질문이라 이 명령으로 처리하지 않습니다.`);
   const delivery = job.delivery;
   const changed = delivery !== null && (delivery.rejected === 1 || notPosted) &&
     (command === "resend-reply" ? resendRejectedDelivery(db, delivery.id, notPosted) : dropRejectedDelivery(db, delivery.id, notPosted));

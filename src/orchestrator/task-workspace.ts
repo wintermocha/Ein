@@ -5,10 +5,11 @@ import { promisify } from "node:util";
 import { SetupError, type Config } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
 import { snifferEnvironment } from "../memory/sniffer";
-import { git, taskWorktreeDirectory } from "./git-worktree";
+import { addTaskWorktree, git, taskWorktreeDirectory } from "./git-worktree";
 import { checkWorkspaceLinks, copyProject, filesDigest, hasCommittedPrivateInputs, importDependencies, importWorkingChanges, installDependencies, freezeFiles, missingFile, privateInputs, restoreFiles } from "./task-files";
 import { dependencySnapshot, reviewDependencies } from "./task-dependencies";
 import type { VerificationTask } from "./verification-store";
+import { cloneWorktreeDependencies } from "./worktree-dependencies";
 
 export { inspectChecks } from "./task-checks";
 
@@ -67,7 +68,9 @@ export async function taskWorkspace(task: VerificationTask, signal: AbortSignal,
     const head = await git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], signal)
       .catch(error => { if (error instanceof Error && "code" in error && error.code === 1) return ""; throw error; });
     if (head && !await hasCommittedPrivateInputs(root, head, excluded, signal)) {
-      await git(root, ["worktree", "add", "-b", "codex/ein-task-" + task.id, cwd, head], signal);
+      await addTaskWorktree(root, { directory: cwd, branch: "codex/ein-task-" + task.id, base: head,
+        ledger: config?.stateFile ?? null });
+      if (orchestrated) await cloneWorktreeDependencies(root, cwd, { settings: config?.taskWorktrees, config, signal });
       if (!orchestrated) {
         let startingHead = head;
         try {
@@ -88,6 +91,7 @@ export async function taskWorkspace(task: VerificationTask, signal: AbortSignal,
           await rm(cwd + ".base-tree", { force: true });
           await rm(cwd + ".dependencies", { recursive: true, force: true });
           await rm(cwd + ".dependency-links", { force: true });
+          await rm(cwd + ".owner", { force: true });
           throw error;
         }
       }

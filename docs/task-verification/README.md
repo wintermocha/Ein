@@ -359,8 +359,32 @@ ein slack task status <TASK_ID>
 ```sh
 git show <revision>
 git cherry-pick <revision>   # 또는 git merge codex/ein-task-<taskId>
-git worktree remove "${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>"
+ein task clean <taskId>
 ```
+
+### 격리 worktree 의존성 및 정리
+
+`ein task --worktree`와 `ein orchestrate`의 쓰기 검수 작업은 원본 저장소의 설치된 의존성을 같은 APFS 볼륨에서 쓰기 시 복제(CoW)합니다. 커밋에 없고 Git이 무시하는 대상만 복제하며, 원본 밖을 가리키는 링크와 비공개 설정은 복제하지 않습니다. `ein slack connect`의 검수 작업은 기존 의존성 스냅샷 규칙을 그대로 사용합니다.
+
+`EIN_CONFIG`의 `taskWorktrees` 설정 예시:
+
+```json
+{
+  "taskWorktrees": {
+    "dependencyDirs": ["node_modules", ".cache/build"],
+    "fallbackCopy": false,
+    "graceDays": 7
+  }
+}
+```
+
+- `dependencyDirs`: 저장소 루트 기준 디렉터리 목록입니다. 기본값은 `["node_modules"]`이며 빈 배열로 복제를 끌 수 있습니다.
+- `fallbackCopy`: APFS 복제를 지원하지 않거나 볼륨이 다르면 기본값(`false`)은 안내를 출력하고 건너뜁니다. `true`로 설정한 경우에만 일반 복사를 허용합니다.
+- `graceDays`: 정리 유예 기간입니다. 기본값은 `7`일입니다.
+
+`ein task clean`은 유예 기간이 지난 격리 Git worktree 중 소유 프로세스가 종료됐거나 검수 작업이 끝난 항목을 검사합니다. Git에 커밋하지 않은 변경(무시된 파일 제외), 시작 브랜치에 병합되지 않은 커밋, 취소 후 보존된 작업은 기본적으로 남겨 둡니다. 스쿼시 병합이나 체리픽은 Git 조상 관계로 확인할 수 없어 자동 정리 대상이 아닙니다.
+
+`ein task clean <taskId> --force`는 종료가 확인된 작업 하나에 한해 유예 기간과 변경·취소 보존 조건을 무시합니다. 정리 후에도 브랜치와 커밋은 남지만 커밋하지 않은 파일은 복구할 수 없습니다. 소유 기록이 없는 이전 worktree, 잠긴 worktree, 일반 폴더 스냅샷은 정리하지 않습니다.
 
 ### 수신기 재시작 시 복구
 
@@ -381,4 +405,3 @@ git worktree remove "${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>"
 
 - **동시 실행:** `ein slack connect`는 연결당 한 작업을 처리합니다. `ein orchestrate`에서는 같은 대화의 작업을 순서대로 처리하고 독립적인 대화는 기존 워커 동시 실행 한도 안에서 처리합니다.
 - **Antigravity 메인 세션:** Antigravity(`agy`)는 읽기 전용 Verifier 실행기로 직접 호출할 수 없으므로 `taskVerification.verifierRunner`를 `codex`, `claude`, `omo` 중 하나로 지정해야 합니다.
-- **worktree 수동 정리:** 완료되거나 이관된 Git 작업의 `${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>` 폴더는 결과 확인·반영을 위해 자동 삭제하지 않으므로 필요에 따라 `git worktree remove`로 정리하세요.

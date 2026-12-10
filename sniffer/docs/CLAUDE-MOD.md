@@ -15,6 +15,7 @@ Ein / Sniffer v0.4.0의 Claude Code 연동은 **Claude Code가 직접 관리하�
 | `session.compact`, `session.stop`, `turn.complete`, `session.end` | 취소, 압축, 세션 전환, 종료 처리 |
 | `$.tool.register`, `$.tool.call` | reader/writer 도구 등록 및 소유한 백그라운드 작업 중지 |
 | `$.process.run`, `$.session.messages`, `$.clock`, `$.env`, `$.fs.exists` | JSON bridge 호출, 대화 관찰, 시간 제한, 실행 파일 탐색 |
+| `$.session.usage`, `$.ui.log` | 현재 컨텍스트 창 점유·예상 비용이 임계치를 넘으면 세션당 한 번 `ein handoff` 안내 표시([설정](OPERATIONS.md#설정과-예산)) |
 
 mod API는 early access 단계라 특정 최소 Claude 버전을 고정해 두지 않았습니다. 실제 연결 전에는 아래 `claude plugin validate` 검사와 설치본이 생성하는 TypeScript 타입 정의 확인이 필요합니다. 자동 테스트 환경에서는 실제 Claude 로그인 세션을 띄워 보지 못했으므로, 네이티브 호스트 실동작은 로그인된 Mac 환경에서 직접 확인해야 합니다.
 
@@ -123,7 +124,7 @@ writer 도구는 `tool.call`이 아니라 **`tool.run` 단계**에서 실행합�
 
 ## 테스트 현황과 실환경 확인 순서
 
-2026-11-26 기준 `register.test.mjs`의 **21개 Node 계약 테스트**가 모두 통과했습니다. 이 테스트는 전용 모델·도구 제한, 네이티브 대화 재사용, 한영 재검색과 본문 페이지 조회, 메인 전용 writer와 호스트 권한 순서, 원시 보고 소비, 안전한 주입과 `uncertain` ACK, 지난 요청·새 프롬프트·압축·종료·시간 초과·잘못된 모델·UTF-8 예산·대기 설정·bridge 실패 처리를 검증합니다.
+2026-12-09 기준 `register.test.mjs`의 **23개 Node 계약 테스트**가 모두 통과했습니다. 이 테스트는 전용 모델·도구 제한, 네이티브 대화 재사용, 한영 재검색과 본문 페이지 조회, 메인 전용 writer와 호스트 권한 순서, 원시 보고 소비, 안전한 주입과 `uncertain` ACK, 지난 요청·새 프롬프트·압축·종료·시간 초과·잘못된 모델·UTF-8 예산·대기 설정·bridge 실패 처리, 세션당 한 번만 표시하는 `ein handoff` 안내를 검증합니다.
 
 ```sh
 node --test adapters/claude-mod/hooks/register.test.mjs

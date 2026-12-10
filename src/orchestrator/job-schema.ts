@@ -1,3 +1,5 @@
+import type { Database } from "bun:sqlite";
+
 export type JobInput = {
   key: string;
   conversation: string;
@@ -54,3 +56,23 @@ export const jobsSchema = `
     PRIMARY KEY (conversation, sessionId)
   );
 `;
+
+export function initializeJobRetention(db: Database): void {
+  db.transaction(() => {
+    if (!db.query("SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'finishedAt'").get()) {
+      // Legacy jobs have no completion time: grant them a full retention window after migration.
+      db.exec(`ALTER TABLE jobs ADD COLUMN finishedAt INTEGER;
+        UPDATE jobs SET finishedAt = unixepoch() * 1000 WHERE status = 'done'`);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pruned_job_id (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1), id INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS jobs_finished ON jobs(finishedAt) WHERE status = 'done';
+      CREATE TRIGGER IF NOT EXISTS job_finish_time AFTER UPDATE OF status ON jobs
+        WHEN NEW.status = 'done' AND OLD.status != 'done' BEGIN
+          UPDATE jobs SET finishedAt = unixepoch() * 1000 WHERE id = NEW.id;
+        END;
+    `);
+  }).immediate();
+}

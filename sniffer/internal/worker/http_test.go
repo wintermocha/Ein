@@ -139,7 +139,7 @@ func TestNativeEventsThroughHTTPDeliveryAndAcknowledgement(t *testing.T) {
 			if out.Status != "claimed" || out.Context == "" || out.DeliveryID == "" {
 				t.Fatalf("native event did not produce delivery: %+v", out)
 			}
-			encoded, err := host.Encode(h, v.Name, out.Context)
+			encoded, err := host.Encode(h, v.Name, out.Context, out.Notice)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -285,15 +285,16 @@ func TestWorkerHTTPRejectsEventsAfterOwnerExitAndClosesActiveSession(t *testing.
 		close(stopped)
 		return native.Decision{}, ctx.Err()
 	})
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	server := httptest.NewServer(f.e.Handler(fixtureToken))
 	defer server.Close()
 	client := Client{Endpoint: server.URL, Token: fixtureToken, HTTP: server.Client()}
+	running := f.event("running", "retry")
+	startRecall(t, f.e, running, started)
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	var out Response
-	if err := client.Post(context.Background(), "/v1/event", f.event("running", "retry"), &out); err != nil || out.Status != "pending" {
+	if err := client.Post(context.Background(), "/v1/event", running, &out); err != nil || out.Status != "pending" {
 		t.Fatalf("pending HTTP observation: %+v %v", out, err)
 	}
-	waitSignal(t, started)
 	f.e.Close()
 	waitSignal(t, stopped)
 	if err := client.Post(context.Background(), "/v1/event", f.event("after-owner-exit", "retry"), &out); err == nil {

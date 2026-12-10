@@ -7,7 +7,10 @@ import { pathToFileURL } from 'node:url';
 const repo = 'wintermocha/Ein';
 const repoID = 1473262063;
 const appID = 6091254;
-const reviewers = [365796746, 365797059];
+const reviewers = [365796746, 365797059, 367179613];
+const requiredApprovals = 2;
+const reviewerIndex = review => review.user?.type === 'Bot'
+  ? reviewers.indexOf(review.user.id) : -1;
 const shaRE = /^[a-f0-9]{40}$/;
 const nameFor = { main: 'ein/main-source', dev: 'ein/two-reviewer-approvals' };
 const gateNames = Object.values(nameFor);
@@ -19,23 +22,24 @@ const recentLimit = 30;
 export function hasApprovals(reviews, head) {
   const states = new Map();
   for (const review of reviews) {
-    if (!reviewers.includes(review.user?.id)) continue;
+    const reviewer = reviewerIndex(review);
+    if (reviewer < 0) continue;
     if (review.state === 'COMMENTED' || review.state === 'PENDING') continue;
     if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state) ||
         !Number.isSafeInteger(review.id) || !Number.isFinite(Date.parse(review.submitted_at)) ||
         !shaRE.test(review.commit_id ?? '')) return false;
     // A review of some other commit is not a current approval. A newer
     // decisive review (or dismissal) can only block, not bless, this head.
-    const old = states.get(review.user.id);
+    const old = states.get(reviewer);
     const date = Date.parse(review.submitted_at);
     if (!old || date > old.date || (date === old.date && review.id > old.id)) {
-      states.set(review.user.id, { date, id: review.id, state: review.state, commit: review.commit_id });
+      states.set(reviewer, { date, id: review.id, state: review.state, commit: review.commit_id });
     }
   }
-  return reviewers.every(id => {
-    const latest = states.get(id);
-    return latest?.state === 'APPROVED' && latest.commit === head;
-  });
+  let approvals = 0;
+  for (const latest of states.values())
+    if (latest.state === 'APPROVED' && latest.commit === head) approvals++;
+  return approvals >= requiredApprovals;
 }
 
 function validHeadSHA(pr) {
@@ -121,7 +125,7 @@ async function read(api, staleSHAs = new Set()) {
       const row = observation(pr, reviews);
       if (!row) continue;
       for (const review of reviews) {
-        if (reviewers.includes(review?.user?.id) && review.state === 'APPROVED' &&
+        if (reviewerIndex(review) >= 0 && review.state === 'APPROVED' &&
             shaRE.test(review.commit_id ?? '') && review.commit_id !== row.head) {
           staleSHAs.add(review.commit_id);
         }

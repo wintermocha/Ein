@@ -302,6 +302,111 @@ test("agent holds, explicitly rejected questions and another receiver's held rep
   expect([state.jobs.get(1), state.jobs.get(2), state.jobs.get(3)]).toEqual(before);
 });
 
+test("a rejected DM reply shows its reason, stops blocking, and is resent under its ID after the cause is fixed", async () => {
+  enqueue(1, null);
+  state.jobs.answer(1, 0, "private original reply");
+  const rejected = state.jobs.claimDelivery(Date.now());
+  if (!rejected) throw new Error("Expected a queued reply");
+  state.jobs.settleDelivery(rejected.id, { kind: "held", reason: "not_in_channel", rejected: true });
+  enqueue(2, null);
+  state.jobs.answer(2, 0, "later reply");
+
+  const shown = (await jobs("show", 1)).output;
+  expect(shown).toContain("Slack 답장 게시 거부");
+  expect(shown).toContain("not_in_channel");
+  expect(shown).toContain("jobs resend-reply 1");
+  expect(shown).not.toContain("jobs recheck 1");
+  expect(shown).not.toContain("private original reply");
+  // The rejected reply never reached Slack, so the conversation moves on without it.
+  const later = state.jobs.claimDelivery(Date.now());
+  expect(later?.text).toBe("later reply");
+  if (later) state.jobs.settleDelivery(later.id, { kind: "sent", ts: "1700000002.000001" });
+
+  // After the bot is invited back, the operator resends the same delivery exactly once.
+  expect((await jobs("recheck", 1)).output).toContain("재확인할 전송 보류 기록이 없습니다.");
+  expect((await jobs("resend-reply", 1)).code).toBe(0);
+  expect((await jobs("resend-reply", 1)).code).toBe(1);
+  expect(state.jobs.claimDelivery(Date.now())).toMatchObject({ id: rejected.id, mode: "send", text: "private original reply" });
+  state.jobs.settleDelivery(rejected.id, { kind: "sent", ts: "1700000003.000001" });
+  expect((await jobs("show", 1)).output).toContain("답장 전송 완료");
+  expect((await jobs("drop-reply", 1)).code).toBe(1);
+});
+
+test("jobs drop-reply retires only a rejected reply and keeps its reason visible", async () => {
+  enqueue(1);
+  state.jobs.answer(1, 0, "private reply");
+  holdOutgoing();
+  expect((await jobs("drop-reply", 1)).code).toBe(1);
+  expect((await jobs("resend-reply", 1)).code).toBe(1);
+  expect(state.jobs.claimDelivery(Date.now())).toBeNull();
+
+  enqueue(2, null);
+  state.jobs.answer(2, 0, "archived reply");
+  const rejected = state.jobs.claimDelivery(Date.now());
+  if (!rejected) throw new Error("Expected a queued reply");
+  state.jobs.settleDelivery(rejected.id, { kind: "held", reason: "is_archived", rejected: true });
+  expect((await jobs("drop-reply", 2)).code).toBe(0);
+  const shown = (await jobs("show", 2)).output;
+  expect(shown).toContain("is_archived");
+  expect(shown).not.toContain("resend-reply");
+  expect((await jobs("resend-reply", 2)).code).toBe(1);
+  using db = new Database(join(dir, config.stateFile), { readonly: true });
+  expect(db.query("SELECT status, text, terminal FROM slack_deliveries WHERE id = ?").get(rejected.id))
+    .toEqual({ status: "held", text: null, terminal: 1 });
+});
+
+test("a held reply without a refusal record is released only after the operator confirms it was not posted", async () => {
+  // A reply held before refusals were recorded, or after an inconclusive history read, keeps rejected = 0.
+  enqueue(1);
+  state.jobs.answer(1, 0, "private legacy reply");
+  const held = holdOutgoing();
+  enqueue(2);
+  state.jobs.answer(2, 0, "later reply");
+  expect(state.jobs.claimDelivery(Date.now())).toBeNull();
+
+  const shown = (await jobs("show", 1)).output;
+  expect(shown).toContain("jobs resend-reply 1 --not-posted");
+  expect(shown).toContain("jobs drop-reply 1 --not-posted");
+  expect((await jobs("resend-reply", 1)).code).toBe(1);
+  expect((await jobs("resend-reply", 1, "--posted")).code).toBe(1);
+  expect(state.jobs.claimDelivery(Date.now())).toBeNull();
+
+  expect((await jobs("resend-reply", 1, "--not-posted")).code).toBe(0);
+  expect((await jobs("resend-reply", 1, "--not-posted")).code).toBe(1);
+  expect(state.jobs.claimDelivery(Date.now())).toMatchObject({ id: held.id, mode: "send", text: "private legacy reply" });
+});
+
+test("reply commands never settle a held job question, which only its job flow may retire", async () => {
+  enqueue(1);
+  state.jobs.ask(1, 0, "private question", { mode: "yesno" });
+  const held = holdOutgoing();
+  const shown = (await jobs("show", 1)).output;
+  expect(shown).toContain("Slack 질문 전송 보류");
+  expect(shown).not.toContain("--not-posted");
+  for (const verb of ["drop-reply", "resend-reply"]) {
+    const result = await jobs(verb, 1, "--not-posted");
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("질문이라 이 명령으로 처리하지 않습니다");
+  }
+  expect(state.jobs.get(1)?.status).toBe("waiting");
+  using db = new Database(join(dir, config.stateFile), { readonly: true });
+  expect(db.query("SELECT status, terminal FROM slack_deliveries WHERE id = ?").get(held.id))
+    .toEqual({ status: "held", terminal: 0 });
+});
+
+test("--not-posted never releases a reply whose posting is still being checked", async () => {
+  enqueue(1);
+  state.jobs.answer(1, 0, "private reply");
+  const item = state.jobs.claimDelivery(Date.now());
+  if (!item) throw new Error("Expected a queued reply");
+  state.jobs.settleDelivery(item.id, { kind: "uncertain", at: 0, cursor: "old-page" });
+  expect((await jobs("drop-reply", 1, "--not-posted")).code).toBe(1);
+  expect((await jobs("resend-reply", 1, "--not-posted")).code).toBe(1);
+  using db = new Database(join(dir, config.stateFile), { readonly: true });
+  expect(db.query("SELECT status, terminal FROM slack_deliveries WHERE id = ?").get(item.id))
+    .toEqual({ status: "uncertain", terminal: 0 });
+});
+
 test("a throttled recheck waits for the persisted read limit, then resumes on the interrupted page", async () => {
   enqueue(1);
   state.jobs.answer(1, 0, "private reply");

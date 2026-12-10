@@ -53,8 +53,8 @@ export async function recover(options: RecoveryOptions): Promise<boolean> {
         if (error.scope === "channel") {
           // Lost channel access does not heal by retrying. Skip the channel so the remaining targets can close the gap.
           denied = true;
-          if (!options.unreadable.has(diagnostic)) options.onUnreadable(diagnostic);
-          options.unreadable.add(diagnostic);
+          if (!options.unreadable.has(channel)) options.onUnreadable(diagnostic);
+          options.unreadable.add(channel);
           return;
         }
         if (!issues.has(diagnostic)) options.onIssue(diagnostic);

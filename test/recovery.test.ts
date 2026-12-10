@@ -129,6 +129,17 @@ test("reports an unreadable channel once across retries and reconnects of the sa
   expect(run.issues).toBeEmpty();
 });
 
+test("reports an unreadable channel once even when Slack changes the reason on a reconnect", async () => {
+  const reasons = ["not_in_channel", "channel_not_found", "access_denied"];
+  let pass = 0;
+  const run = setup(url => url.searchParams.get("channel") === "C01"
+    ? Response.json({ ok: false, error: reasons[pass] })
+    : page([]));
+  const options = { ...run.options, channels: ["C01", "D01"] };
+  for (; pass < reasons.length; pass++) expect(await recover(options)).toBe(true);
+  expect(run.skipped).toEqual([expect.stringMatching(/not_in_channel C01$/)]);
+});
+
 test.each([
   ["an HTTP 5xx", () => new Response(null, { status: 503 })],
   ["a network failure", () => { throw new TypeError("fixture network failure"); }],

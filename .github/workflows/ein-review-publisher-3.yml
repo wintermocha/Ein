@@ -1,0 +1,156 @@
+name: Publish Ein review 3
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number in wintermocha/Ein
+        required: true
+        type: string
+      review_json:
+        description: JSON with head, base, event, body and comments
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: ein-review-publisher-3-${{ inputs.pr }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: >-
+      github.repository_id == '1473262063' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '13357256' &&
+      github.triggering_actor == 'wintermocha'
+    runs-on: ubuntu-latest
+    environment: ein-review-publisher
+    timeout-minutes: 3
+    steps:
+      - name: Publish a reviewed SHA using the Ein GitHub App
+        env:
+          REVIEWER_APP_KEY: ${{ secrets.EIN_REVIEWER_3_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          script=$(mktemp --suffix=.mjs)
+          trap 'rm -f "$script"' EXIT
+          cat > "$script" <<'EIN_REVIEW_PUBLISHER'
+          import { createHash, sign } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { pathToFileURL } from 'node:url';
+          
+          const repo = 'wintermocha/Ein';
+          const bot = 'ein-reviewer-3[bot]';
+          const appId = '6142945';
+          const installationId = 191074990;
+          const sha = /^[a-f0-9]{40}$/;
+          const owner = 'wintermocha';
+          
+          export function parseRequest(pr, raw) {
+            if (!/^[1-9][0-9]{0,8}$/.test(pr ?? '')) throw Error('Invalid PR number');
+            if (typeof raw !== 'string' || raw.length > 48000) throw Error('Invalid review payload size');
+            let x;
+            try { x = JSON.parse(raw); } catch { throw Error('Invalid review JSON'); }
+            if (!x || typeof x.head !== 'string' || typeof x.base !== 'string' || !sha.test(x.head) || !sha.test(x.base) ||
+                !['APPROVE', 'COMMENT'].includes(x.event) || typeof x.body !== 'string' ||
+                !x.body.trim() || x.body.length > 20000 || x.body.includes('ein-publish-3:') ||
+                !Array.isArray(x.comments) || x.comments.length > 25 ||
+                (x.event === 'APPROVE' && x.comments.length)) throw Error('Invalid review request');
+            const comments = x.comments.map(c => {
+              if (!c || typeof c.path !== 'string' || !c.path || c.path.startsWith('/') ||
+                  c.path.split('/').includes('..') || /[\u0000-\u001f]/.test(c.path) ||
+                  typeof c.body !== 'string' || !c.body.trim() || c.body.length > 4000 ||
+                  !Number.isSafeInteger(c.line) || c.line < 1 || !['LEFT', 'RIGHT'].includes(c.side) ||
+                  (c.start_line !== undefined &&
+                    (!Number.isSafeInteger(c.start_line) || c.start_line < 1 || c.start_line >= c.line ||
+                     c.start_side !== c.side))) throw Error('Invalid inline comment');
+              return {path:c.path, body:c.body, line:c.line, side:c.side,
+                ...(c.start_line === undefined ? {} : {start_line:c.start_line, start_side:c.start_side})};
+            });
+            return {pr, head:x.head, base:x.base, event:x.event, body:x.body, comments};
+          }
+          
+          export async function publish(x, api, token) {
+            const url = '/repos/' + repo + '/pulls/' + x.pr;
+            const expectedState = x.event === 'APPROVE' ? 'APPROVED' : 'COMMENTED';
+            const hash = createHash('sha256').update(JSON.stringify(x)).digest('hex');
+            const marker = '<!-- ein-publish-3:' + hash + ' -->';
+            function verify(r) {
+              if (r?.user?.login !== bot || r?.commit_id !== x.head || r?.state !== expectedState ||
+                  !r?.body?.includes(marker) || !r?.id) throw Error('Unexpected published review; inspect GitHub before retrying');
+              return r;
+            }
+            function verifyPR(p) {
+              if (p?.state !== 'open' || p.draft || p.head?.sha !== x.head || p.base?.sha !== x.base ||
+                  p.base?.repo?.full_name !== repo || p.user?.login === bot) throw Error('PR is not eligible or reviewed head/base changed');
+            }
+            verifyPR(await api(url, token));
+            for (let page = 1; page <= 20; page++) {
+              const reviews = await api(url + '/reviews?per_page=100&page=' + page, token);
+              if (!Array.isArray(reviews)) throw Error('Cannot verify existing reviews');
+              const previous = reviews.find(r => r?.user?.login === bot && r?.body?.includes(marker));
+              if (previous) return verify(previous);
+              if (reviews.length < 100) break;
+              if (page === 20) throw Error('Existing review search limit reached; not posting');
+            }
+            // Check again after deduplication. GitHub anchors to commit_id even if head changes in flight.
+            verifyPR(await api(url, token));
+            const review = await api(url + '/reviews', token, {
+              commit_id:x.head, event:x.event, body:x.body + '\n\n' + marker, comments:x.comments
+            });
+            return verify(review);
+          }
+          
+          async function api(path, token, data) {
+            const response = await fetch('https://api.github.com' + path, {
+              method: data === undefined ? 'GET' : 'POST', redirect:'error', signal:AbortSignal.timeout(15000),
+              headers: {authorization:'Bearer ' + token, accept:'application/vnd.github+json',
+                'x-github-api-version':'2022-11-28', 'user-agent':'ein-review-publisher-3',
+                ...(data === undefined ? {} : {'content-type':'application/json'})},
+              ...(data === undefined ? {} : {body:JSON.stringify(data)})
+            });
+            if (!response.ok) throw Error('GitHub request rejected (' + response.status + ')');
+            return response.json();
+          }
+          
+          async function run() {
+            if (process.env.GITHUB_REPOSITORY !== repo || process.env.GITHUB_REPOSITORY_ID !== '1473262063' ||
+                process.env.GITHUB_REF !== 'refs/heads/main' || process.env.GITHUB_ACTOR !== owner ||
+                process.env.GITHUB_ACTOR_ID !== '13357256' ||
+                process.env.GITHUB_TRIGGERING_ACTOR !== owner ||
+                process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch')
+              throw Error('Invalid workflow context');
+            const {inputs} = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+            const x = parseRequest(inputs?.pr, inputs?.review_json);
+            const key = process.env.REVIEWER_APP_KEY;
+            delete process.env.REVIEWER_APP_KEY;
+            if (!key) throw Error('App key missing from the protected environment');
+            const now = Math.floor(Date.now() / 1000);
+            const b64 = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
+            const claim = b64({alg:'RS256',typ:'JWT'}) + '.' + b64({iat:now-60,exp:now+480,iss:appId});
+            const jwt = claim + '.' + sign('RSA-SHA256',Buffer.from(claim),key).toString('base64url');
+            const installation = await api('/repos/' + repo + '/installation', jwt);
+            if (installation.app_slug !== 'ein-reviewer-3' || installation.id !== installationId || installation.account?.login !== owner ||
+                installation.repository_selection !== 'selected' || !Number.isSafeInteger(installation.id))
+              throw Error('Unexpected app installation');
+            const grant = await api('/app/installations/' + installation.id + '/access_tokens', jwt,
+              {repositories:['Ein'],permissions:{pull_requests:'write'}});
+            if (!grant.token || grant.permissions?.pull_requests !== 'write') throw Error('Unexpected installation grant');
+            try {
+              const result = await publish(x,api,grant.token);
+              console.log('Verified ' + result.state + ' by ' + bot + ' at ' + x.head +
+                ' https://github.com/' + repo + '/pull/' + x.pr + '#pullrequestreview-' + result.id);
+            } finally {
+              try { await fetch('https://api.github.com/installation/token',{method:'DELETE',
+                headers:{authorization:'Bearer ' + grant.token,'user-agent':'ein-review-publisher-3'},signal:AbortSignal.timeout(10000)}); }
+              catch { /* Tokens are short-lived and never output. */ }
+            }
+          }
+          if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+            run().catch(() => {
+              // Avoid printing request bodies, signing material, or credential-bearing API responses.
+              console.error('Review not confirmed by this run. Inspect the PR before retrying.');
+              process.exitCode = 1;
+            });
+          }
+          EIN_REVIEW_PUBLISHER
+          node "$script"

@@ -6,6 +6,26 @@
 
 [Slack 대화 흐름과 전체 설정표](slack-session-map.html) · [수신기·오케스트레이터·메인 구현 상세와 검증 범위](components.html)
 
+## macOS 로그인 시 백그라운드 실행
+
+Slack 설정의 `appTokenFile`과 `botTokenFile`에 권한이 `600`인 토큰 파일을 지정하고, 실행기와 `herdr`가 현재 `PATH`에 있는지 확인하세요. 서비스는 터미널에만 설정된 토큰 환경 변수를 복사하지 않습니다. 같은 앱의 포그라운드 수신기를 종료한 뒤, macOS에 로그인한 계정에서 `sudo` 없이 실행하세요.
+
+```sh
+ein service install
+ein service status
+ein service logs
+ein service restart
+ein service uninstall
+```
+
+`install`은 `~/Library/LaunchAgents/com.wintermocha.ein.orchestrate.plist`에 사용자 서비스를 설치합니다. `ein orchestrate`는 즉시 시작되고 재부팅 후에는 사용자 로그인 시 다시 시작됩니다. 프로세스가 종료되면 `launchd`가 다시 시작합니다. 에이전트 세션을 쓰려면 [오케스트레이션 시작 절차](#작업-세션과-slack-답변-연결)의 Herdr 서버도 별도로 실행되어 있어야 합니다. 설치 시 기록한 `EIN_CONFIG`, `EIN_HOME`, `PATH` 또는 실행 파일 위치가 바뀌면 제거 후 다시 설치하세요.
+
+`logs`는 `~/Library/Logs/ein/`의 표준 출력·오류 로그 끝부분을 표시합니다. `uninstall`은 서비스를 중지하고 plist를 없애지만 로그와 SQLite 상태는 보존합니다. 서비스 동작은 가짜 `launchctl`로 검증하며 실제 로그인·재부팅이나 키체인 동작은 검증하지 않았습니다.
+
+### SQLite 이력 보관
+
+수신기는 시작 시와 연결이 정상일 때 하루에 한 번씩 오래된 완료 작업, 전송이 확인된 Slack 기록, 비활성 스레드와 그 봇 게시물의 추적 정보를 정리합니다. `config.json`의 `retentionDays`에 양의 정수를 지정하면 기본값인 `30`일을 변경할 수 있습니다. 활성·보류 작업이나 미전송 답장이 남은 스레드는 보존합니다. 이전 버전에서 완료·활동 시각을 기록하지 않은 작업과 스레드는 업그레이드 시점부터 한 번의 보관 기간을 보장합니다.
+
 ## 토큰 없이 실행해 보기
 
 저장소 루트에서 제공하는 예제 설정과 이벤트 파일을 이용해 토큰 없이도 동작을 확인해 볼 수 있습니다.

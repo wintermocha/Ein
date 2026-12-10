@@ -10,6 +10,10 @@ const fields = z.strictObject({
   mode: z.enum(["read", "write"]).optional(),
   checks: z.array(z.union([fileCheck, commandCheck])).max(20).default([]),
   criteria: z.array(line).max(20).default([]),
+  scope: z.array(line).min(1).max(20).optional(),
+  outOfScope: z.array(line).min(1).max(20).optional(),
+  undecided: z.array(line).min(1).max(20).optional(),
+  stopWhen: line.optional(),
 });
 const checksComplete = (s: z.infer<typeof fields>) =>
   s.checks.length + s.criteria.length > 0 && (!s.memoryQuery || s.criteria.length > 0);

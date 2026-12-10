@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { projectTask, taskSpecTooLarge } from "../src/orchestrator/task-spec";
 import type { TurnRequest } from "../src/orchestrator/turn-contract";
-import { readTurnResult, TurnLimitError } from "../src/orchestrator/turn-files";
+import { readTurnResult, removeFinishedTurns, turnFiles, TurnLimitError } from "../src/orchestrator/turn-files";
 
 const request: TurnRequest = {
   jobId: 7, attempt: 1, session: { id: "session", runner: "omo", cwd: "/repo/web" }, role: "main", memoryScope: null,
@@ -37,6 +37,47 @@ test("an assign over the shared byte budget is held with the limit named", () =>
   expect(projectTask.safeParse(oversized.result.task).error?.issues.map(issue => issue.message)).toEqual([taskSpecTooLarge]);
   writeFileSync(file, escapeNonAscii(oversized));
   expect(() => readTurnResult(file, request)).toThrow(new TurnLimitError(taskSpecTooLarge));
+});
+
+function listFiles(root: string): string[] {
+  return readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter(entry => statSync(join(root, entry)).isFile()).sort();
+}
+
+/** A reserved, acknowledged and answered attempt with every optional side file. */
+function finishedTurn(root: string, jobId: number, sessionId: string) {
+  const files = turnFiles(root, { ...request, jobId, session: { ...request.session, id: sessionId } });
+  const { claim } = files.reserve(60_000);
+  files.acknowledge(claim.nonce);
+  files.blockedNotice("blocked", 60_000);
+  const result = join(files.resultDir, `${claim.nonce}.json`);
+  for (const path of [result, result + ".input", result + ".thread.json"]) writeFileSync(path, "{}", { mode: 0o600 });
+  return { result, files: listFiles(root) };
+}
+
+test("removing finished turns deletes their claim, receipt, result, input and transcript but keeps other attempts", () => {
+  const root = join(dir, "turns");
+  const live = finishedTurn(root, 8, "session");
+  finishedTurn(root, 7, "session");
+  finishedTurn(root, 9, "other session");
+  const unreadable = join(root, "claims", `${"0".repeat(64)}-7-2.json`);
+  writeFileSync(unreadable, "not json", { mode: 0o600 });
+
+  removeFinishedTurns(root, jobId => jobId !== 8);
+
+  expect(listFiles(root)).toEqual([...live.files, relative(root, unreadable)].sort());
+});
+
+test("removing finished turns never deletes through a result directory replaced by a symlink", () => {
+  const root = join(dir, "turns");
+  const { result } = finishedTurn(root, 7, "session");
+  const outside = join(dir, "outside");
+  renameSync(dirname(result), outside);
+  symlinkSync(outside, dirname(result));
+
+  expect(() => removeFinishedTurns(root, () => true)).toThrow();
+  expect(readdirSync(outside).length).toBe(3);
+  expect(listFiles(join(root, "claims")).length).toBe(3);
 });
 
 test("a result file over the read limit is rejected before parsing with the limit named", () => {

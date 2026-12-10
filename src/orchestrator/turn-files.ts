@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, rmSync, writeFileSync,
+  closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readSync, renameSync, rmSync, unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -154,6 +155,46 @@ export function turnFiles(root: string, request: TurnRequest) {
     syncDirectory(claims);
   }
   return { resultDir, existing, reserve, verifyDirectory, blockedNotice, acknowledged, acknowledge };
+}
+
+const claimName = /^([0-9a-f]{64})-([1-9]\d*)-([1-9]\d*)\.json$/u;
+
+function unlinkIfPresent(path: string): void {
+  // unlink never follows a final symlink; a directory in its place fails instead of being removed.
+  try { unlinkSync(path); }
+  catch (error) { if (!hasCode(error, "ENOENT")) throw error; }
+}
+
+/**
+ * Delete the reservation, receipt, result, input and transcript of every attempt `finished` reports as
+ * unable to run again. The claim goes last so an interrupted sweep still finds the attempt next time.
+ */
+export function removeFinishedTurns(root: string, finished: (jobId: number, attempt: number) => boolean): void {
+  const base = ensurePrivateDirectory(resolve(root));
+  const claims = ensurePrivateDirectory(join(base, "claims"));
+  const results = ensurePrivateDirectory(join(base, "results"));
+  for (const name of readdirSync(claims)) {
+    const match = claimName.exec(name);
+    if (!match || !finished(Number(match[2]), Number(match[3]))) continue;
+    const path = join(claims, name);
+    let json: unknown;
+    try { json = readJson(path, 1024); }
+    catch (error) {
+      // lint-ratchet: fail-open -- an unreadable reservation is kept for the operator instead of guessing its files
+      if (error instanceof TurnError) continue;
+      throw error;
+    }
+    const parsed = claimSchema.safeParse(json);
+    if (!parsed.success) continue;
+    const { nonce } = parsed.data;
+    const resultDir = join(results, match[1]!);
+    if (lstatSync(resultDir, { throwIfNoEntry: false })) {
+      ensurePrivateDirectory(resultDir);
+      const resultFile = join(resultDir, `${nonce}.json`);
+      for (const file of [resultFile, resultFile + ".input", resultFile + ".thread.json"]) unlinkIfPresent(file);
+    }
+    for (const file of [`${path}.${nonce}.ack`, path + ".blocked", path + ".notified", path]) unlinkIfPresent(file);
+  }
 }
 
 export function readTurnResult(path: string, request: TurnRequest): TurnResult | undefined {

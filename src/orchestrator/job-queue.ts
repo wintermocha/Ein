@@ -104,6 +104,21 @@ export class JobQueue extends DeliveryStore {
     return !!this.db.query("SELECT 1 FROM jobs WHERE sessionId = ? AND status = 'held' AND reason = 'DELIVERY-AMBIGUOUS' LIMIT 1").get(sessionId);
   }
 
+  /**
+   * True when this attempt's turn can never run or resume again, so its private turn files may go.
+   * A held job keeps every attempt for recovery; a missing job counts only when retention pruned it.
+   */
+  turnFinished(id: number, attempt: number): boolean {
+    const job = this.get(id);
+    if (!job) {
+      const { last } = this.db.query<{ last: number }, []>(`SELECT MAX(COALESCE((SELECT MAX(id) FROM jobs), 0),
+        COALESCE((SELECT id FROM pruned_job_id), 0)) AS last`).get()!;
+      return id <= last;
+    }
+    if (job.status === "held" || job.attempt < attempt) return false;
+    return job.attempt > attempt || !((job.status === "active" || job.status === "queued") && job.stage.startsWith("running/"));
+  }
+
   advance(id: number, attempt: number, step: Step): Job | undefined {
     return this.db.transaction(() => {
       const current = this.editable(id, attempt);

@@ -185,7 +185,11 @@ func TestProtectedInheritedKeyOutranksAnUnprotectedOverride(t *testing.T) {
 		{"human rule", func(m *model.Memory) { m.By = model.ByHuman }, func(*model.Memory) {}, "m-global-rule"},
 		{"needs-human rule", func(m *model.Memory) { m.Status = model.StatusNeedsHuman }, func(*model.Memory) {}, "m-global-rule"},
 		{"corrected rule", func(m *model.Memory) { m.N = 2 }, func(*model.Memory) {}, "m-global-rule"},
-		{"both protected", func(m *model.Memory) { m.By = model.ByHuman }, func(m *model.Memory) { m.By = model.ByHuman }, "m-local"},
+		{"both human", func(m *model.Memory) { m.By = model.ByHuman }, func(m *model.Memory) { m.By = model.ByHuman }, "m-local"},
+		{"both corrected", func(m *model.Memory) { m.N = 2 }, func(m *model.Memory) { m.N = 1 }, "m-local"},
+		{"human rule over a corrected override", func(m *model.Memory) { m.By = model.ByHuman }, func(m *model.Memory) { m.N = 3 }, "m-global-rule"},
+		{"human rule over a needs-human override", func(m *model.Memory) { m.By = model.ByHuman }, func(m *model.Memory) { m.Status = model.StatusNeedsHuman }, "m-global-rule"},
+		{"human override over a corrected rule", func(m *model.Memory) { m.N = 3 }, func(m *model.Memory) { m.By = model.ByHuman }, "m-local"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

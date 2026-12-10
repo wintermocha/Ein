@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DeliveryStore } from "../src/slack/delivery-store";
+import { DeliveryStore, dropRejectedDelivery, resendRejectedDelivery } from "../src/slack/delivery-store";
 
 let directory: string;
 let db: Database;
@@ -104,4 +104,42 @@ test("unresolved and held sends block later top-level DMs without blocking other
   // A stale completion cannot silently release a held delivery.
   store.settleDelivery("dm1", {kind: "sent", ts: "100.1"});
   expect(store.claimDelivery(1000)).toBeNull();
+});
+
+test("a confirmed rejection releases the DM, but a permanent error while reading a receipt does not", () => {
+  store.queueDelivery("rejected", "dm", "D1", null, "one");
+  store.queueDelivery("next", "dm", "D1", null, "two");
+  expect(store.claimDelivery(0)?.id).toBe("rejected");
+  store.settleDelivery("rejected", {kind: "held", reason: "not_in_channel", rejected: true});
+  expect(store.claimDelivery(0)).toMatchObject({id: "next", mode: "send"});
+  store.settleDelivery("next", {kind: "uncertain", at: 0});
+  expect(store.claimDelivery(0)).toMatchObject({id: "next", mode: "reconcile"});
+  // The same Slack code from a history read cannot prove that the POST never landed.
+  store.settleDelivery("next", {kind: "held", reason: "not_in_channel"});
+  store.queueDelivery("blocked", "dm", "D1", null, "three");
+  expect(store.claimDelivery(0)).toBeNull();
+  expect(resendRejectedDelivery(db, "next")).toBe(false);
+  expect(dropRejectedDelivery(db, "next")).toBe(false);
+});
+
+test("a rejected reply is resent once under its own ID, and a dropped one never posts", () => {
+  store.queueDelivery("first", "thread", "C1", "100.1", "one");
+  store.queueDelivery("second", "thread", "C1", "100.1", "two");
+  for (const id of ["first", "second"]) {
+    expect(store.claimDelivery(0)?.id).toBe(id);
+    store.settleDelivery(id, {kind: "held", reason: "not_in_channel", rejected: true});
+  }
+  expect(store.claimDelivery(0)).toBeNull();
+
+  expect(resendRejectedDelivery(db, "first")).toBe(true);
+  expect(resendRejectedDelivery(db, "first")).toBe(false);
+  expect(dropRejectedDelivery(db, "second")).toBe(true);
+  expect(resendRejectedDelivery(db, "second")).toBe(false);
+  store.queueDelivery("third", "thread", "C1", "100.1", "three");
+  expect(store.claimDelivery(0)).toMatchObject({id: "first", mode: "send", text: "one"});
+  expect(store.claimDelivery(0)).toBeNull();
+  store.settleDelivery("first", {kind: "sent", ts: "101.1"});
+  expect(store.claimDelivery(0)).toMatchObject({id: "third", mode: "send"});
+  expect(db.query("SELECT status, text, terminal FROM slack_deliveries WHERE id = 'second'").get())
+    .toEqual({status: "held", text: null, terminal: 1});
 });

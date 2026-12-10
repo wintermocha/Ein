@@ -100,9 +100,9 @@ export class Dispatcher {
     this.wake();
   }
 
-  private hold(job: Job, reason: string, detail?: string): void {
-    this.options.queue.hold(job.id, job.attempt, reason);
-    this.options.onIssue?.(`Job ${job.id} is held. ${reason}${detail ? `: ${detail}` : ""}`);
+  private hold(job: Job, reason: string, options: { readonly lost?: boolean; readonly detail?: string } = {}): void {
+    this.options.queue.hold(job.id, job.attempt, options.lost ? { lost: reason } : reason);
+    this.options.onIssue?.(`Job ${job.id} is held. ${reason}${options.detail ? `: ${options.detail}` : ""}`);
     this.changed();
   }
 
@@ -197,8 +197,8 @@ export class Dispatcher {
     } catch (error) {
       if (!signal.aborted) {
         const reason = holdReason(error, session.runner);
-        if (session.requireLiveSession && error instanceof RunnerError) this.hold(job, "DELIVERY-AMBIGUOUS", reason);
-        else this.hold(job, reason);
+        if (session.requireLiveSession && error instanceof RunnerError) this.hold(job, "DELIVERY-AMBIGUOUS", { detail: reason });
+        else this.hold(job, reason, { lost: error instanceof SessionLostError });
       }
       return;
     }

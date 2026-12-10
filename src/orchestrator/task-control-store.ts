@@ -2,9 +2,10 @@ import type { Database } from "bun:sqlite";
 import { SetupError } from "../config";
 import { redactCredentials } from "../redaction";
 import type { DeliveryStore } from "../slack/delivery-store";
-import type { ProgressStore } from "../slack/progress-store";
+import type { ProgressPhase, ProgressStore } from "../slack/progress-store";
 import { compareSlackTs } from "../slack/thread-history";
 import { hostBootId } from "./host-boot-id";
+import type { HookEvent, LifecycleRecorder } from "./lifecycle-hooks";
 import type { BudgetSample } from "./task-budget";
 import { VerificationLedger } from "./verification-ledger";
 
@@ -15,6 +16,11 @@ const phasesByAction = new Map<string, string[]>([
   ["confirm", ["awaiting_approval"]],
 ]);
 
+// Delivery records `done` itself because only it holds the answer text.
+const hookStatus: Readonly<Record<ProgressPhase, HookEvent["status"] | undefined>> = {
+  received: undefined, running: "running", rework: "running", verifying: "verifying", held: "held", completed: undefined,
+};
+
 type UsageRow = { activeMs: number; tokens: number; usageUnavailable: number; usageReported: number };
 
 function confirmedExitNotice(id: string) {
@@ -23,8 +29,15 @@ function confirmedExitNotice(id: string) {
 
 export abstract class TaskControlStore extends VerificationLedger {
   constructor(db: Database, protected readonly deliveries: DeliveryStore, session: string,
-    protected readonly progress?: ProgressStore) {
-    super(db, session, (receipt, change) => progress?.transition("attached:" + receipt, change));
+    protected readonly progress?: ProgressStore, protected readonly hooks?: LifecycleRecorder) {
+    super(db, session, (receipt, change) => {
+      progress?.transition("attached:" + receipt, change);
+      const status = hookStatus[change.phase];
+      if (!hooks || !status) return;
+      const task = db.query<{ attempt: number }, [string]>("SELECT attempt FROM verified_tasks WHERE receipt = ?").get(receipt);
+      hooks.record({ taskId: receipt, attempt: task?.attempt ?? 1, project: null, status, text: change.detail ?? "",
+        ...(change.detail && { transition: change.detail }) });
+    });
     this.initializeControls();
   }
 

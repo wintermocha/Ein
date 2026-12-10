@@ -50,6 +50,7 @@ export class VerificationStore extends TaskControlStore {
     this.deliveries.queueDelivery("attached:" + task.receipt, this.session, message.channel, message.threadTs, answer);
     this.db.query("UPDATE attached_inbox SET answerHash = ?, text = NULL WHERE receipt = ?").run(digest, task.receipt);
     this.report(task.receipt, { phase: "completed" });
+    this.hooks?.record({ taskId: task.receipt, attempt: task.attempt, project: null, status: "done", text: answer });
   }
 
   protected requestReview(original: string, escalation: string, id: string, context: string) {

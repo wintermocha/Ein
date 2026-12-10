@@ -7,6 +7,7 @@ const repoId = 1473262063;
 const appId = 6142945;
 const installationId = 191074990;
 const bot = 'ein-reviewer-3';
+const botUserId = 367179613;
 const scope = { pull_requests: 'write', contents: 'write' };
 const sha = /^[a-f0-9]{40}$/;
 const commentId = /^PRRC_[A-Za-z0-9_-]{1,120}$/;
@@ -28,9 +29,11 @@ export function parseRequest(raw) {
   return x;
 }
 
-const query = 'query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved resolvedBy{login} pullRequest{number state isDraft headRefOid baseRefOid repository{nameWithOwner}} comments(first:50){totalCount nodes{id updatedAt author{login}}}}}}';
-const resolve = 'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved resolvedBy{login}}}}';
-const isBot = actor => actor?.login === bot || actor?.login === bot + '[bot]';
+const actor = 'login ... on Bot{databaseId} ... on User{databaseId}';
+const query = 'query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved resolvedBy{' + actor + '} pullRequest{number state isDraft headRefOid baseRefOid repository{nameWithOwner}} comments(first:50){totalCount nodes{id updatedAt author{' + actor + '}}}}}}';
+const resolve = 'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved resolvedBy{' + actor + '}}}}';
+const isBot = actor => actor?.databaseId === botUserId &&
+  (actor?.login === bot || actor?.login === bot + '[bot]');
 
 export async function resolveChecked(x, graphql) {
   const vars = { id: x.thread };

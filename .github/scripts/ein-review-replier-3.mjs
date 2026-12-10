@@ -7,7 +7,8 @@ const repoId = 1473262063;
 const appId = 6142945;
 const installationId = 191074990;
 const bot = 'ein-reviewer-3';
-const scope = { pull_requests: 'write', contents: 'write' };
+const botUserId = 367179613;
+const scope = { pull_requests: 'write' };
 const sha = /^[a-f0-9]{40}$/;
 const commentId = /^PRRC_[A-Za-z0-9_-]{1,120}$/;
 const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
@@ -30,9 +31,11 @@ export function parseRequest(raw) {
   return x;
 }
 
-const query = 'query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved pullRequest{number state isDraft headRefOid baseRefOid repository{nameWithOwner}} comments(first:50){totalCount nodes{id updatedAt body author{login}}}}}}';
-const reply = 'mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id body author{login}}}}';
-const isBot = actor => actor?.login === bot || actor?.login === bot + '[bot]';
+const actor = 'login ... on Bot{databaseId} ... on User{databaseId}';
+const query = 'query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved pullRequest{number state isDraft headRefOid baseRefOid repository{nameWithOwner}} comments(first:50){totalCount nodes{id updatedAt body author{' + actor + '}}}}}}';
+const reply = 'mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id body author{' + actor + '}}}}';
+const isBot = actor => actor?.databaseId === botUserId &&
+  (actor?.login === bot || actor?.login === bot + '[bot]');
 
 export function markerFor(x) {
   const hash = createHash('sha256').update(JSON.stringify(x)).digest('hex');

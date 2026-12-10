@@ -5,8 +5,8 @@ import { parseRequest, resolveChecked } from '../.github/scripts/ein-review-reso
 const date = '2026-12-07T12:00:00Z';
 const snapshot = { pr: 142, head: 'a'.repeat(40), base: 'b'.repeat(40), thread: 'PRRT_thread',
   comments: ['PRRC_root', 'PRRC_middle', 'PRRC_last'].map(id => ({ id, updatedAt: date })) };
-const bot = {login: 'ein-reviewer-3[bot]'};
-const human = {login: 'wintermocha'};
+const bot = {login: 'ein-reviewer-3[bot]', databaseId: 367179613};
+const human = {login: 'wintermocha', databaseId: 13357256};
 function example() {
   return { id: snapshot.thread, isResolved: false,
     pullRequest: { number: snapshot.pr, state: 'OPEN', isDraft: false, headRefOid: snapshot.head,

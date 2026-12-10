@@ -6,8 +6,8 @@ const date = '2026-12-07T12:00:00Z';
 const snapshot = { pr: 142, head: 'a'.repeat(40), base: 'b'.repeat(40), thread: 'PRRT_thread',
   comments: [{ id: 'PRRC_root', updatedAt: date }, { id: 'PRRC_reply', updatedAt: date }],
   body: '수정 후에도 같은 문제가 남아 있습니다.' };
-const bot = { login: 'ein-reviewer-3[bot]' };
-const human = { login: 'wintermocha' };
+const bot = { login: 'ein-reviewer-3[bot]', databaseId: 367179613 };
+const human = { login: 'wintermocha', databaseId: 13357256 };
 function example() {
   return { id: snapshot.thread, isResolved: false,
     pullRequest: { number: snapshot.pr, state: 'OPEN', isDraft: false, headRefOid: snapshot.head,

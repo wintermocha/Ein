@@ -7,16 +7,10 @@ import { pathToFileURL } from 'node:url';
 const repo = 'wintermocha/Ein';
 const repoID = 1473262063;
 const appID = 6091254;
-// Reviewer 3 is matched by its bot login until its numeric user ID is pinned
-// from its first published review; bot logins are reserved by GitHub.
-const reviewers = [
-  { id: 365796746, login: 'ein-reviewer-1[bot]' },
-  { id: 365797059, login: 'ein-reviewer-2[bot]' },
-  { login: 'ein-reviewer-3[bot]' },
-];
+const reviewers = [365796746, 365797059, 367179613];
 const requiredApprovals = 2;
-const reviewerIndex = review => reviewers.findIndex(r =>
-  (r.id !== undefined && review.user?.id === r.id) || review.user?.login === r.login);
+const reviewerIndex = review => review.user?.type === 'Bot'
+  ? reviewers.indexOf(review.user.id) : -1;
 const shaRE = /^[a-f0-9]{40}$/;
 const nameFor = { main: 'ein/main-source', dev: 'ein/two-reviewer-approvals' };
 const gateNames = Object.values(nameFor);

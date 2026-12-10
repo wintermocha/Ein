@@ -22,4 +22,5 @@
 - 리뷰 게시: `ein-review-publisher-3.yml`를 `ref: main`으로 실행합니다. 입력 계약은 reviewer-1과 같고, 중복 게시 표식은 `ein-publish-3:`를 씁니다.
 - 스레드 답글: `ein-review-replier-3.yml`에 `reply_json`으로 PR, head/base SHA, 스레드, 순서대로 정렬된 댓글 ID·수정 시각, 답글 본문을 넘깁니다. 검토한 스냅샷이 그대로일 때만 답글을 달고, 같은 요청의 중복 답글을 막습니다.
 - 스레드 Resolve: `ein-review-resolver-3.yml`에 `resolve_json`으로 같은 스냅샷을 넘깁니다.
-- 머지 게이트 `ein/two-reviewer-approvals`는 리뷰 봇 3개 중 2개 이상이 현재 head를 승인하면 통과합니다. reviewer-3는 첫 리뷰가 게시되어 숫자 사용자 ID를 고정할 수 있을 때까지 봇 로그인으로 식별합니다.
+- 머지 게이트 `ein/two-reviewer-approvals`는 리뷰 봇 3개 중 2개 이상이 현재 head를 승인하면 통과합니다. 세 봇 모두 고정된 숫자 사용자 ID와 Bot 유형으로 식별합니다. 이 체크는 참고용 표시이며 필수 머지 조건이 아닙니다.
+- 위 세 워크플로는 `main`에 포함된 뒤에야 실행할 수 있습니다. `dev`나 작업 브랜치에 있는 동안은 미배포 상태이므로 dispatch로 게시·답글·Resolve를 실행할 수 없습니다.

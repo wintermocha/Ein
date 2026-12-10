@@ -100,8 +100,6 @@ export async function* sourceFiles(dir: string, extension: string, recursive: bo
 
 const privateContent = [
   /\0|\[REDACTED[^\]]*\]|<redacted>|-----BEGIN [\w ]*PRIVATE KEY-----/i,
-  /\b(?:sk-[\w-]{15,}|gh[pousr]_[\w]{16,}|github_pat_[\w]+|AKIA[A-Z0-9]{16}|AIza[\w-]{32,})/,
-  /(?:\b|_)(?:password|passwd|passphrase|secret|api[_ -]?key|(?:access[_ -]?)?token)["']?\s*[:=]\s*["']?[^\s"']+/i,
   /\b(?:password|passphrase|api key|access token|secret key)\s+is\s+\S+|(?:비밀번호|패스워드|API\s*키|토큰)(?:은|는|이|가)\s+\S+/i,
   /\bBasic\s+[a-z0-9+/]{8,}={0,2}\b|\b[a-z]+:\/\/[^\s/@:]+:[^\s/@]+@/i,
 ];

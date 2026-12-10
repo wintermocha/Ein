@@ -210,7 +210,8 @@ func hangulScore(query, text string) float64 {
 
 // Find ranks authorized memories without semantic embeddings. A keyed override
 // is selected before output: a matching inherited rule can identify the topic,
-// but its closest project/group override is what the caller receives.
+// but its closest project/group override is what the caller receives, unless
+// the inherited one is protected and the override is not (model.Overrides).
 func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 	if !utf8.ValidString(query) || len(query) > 8192 {
 		return nil, errors.New("query must be UTF-8 and no larger than 8192 bytes")
@@ -263,9 +264,10 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 		if score > g.score {
 			g.score = score
 		}
-		if dist[m.ScopeID] < g.distance {
-			g.chosen, g.distance, g.tied = m, dist[m.ScopeID], nil
-		} else if dist[m.ScopeID] == g.distance {
+		switch d := dist[m.ScopeID]; {
+		case model.Overrides(m, d, g.chosen, g.distance):
+			g.chosen, g.distance, g.tied = m, d, nil
+		case !model.Overrides(g.chosen, g.distance, m, d):
 			g.tied = append(g.tied, m.ID)
 		}
 	}

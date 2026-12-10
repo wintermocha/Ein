@@ -5,9 +5,9 @@ import { hasApprovals, observation, plan, reconcile } from '../.github/scripts/e
 const repo = { id: 1473262063 };
 const head = 'a'.repeat(40), merge = 'b'.repeat(40), base = 'c'.repeat(40), old = 'd'.repeat(40);
 const alice = 365796746, bob = 365797059;
-const carol = { id: 999, login: 'ein-reviewer-3[bot]' };
+const carol = { id: 367179613, login: 'ein-reviewer-3[bot]', type: 'Bot' };
 const review = (id, user, state = 'APPROVED', commit = head) => ({
-  id, user: typeof user === 'object' ? user : { id: user }, state, commit_id: commit,
+  id, user: typeof user === 'object' ? user : { id: user, type: 'Bot' }, state, commit_id: commit,
   submitted_at: '2026-12-07T12:00:00Z',
 });
 const good = [review(1, alice), review(2, bob)];
@@ -46,6 +46,11 @@ test('approvals require exact identities and same head; fresh decisive state win
     review(1, alice), review(2, bob)], head), true);
   assert.equal(hasApprovals([review(3, carol, 'DISMISSED'),
     review(1, alice), review(2, bob, 'APPROVED', old)], head), false);
+  // Login alone never counts: fixed numeric ID and Bot type are both required.
+  assert.equal(hasApprovals([review(1, alice),
+    review(2, { id: 999, login: 'ein-reviewer-3[bot]', type: 'Bot' })], head), false);
+  assert.equal(hasApprovals([review(1, alice),
+    review(2, { id: carol.id, login: carol.login, type: 'User' })], head), false);
 });
 
 test('grouping rejects shared head SHA on same base and instability', () => {

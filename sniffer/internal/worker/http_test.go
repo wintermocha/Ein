@@ -139,7 +139,7 @@ func TestNativeEventsThroughHTTPDeliveryAndAcknowledgement(t *testing.T) {
 			if out.Status != "claimed" || out.Context == "" || out.DeliveryID == "" {
 				t.Fatalf("native event did not produce delivery: %+v", out)
 			}
-			encoded, err := host.Encode(h, v.Name, out.Context)
+			encoded, err := host.Encode(h, v.Name, out.Context, out.Notice)
 			if err != nil {
 				t.Fatal(err)
 			}

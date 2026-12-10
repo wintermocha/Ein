@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"ein.local/sniffer/internal/model"
+	"ein.local/sniffer/internal/search"
 )
 
 func authorshipStore(t *testing.T) *Store {
@@ -241,4 +243,18 @@ func TestAgentWritesCannotShadowProtectedOrCountedParentMemory(t *testing.T) {
 	_, err = agent.Promote(context.Background(), local.ID, "group:payments", localRev, "split", split, false)
 	refused("partial promotion with a protected key", err)
 	save(t, agent, memory("m-after-expiry", "project:alpha", "payments.stale"), "new", "after-expiry")
+
+	// The project memory predates the correction; recall now returns the corrected global one.
+	hits, err := search.Find(snapshot(t, s), "project:beta", "결제 재시도", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hits {
+		if h.Memory.Key == "payments.counted" && h.Memory.ID != "m-counted" {
+			t.Fatalf("recall picked %s over the corrected parent memory", h.Memory.ID)
+		}
+	}
+	if !slices.ContainsFunc(hits, func(h search.Hit) bool { return h.Memory.ID == "m-counted" }) {
+		t.Fatalf("corrected parent memory missing from recall: %+v", hits)
+	}
 }

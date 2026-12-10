@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"ein.local/sniffer/internal/model"
 	"golang.org/x/text/unicode/norm"
@@ -83,6 +84,9 @@ func (s *Store) Save(ctx context.Context, mem model.Memory, expectedRevision, re
 			p.notice = needsHumanNotice(mem)
 		}
 		if err := keyConflict(snap, mem.ScopeID, mem.Key, mem.ID); err != nil {
+			return p, err
+		}
+		if err := s.writer.shadows(snap, mem.ScopeID, mem.Key, mem.ID, time.Now()); err != nil {
 			return p, err
 		}
 		if mem.DerivedFrom != nil {
@@ -184,6 +188,9 @@ func (s *Store) Promote(ctx context.Context, id, target, expectedRevision, reque
 			if err := keyConflict(snap, target, old.Key, old.ID); err != nil {
 				return p, err
 			}
+			if err := s.writer.shadows(snap, target, old.Key, old.ID, time.Now()); err != nil {
+				return p, err
+			}
 			m := old
 			m.ScopeID = target
 			data, err := Render(m)
@@ -207,6 +214,9 @@ func (s *Store) Promote(ctx context.Context, id, target, expectedRevision, reque
 				return p, fmt.Errorf("new shared memory ID already exists")
 			}
 			if err := keyConflict(snap, target, shared.Key, shared.ID); err != nil {
+				return p, err
+			}
+			if err := s.writer.shadows(snap, target, shared.Key, shared.ID, time.Now()); err != nil {
 				return p, err
 			}
 			if strings.TrimSpace(partial.RemainingBody) == "" || strings.TrimSpace(partial.RemainingBody) == strings.TrimSpace(old.Body) {

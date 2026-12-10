@@ -3,8 +3,10 @@ package store
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"ein.local/sniffer/internal/model"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Writer identifies who requests a write. Every command writes as an agent;
@@ -21,6 +23,7 @@ var (
 	errAgentMetadata   = errors.New("에이전트는 by: human, status, read_only를 지정할 수 없습니다")
 	errCorrectionCount = errors.New("누적 교정 횟수(n)는 Sniffer가 관리하며 에이전트가 바꾸거나 초기화할 수 없습니다")
 	errCountedExpiry   = errors.New("누적 교정 횟수가 있는 기억의 만료 시각은 에이전트가 바꿀 수 없습니다")
+	errShadowsParent   = errors.New("상위 범위에 같은 key의 사람 작성·needs-human·교정 누적 기억이 있어 하위 범위에서 가릴 수 없습니다")
 )
 
 // As returns a store that applies the given writer's authorship rules.
@@ -28,6 +31,32 @@ func (s *Store) As(w Writer) *Store {
 	c := *s
 	c.writer = w
 	return &c
+}
+
+// shadows refuses an agent write that gives scope a memory with key while a
+// parent scope holds an unexpired protected or counted memory with that key.
+// Recall picks the nearer scope, so the write would hide the parent memory
+// without changing it and restart its correction count.
+func (w Writer) shadows(snap model.Snapshot, scope, key, id string, now time.Time) error {
+	key = norm.NFC.String(key)
+	if w.Human || key == "" {
+		return nil
+	}
+	chain, err := model.Ancestors(snap.Registry, scope)
+	if err != nil {
+		return err
+	}
+	for _, parent := range chain[1:] {
+		for _, m := range snap.Memories {
+			if m.ScopeID != parent || m.Key != key || m.ID == id || m.ExpiredAt(now) {
+				continue
+			}
+			if m.HumanOwned() || m.Status == model.StatusNeedsHuman || m.N > 0 {
+				return fmt.Errorf("%w: %s 범위의 %s(key %q)", errShadowsParent, parent, m.ID, key)
+			}
+		}
+	}
+	return nil
 }
 
 func (w Writer) guardExisting(old model.Memory) error {

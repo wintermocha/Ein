@@ -103,7 +103,7 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 
 ### 작성 주체 보호와 승격
 
-- **사람 작성 기억**: `by: human`, `read_only: "true"`, 그리고 `by`가 없는 레거시 합의 항목(`key`가 `agreement:`로 시작)은 사람 작성으로 봅니다. 에이전트 경로(`memory save`, `memory promote`, `memory lessons save`, MCP `memory_save`·`memory_promote`)는 이 기억의 수정·이동·부분 승격(미리보기 포함)을 HEAD를 바꾸지 않고 거부합니다. 에이전트는 새 기억에 `by: human`, `status`, `read_only`, `n`을 지정할 수 없습니다.
+- **사람 작성 기억**: `by: human`, `read_only: "true"`, 그리고 `by`가 없는 레거시 합의 항목(`key`가 `agreement:`로 시작)은 사람 작성으로 봅니다. 에이전트 경로(`memory save`, `memory promote`, `memory lessons save`, MCP `memory_save`·`memory_promote`)는 이 기억의 수정·이동·부분 승격(미리보기 포함)을 HEAD를 바꾸지 않고 거부합니다. 에이전트는 새 기억에 `by: human`, `status`, `read_only`, `n`을 지정할 수 없습니다. 회상은 더 가까운 범위의 같은 `key`를 고르므로, 상위 범위에 만료되지 않은 사람 작성·`needs-human`·`n > 0` 기억이 있으면 같은 `key`를 하위 범위에 만드는 에이전트 저장(`key` 변경 포함)과 전체·부분 승격도 HEAD를 바꾸지 않고 거부합니다.
 - **누적 교정 횟수**: 기존 에이전트 기억의 `content_hash`를 바꾸는 저장은 `n`을 1 늘립니다. 에이전트는 `n`을 낮추거나 초기화할 수 없고, `n > 0`인 기억의 `expires`도 바꿀 수 없습니다(만료 후 재추가로 횟수를 비우지 못하게 함). Sniffer에는 기억 삭제 명령이 없으며, 전체 승격은 원본의 `n`을 그대로 옮깁니다. 부분 승격은 원본 본문을 다시 쓰므로 원본의 `n`을 1 늘리고(임계치에 도달하면 `needs-human`으로 표시), 새 공유 기억은 승격 직전 원본의 `n`을 이어받습니다.
 - **승격**: `n`이 `lesson_threshold`(기본 2)에 도달하면 `status: needs-human`으로 표시하고, 그 저장 결과에 `needs_human: true`와 `notice`를 한 번 돌려줍니다. 이후 에이전트의 수정·이동은 거부되므로 안내가 반복되지 않습니다. `memory audit`의 `needs_human`은 확인 대기 기억 ID를 보여 줍니다.
 - **사람 작성 기록 경로**: 지금은 `by: human`을 기록하거나 사람 작성·`needs-human` 기억을 해제하는 명령이 없습니다. TTY나 환경변수 같은 실행 환경 검사로는 소유자 승인을 증명할 수 없으므로(에이전트도 소유자와 같은 OS 사용자로 실행됨), 에이전트가 만들 수 없는 소유자 승인 경로를 [#203](https://github.com/wintermocha/Ein/issues/203)에서 추가할 때까지 열지 않습니다.

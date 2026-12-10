@@ -312,6 +312,24 @@ test("a held reply without a refusal record is released only after the operator 
   expect(state.jobs.claimDelivery(Date.now())).toMatchObject({ id: held.id, mode: "send", text: "private legacy reply" });
 });
 
+test("reply commands never settle a held job question, which only its job flow may retire", async () => {
+  enqueue(1);
+  state.jobs.ask(1, 0, "private question", { mode: "yesno" });
+  const held = holdOutgoing();
+  const shown = (await jobs("show", 1)).output;
+  expect(shown).toContain("Slack 질문 전송 보류");
+  expect(shown).not.toContain("--not-posted");
+  for (const verb of ["drop-reply", "resend-reply"]) {
+    const result = await jobs(verb, 1, "--not-posted");
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("질문이라 이 명령으로 처리하지 않습니다");
+  }
+  expect(state.jobs.get(1)?.status).toBe("waiting");
+  using db = new Database(join(dir, config.stateFile), { readonly: true });
+  expect(db.query("SELECT status, terminal FROM slack_deliveries WHERE id = ?").get(held.id))
+    .toEqual({ status: "held", terminal: 0 });
+});
+
 test("--not-posted never releases a reply whose posting is still being checked", async () => {
   enqueue(1);
   state.jobs.answer(1, 0, "private reply");

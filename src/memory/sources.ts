@@ -7,7 +7,7 @@ import { z } from "zod";
 import { readAgy } from "./source-agy";
 import { readClaude } from "./source-claude";
 import { readCodex } from "./source-codex";
-import { redactCredentials } from "../redaction";
+import { credentialAssignment, redactCredentials } from "../redaction";
 
 export type ToolName = "codex" | "claude" | "agy";
 export type SourceItem = {
@@ -100,6 +100,7 @@ export async function* sourceFiles(dir: string, extension: string, recursive: bo
 
 const privateContent = [
   /\0|\[REDACTED[^\]]*\]|<redacted>|-----BEGIN [\w ]*PRIVATE KEY-----/i,
+  credentialAssignment,
   /\b(?:password|passphrase|api key|access token|secret key)\s+is\s+\S+|(?:비밀번호|패스워드|API\s*키|토큰)(?:은|는|이|가)\s+\S+/i,
   /\bBasic\s+[a-z0-9+/]{8,}={0,2}\b|\b[a-z]+:\/\/[^\s/@:]+:[^\s/@]+@/i,
 ];

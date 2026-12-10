@@ -31,6 +31,9 @@ test("redactCredentials keeps the key name and masks only the secret value", () 
   }
   expect(redactCredentials(`{"password": "hunter2fake", "user": "ted"}`)).toBe(`{"password": "[REDACTED]", "user": "ted"}`);
   expect(redactCredentials("DB_PASSWORD=hunter2fake")).toBe("DB_PASSWORD=[REDACTED]");
+  expect(redactCredentials("DB_PASSWORD: abc123x")).toBe("DB_PASSWORD: [REDACTED]");
+  expect(redactCredentials("secret: 'correct horse battery'")).toBe("secret: '[REDACTED]'");
+  expect(redactCredentials("token=correcthorsebatterystaple")).toBe("token=[REDACTED]");
 });
 
 test("redactCredentials leaves ordinary prose and code untouched", () => {
@@ -39,6 +42,13 @@ test("redactCredentials leaves ordinary prose and code untouched", () => {
     "the task-runner skips the sketch step",
     "ask-me, risk-based, disk-usage and sk-1 are plain words",
     "function readToken(token) { if (!token) return; }",
+    "const token = readToken();",
+    "if (token === undefined) return;",
+    "const accessToken: string;",
+    "password: string",
+    "token: process.env.SLACK_TOKEN",
+    "secret => secret.trim()",
+    "api_key: $API_KEY",
     "A token is required, but no value is shown here.",
     "ghp_short and AKIA123 and AIza-short stay as they are",
   ];

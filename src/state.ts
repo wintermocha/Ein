@@ -1,5 +1,7 @@
 import { Database } from "bun:sqlite";
 import { JobQueue } from "./orchestrator/job-queue";
+import { LifecycleHooks } from "./orchestrator/lifecycle-hooks";
+import type { Config } from "./config";
 import { AttachedInbox } from "./slack/attached-inbox";
 import type { ChoiceStore } from "./slack/choice-store";
 import type { DeliveryStore } from "./slack/delivery-store";
@@ -14,6 +16,7 @@ import { ThreadStore } from "./thread-store";
 import { pruneHistory } from "./state-retention";
 export { StateError } from "./state-file";
 
+type HookOptions = Pick<Config, "hooks" | "ownerUser"> & { readonly signal?: AbortSignal };
 type Inbound = NonNullable<RoutedEvent["inbound"]>;
 
 const schema = `
@@ -43,7 +46,7 @@ export class ReceiverState {
   #closed = false;
 
   constructor(path: string, private readonly team: string, botUser: string,
-    private readonly mode: VoiceReceiver = "listen", blockedUsers: readonly string[] = []) {
+    private readonly mode: VoiceReceiver = "listen", blockedUsers: readonly string[] = [], hookOptions?: HookOptions) {
     if (path !== ":memory:") prepareStateFile(path);
     this.#db = new Database(path, { strict: true });
     try {
@@ -67,7 +70,11 @@ export class ReceiverState {
           .run(team, botUser);
         checkReceiverIdentity(this.#db, team, botUser);
       }).immediate();
-      this.jobs = new JobQueue(this.#db);
+      const lifecycle = hookOptions?.hooks && {
+        hooks: new LifecycleHooks(this.#db, hookOptions.hooks, hookOptions.signal),
+        ownerUser: hookOptions.ownerUser,
+      };
+      this.jobs = new JobQueue(this.#db, undefined, lifecycle);
       this.#threads = new ThreadStore(this.#db);
       this.voice = new VoiceStore(this.#db, mode);
       if (mode !== "listen") {
@@ -76,7 +83,7 @@ export class ReceiverState {
         this.bookmarks = new BookmarkStore(this.#db, this.jobs);
       }
       if (typeof mode === "object") {
-        this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session, this.progress);
+        this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session, this.progress, lifecycle?.hooks);
         this.choices = this.inbox.createChoiceStore();
         this.taskCommands = new TaskCommands(this.#db, this.jobs, this.inbox.tasks, mode.session);
       } else if (mode === "orchestrate") {

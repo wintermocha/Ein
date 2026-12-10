@@ -56,6 +56,17 @@ export const slackVoiceSchema = z.strictObject({
   timeoutMs: z.number().int().min(1000).max(600_000).optional(),
 });
 
+const hookArg = z.string().regex(/^[^\0]*$/u);
+const hookArgv = z.tuple([
+  hookArg.refine(value => value.trim().length > 0 && !/\{(?:taskId|project|status|text)\}/u.test(value)),
+]).rest(hookArg);
+const lifecycleHooks = z.strictObject({
+  onTaskDone: hookArgv.optional(),
+  onTaskReport: hookArgv.optional(),
+  onSessionLost: hookArgv.optional(),
+  onTaskHeld: hookArgv.optional(),
+});
+
 const configSchema = z.strictObject({
   team: z.string().regex(/^T[A-Z0-9]+$/),
   appId: z.string().regex(/^A[A-Z0-9]+$/),
@@ -77,6 +88,7 @@ const configSchema = z.strictObject({
   }).partial({ maxMinutes: true, maxTokens: true }).optional(),
   taskWorktrees: taskWorktreesSchema.optional(),
   slackVoice: slackVoiceSchema.optional(),
+  hooks: lifecycleHooks.optional(),
   projects: projectsSchema.optional(),
 });
 

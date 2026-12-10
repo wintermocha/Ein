@@ -79,7 +79,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
   let choiceWorker: ReturnType<typeof startChoiceWorker> | undefined;
   queue.catchUpOwnedChoices();
   const dispatcher = new Dispatcher({
-    config, queue, runner, neutralDirectory, onFatal, onIssue,
+    config, queue, runner, neutralDirectory, turnDir, onFatal, onIssue,
     onChange: () => progress?.wake(),
     runTurn: createRunTurn(new HerdrRunner({ stateDir, installationId, workspaceLabel: config.herdrWorkspace, models: config.models }), turnDir, {
       onIssue,
@@ -100,6 +100,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
       if (sender || signal.aborted) return;
       queue.corrections.recover();
       queue.verification.recover(Boolean(config.taskVerification?.enabled));
+      dispatcher.cleanTurns();
       if (options.choices) {
         choiceWorker = startChoiceWorker({
           store: options.choices, botToken: options.botToken, signal, onIssue, onFatal, onChange: wake,

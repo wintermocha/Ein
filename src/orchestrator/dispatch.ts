@@ -4,7 +4,7 @@ import { SessionRouting, nonOwnerReply, role, type Target } from "./session-rout
 import { AmbiguousWorkspaceError, DeliveryAmbiguousError, RunnerError, type SessionRef } from "../herdr/runners";
 import { DispatchHold, turnResultSchema, type RunTurn } from "./turn-contract";
 import { TaskRunner } from "./task-runner";
-import { SessionLostError, TurnError, TurnLimitError } from "./turn-files";
+import { removeFinishedTurns, SessionLostError, TurnError, TurnLimitError } from "./turn-files";
 
 function holdReason(error: unknown, runner: Runner): string {
   if (error instanceof DeliveryAmbiguousError) return error.message;
@@ -55,6 +55,8 @@ type DispatchOptions = {
   readonly runner: Runner;
   readonly neutralDirectory: string;
   readonly runTurn: RunTurn;
+  /** The private turn root given to `runTurn`; finished attempts' files there are removed. */
+  readonly turnDir?: string;
   readonly onChange?: () => void;
   readonly onIssue?: (message: string) => void;
   readonly onFatal?: (error: Error) => void;
@@ -104,6 +106,18 @@ export class Dispatcher {
     this.failure = new Error("Could not persist or schedule orchestration work.", { cause: error });
     this.lifetime.abort();
     this.options.onFatal?.(this.failure);
+  }
+
+  /** Remove private files of turns that can no longer run. Never interrupts dispatching. */
+  cleanTurns(): void {
+    const { turnDir, queue } = this.options;
+    if (!turnDir) return;
+    try {
+      removeFinishedTurns(turnDir, (id, attempt) => queue.turnFinished(id, attempt));
+    } catch {
+      // lint-ratchet: fail-open -- leftover turn files are retried after the next committed turn or restart
+      this.options.onIssue?.("완료된 턴 파일을 정리하지 못했습니다. 다음 턴이 끝나거나 다시 시작할 때 재시도합니다.");
+    }
   }
 
   private changed(): void {
@@ -228,6 +242,7 @@ export class Dispatcher {
       } else {
         apply();
       }
+      this.cleanTurns();
       this.changed();
     } catch (error) {
       if (!(error instanceof DispatchHold)) throw error;

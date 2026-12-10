@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { taskSpec, taskSpecTooLarge } from "../src/orchestrator/task-spec";
+import { projectTask, taskSpec, taskSpecTooLarge } from "../src/orchestrator/task-spec";
 import { inspectChecks } from "../src/orchestrator/task-checks";
 
 test("attached delegation enforces the same UTF-8 budget as the turn file contract", () => {
@@ -30,6 +30,16 @@ test("scope, out-of-scope, undecided items and the stop condition are optional b
   expect(Object.keys(taskSpec.parse(base))).not.toContain("scope");
   for (const invalid of [{ scope: [] }, { outOfScope: [" "] }, { undecided: Array(21).fill("x") }, { stopWhen: "" }]) {
     expect(taskSpec.safeParse({ ...base, ...invalid }).success).toBe(false);
+  }
+});
+
+test("scope and undecided items need criteria because only the verifier judges them", () => {
+  const checksOnly = { goal: "Update the guide", checks: [{ path: "docs/guide.md", contains: "install" }] };
+  expect(taskSpec.safeParse({ ...checksOnly, stopWhen: "The guide names the command" }).success).toBe(true);
+  for (const bound of [{ scope: ["docs/"] }, { outOfScope: ["src/"] }, { undecided: ["the release date"] }]) {
+    expect(taskSpec.safeParse({ ...checksOnly, ...bound }).error?.issues.map(issue => issue.path)).toEqual([["criteria"]]);
+    expect(projectTask.safeParse({ ...checksOnly, ...bound }).success).toBe(false);
+    expect(taskSpec.safeParse({ ...checksOnly, ...bound, criteria: ["The reply names the changed file"] }).success).toBe(true);
   }
 });
 

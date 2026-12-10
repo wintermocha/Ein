@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { utimes, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { once } from "node:events";
 import { realpathSync, watch, type FSWatcher } from "node:fs";
@@ -9,8 +10,10 @@ import { z } from "zod";
 import agentPrinciples from "../../docs/AGENT-PRINCIPLES.md" with { type: "text" };
 import { SetupError, type Runner } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
-import { orchestrationRunner, parseTask, taskUsage, type CodexEffort } from "./task-options";
+import { orchestrationRunner, parseTask, taskUsage, worktreeConfig, type CodexEffort } from "./task-options";
 import { createTaskWorktree, reportTaskWorktree, worktreeCwd, worktreeEnvironment } from "./git-worktree";
+import { cleanUsage } from "./worktree-clean";
+import { cloneWorktreeDependencies } from "./worktree-dependencies";
 
 function durationMs(key: string, fallback: number): number {
   const raw = process.env[key];
@@ -34,6 +37,7 @@ type WorkerRequest = {
   readonly signal: AbortSignal;
   // Only the interactive `ein task` command shows worker diagnostics; receiver paths discard them unread.
   readonly showStderr?: boolean;
+  readonly worktree?: boolean;
 };
 
 async function workerArgs({ purpose, runner, model, effort, cwd, signal, access, observer }: WorkerRequest, executable: string,
@@ -68,7 +72,7 @@ async function workerArgs({ purpose, runner, model, effort, cwd, signal, access,
 
 export async function workerTask(args: string[]) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(taskUsage + "\n--effort sets the Codex worker's reasoning effort for this task.");
+    console.log(taskUsage + "\n--effort sets the Codex worker's reasoning effort for this task.\n" + cleanUsage);
     return;
   }
   const folderRunner = orchestrationRunner();
@@ -81,17 +85,34 @@ export async function workerTask(args: string[]) {
   process.on("SIGTERM", cancel);
   process.on("SIGINT", cancel);
   let worktree: Awaited<ReturnType<typeof createTaskWorktree>> | undefined;
+  let uncertainExit = false;
   try {
     if (options.selection) console.error(`Ein: requested ${options.selection}`);
     const cwd = realpathSync(process.cwd());
-    if (options.worktree) worktree = await createTaskWorktree(cwd, controller.signal);
+    if (options.worktree) {
+      const config = worktreeConfig();
+      worktree = await createTaskWorktree(cwd, controller.signal);
+      await cloneWorktreeDependencies(worktree.root, worktree.directory, { settings: config?.taskWorktrees, config, signal: controller.signal });
+    }
     const reply = await runWorker({ ...options, purpose: "task", cwd: worktree ? await worktreeCwd(worktree.cwd) : cwd,
       task, signal: controller.signal, showStderr: true, ...(worktree && { env: worktreeEnvironment() }) });
     process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
+  } catch (error) {
+    uncertainExit = error instanceof WorkerCleanupError;
+    throw error;
   } finally {
-    if (worktree) await reportTaskWorktree(worktree);
-    process.off("SIGTERM", cancel);
-    process.off("SIGINT", cancel);
+    try {
+      if (worktree) {
+        if (controller.signal.aborted || uncertainExit)
+          await writeFile(worktree.directory + ".preserved", "", { mode: 0o600 });
+        const now = new Date();
+        await utimes(worktree.directory + ".owner", now, now);
+        await reportTaskWorktree(worktree);
+      }
+    } finally {
+      process.off("SIGTERM", cancel);
+      process.off("SIGINT", cancel);
+    }
   }
 }
 
@@ -116,7 +137,8 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   signal.throwIfAborted();
   // Hold the worker until the independent crash guard is listening. EOF before the
   // handshake makes this shell exit, including a receiver crash during startup.
-  const child = spawn(observer ? "/bin/sh" : executable, observer ? [
+  const guarded = Boolean(observer || request.worktree);
+  const child = spawn(guarded ? "/bin/sh" : executable, guarded ? [
     "-c", 'IFS= read -r ready && exec "$@"', "ein-worker", executable, ...argv,
   ] : argv, {
     cwd: realpathSync(cwd), env,
@@ -128,7 +150,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   void closed.catch(() => {});
   // A CLI may exit before reading stdin, for example if it rejects an option.
   child.stdin.on("error", () => {});
-  const guard = observer && child.pid ? guardWorker(child.pid) : undefined;
+  const guard = guarded && child.pid ? guardWorker(child.pid) : undefined;
   const interrupted = Promise.withResolvers<never>();
   void interrupted.promise.catch(() => {});
   const pid = child.pid;
@@ -205,7 +227,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
       // Output remains observable if the OS loses the watch while a task is running.
       files.on("error", () => files?.close());
     }
-    child.stdin.end(observer ? "ready\n" + task : task);
+    child.stdin.end(guarded ? "ready\n" + task : task);
     output = finalReply(runner, child.stdout, progress, observer);
     const result = Promise.all([closed, output]);
     // A cleanup failure after the leader exits rejects interrupted even without an observer,
@@ -236,7 +258,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     silence?.stop();
     signal.removeEventListener("abort", cancel);
     files?.close();
-    if (observer) {
+    if (guarded) {
       let confirmed = false;
       try {
         child.stdout.destroy();
@@ -253,7 +275,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
         } catch (cause) {
           throw new WorkerCleanupError(cause);
         } finally {
-          if (confirmed) observer.process(undefined);
+          if (confirmed) observer?.process(undefined);
         }
       }
     }

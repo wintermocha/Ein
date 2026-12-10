@@ -21,7 +21,11 @@ const jobReceiptPrefix = "job:";
 
 export class JobVerification extends VerificationLedger {
   constructor(db: Database, private readonly queue: JobQueue, progress: () => ProgressStore | undefined) {
-    super(db, "orchestrate", (receipt, change) => progress()?.transition(receipt, change));
+    super(db, "orchestrate", (receipt, change) => {
+      progress()?.transition(receipt, change);
+      // Every other job transition is reported by the queue itself.
+      if (change.phase === "verifying") queue.reportVerifying(receipt.slice(jobReceiptPrefix.length), change.attempt ?? 1);
+    });
   }
 
   delegate(job: Job, { spec, cwd, worker, main, bindProject }: Assignment) {

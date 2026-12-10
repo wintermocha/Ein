@@ -108,9 +108,14 @@ type engineFixture struct {
 	agents      *fakeSessions
 }
 
-// Give the on-disk setup time to finish. The fake native session is held
-// by channels until the hook returns pending, not by elapsed wall time.
+// Budget for events that join a recall the test still holds: such a hook can
+// only answer pending, whether the budget runs out before or after it joins.
 const pendingHookWaitMillis = 500
+
+// Tests that expect a finished recall must not race the hook budget: Handle
+// returns as soon as the recall finishes, so this budget only bounds a hang.
+// Slow race-enabled runners exceeded the production-sized budget (issue #199).
+const completionHookWaitMillis = 30_000
 
 func workerSnapshot() model.Snapshot {
 	return model.Snapshot{
@@ -152,7 +157,6 @@ func newEngineFixture(t *testing.T, h string, run memoryRun) *engineFixture {
 	}
 	c := config.Defaults()
 	c.Projects = []config.Project{{ID: "alpha", Roots: []string{alpha}}, {ID: "beta", Roots: []string{beta}}}
-	c.Recall.WaitMillis = 500
 	if err = config.Update(p, func(dst *config.Config) error { *dst = c; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +167,7 @@ func newEngineFixture(t *testing.T, h string, run memoryRun) *engineFixture {
 		factory = fakes.factory
 	}
 	e := New(context.Background(), p, c, h, "alpha", "run-fixture", b.read, factory)
+	e.Limits.WaitMillis = completionHookWaitMillis
 	f := &engineFixture{e: e, paths: p, cfg: c, alpha: alpha, beta: beta, box: b, agents: fakes}
 	t.Cleanup(e.Close)
 	return f
@@ -184,6 +189,47 @@ func handleOK(t *testing.T, e *Engine, v host.Event) Response {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// startRecall starts the recall for v without a hook budget, so slow setup cannot
+// cut it off, and detaches once the held native run signals started. The job
+// keeps running for later events to join or drain.
+func startRecall(t *testing.T, e *Engine, v host.Event, started <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	detached := make(chan error, 1)
+	go func() {
+		_, err := e.handle(ctx, v, true)
+		detached <- err
+	}()
+	waitSignal(t, started)
+	cancel()
+	select {
+	case err := <-detached:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("recall start did not detach: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out detaching the recall start")
+	}
+}
+
+// handlePending sends an event that joins a recall the test still holds.
+func handlePending(t *testing.T, e *Engine, v host.Event) Response {
+	t.Helper()
+	e.Limits.WaitMillis = pendingHookWaitMillis
+	defer func() { e.Limits.WaitMillis = completionHookWaitMillis }()
+	return handleOK(t, e, v)
+}
+
+// observe records v without a hook budget or a recall, so a later assertion on
+// the recorded observation cannot depend on a budget ending before the record.
+func observe(t *testing.T, e *Engine, v host.Event) {
+	t.Helper()
+	if out, err := e.handle(context.Background(), v, false); err != nil || out.Status != "observed" {
+		t.Fatalf("event was not recorded: %+v, %v", out, err)
+	}
 }
 func waitSignal(t *testing.T, ch <-chan struct{}) {
 	t.Helper()
@@ -438,16 +484,13 @@ func TestWorkerPendingAgentDrainsAtToolBoundaryAndObservesToolContext(t *testing
 		}
 		return oneDecision(ctx, req, tools)
 	})
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	prompt := f.event("prompt", "original human question")
-	if out := handleOK(t, f.e, prompt); out.Status != "pending" {
-		t.Fatalf("slow agent blocked the hook: %+v", out)
-	}
-	waitSignal(t, started)
+	startRecall(t, f.e, prompt, started)
 	done := currentJobDone(t, f.e, prompt.ConversationID)
 	tool := f.toolEvent("tool-pending", `{"tool_name":"shell","tool_response":"deployment uses idempotency"}`)
 	tool.Query = "shell metadata must not replace the human query"
-	if out := handleOK(t, f.e, tool); out.Status != "pending" || calls.Load() != 1 {
+	observe(t, f.e, tool)
+	if out := handlePending(t, f.e, tool); out.Status != "pending" || calls.Load() != 1 {
 		t.Fatalf("tool metadata replaced the running agent: %+v calls=%d", out, calls.Load())
 	}
 	close(release)
@@ -457,7 +500,6 @@ func TestWorkerPendingAgentDrainsAtToolBoundaryAndObservesToolContext(t *testing
 		t.Fatalf("completed agent result was not drained: %+v", drained)
 	}
 	acknowledge(t, f.e, drained)
-	f.e.Limits.WaitMillis = 500
 	_ = handleOK(t, f.e, f.toolEvent("next", "fresh tool observation"))
 	sessions, runs := f.agents.observations()
 	if len(sessions) != 1 || len(runs) != 2 {
@@ -548,12 +590,8 @@ func TestWorkerRevalidatesExactRevisionAndAncestorScopeAfterAgentRun(t *testing.
 					return native.Decision{}, ctx.Err()
 				}
 			})
-			f.e.Limits.WaitMillis = pendingHookWaitMillis
 			v := f.event("first", "retry")
-			if out := handleOK(t, f.e, v); out.Status != "pending" {
-				t.Fatal(out.Status)
-			}
-			waitSignal(t, read)
+			startRecall(t, f.e, v, read)
 			done := currentJobDone(t, f.e, v.ConversationID)
 			f.box.change(tc.change)
 			close(release)
@@ -579,10 +617,8 @@ func TestWorkerPendingInheritedMemoryLosesToNewNearerKeyOverride(t *testing.T) {
 		}
 	})
 	f.box.change(func(s *model.Snapshot) { s.Memories[2].Key = "payment-policy" })
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	v := f.event("first", "retry")
-	_ = handleOK(t, f.e, v)
-	waitSignal(t, read)
+	startRecall(t, f.e, v, read)
 	done := currentJobDone(t, f.e, v.ConversationID)
 	f.box.change(func(s *model.Snapshot) {
 		// Deliberately no query words: precedence must not depend on ranking.
@@ -634,10 +670,8 @@ func TestWorkerCancelStopsAgentAndLateToolsCannotRestartIt(t *testing.T) {
 		}
 		return oneDecision(ctx, req, tools)
 	})
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	v := f.event("first", "old question")
-	_ = handleOK(t, f.e, v)
-	waitSignal(t, started)
+	startRecall(t, f.e, v, started)
 	done := currentJobDone(t, f.e, v.ConversationID)
 	stop := f.event("stop", "")
 	stop.Name, stop.Cancel = "Stop", true
@@ -654,7 +688,6 @@ func TestWorkerCancelStopsAgentAndLateToolsCannotRestartIt(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("late callback started another native turn")
 	}
-	f.e.Limits.WaitMillis = 500
 	next := f.event("next", "new question")
 	next.TurnID = "turn-next"
 	if out := handleOK(t, f.e, next); out.Status != "claimed" {
@@ -693,19 +726,14 @@ func TestWorkerNewPromptDetachesBusySessionAndIgnoresOldTurnCallbacks(t *testing
 		return oneDecision(ctx, req, tools)
 	})
 	t.Cleanup(func() { oldOnce.Do(func() { close(releaseOld) }); newOnce.Do(func() { close(releaseNew) }) })
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	old := f.event("old", "old query")
 	old.TurnID = "turn-old"
-	_ = handleOK(t, f.e, old)
-	waitSignal(t, oldStarted)
+	startRecall(t, f.e, old, oldStarted)
 	oldDone := currentJobDone(t, f.e, old.ConversationID)
 	next := f.event("new", "new query")
 	next.TurnID = "turn-new"
-	if out := handleOK(t, f.e, next); out.Status != "pending" {
-		t.Fatalf("replacement native session did not start: %+v", out)
-	}
+	startRecall(t, f.e, next, newStarted)
 	waitSignal(t, oldCancelled)
-	waitSignal(t, newStarted)
 	newDone := currentJobDone(t, f.e, next.ConversationID)
 	oldOnce.Do(func() { close(releaseOld) })
 	waitSignal(t, oldDone)
@@ -723,7 +751,6 @@ func TestWorkerNewPromptDetachesBusySessionAndIgnoresOldTurnCallbacks(t *testing
 	if out := handleOK(t, f.e, drain); out.Status != "claimed" {
 		t.Fatalf("old completion lost the current native session: %+v", out)
 	}
-	f.e.Limits.WaitMillis = 500
 	third := f.event("third", "third query")
 	third.TurnID = "turn-third"
 	_ = handleOK(t, f.e, third)
@@ -757,20 +784,15 @@ func TestWorkerLateRedeliveredPromptKeepsCurrentRecall(t *testing.T) {
 	first := f.event("prompt-a", "first query")
 	first.TurnID = "turn-a"
 	_ = handleOK(t, f.e, first)
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	second := f.event("prompt-b", "second query")
 	second.TurnID = "turn-b"
-	if out := handleOK(t, f.e, second); out.Status != "pending" {
-		t.Fatalf("current recall did not start: %+v", out)
-	}
-	waitSignal(t, started)
+	startRecall(t, f.e, second, started)
 	secondDone := currentJobDone(t, f.e, second.ConversationID)
 	if out := handleOK(t, f.e, first); out.Status != "stale_turn" {
 		t.Fatalf("late prompt redelivery replaced the current turn: %+v", out)
 	}
 	releaseOnce.Do(func() { close(release) })
 	waitSignal(t, secondDone)
-	f.e.Limits.WaitMillis = 500
 	toolUse := f.toolEvent("tool-b", "")
 	toolUse.TurnID = "turn-b"
 	if out := handleOK(t, f.e, toolUse); out.Status != "claimed" || out.Context == "" {
@@ -816,18 +838,13 @@ func TestWorkerAgyLateRedeliveryWithCurrentQueryIsStale(t *testing.T) {
 	first := f.event("prompt-x1", "question X")
 	_ = handleOK(t, f.e, first)
 	_ = handleOK(t, f.e, f.event("prompt-y", "question Y"))
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
-	if out := handleOK(t, f.e, f.event("prompt-x3", "question X")); out.Status != "pending" {
-		t.Fatalf("current recall did not start: %+v", out)
-	}
-	waitSignal(t, started)
+	startRecall(t, f.e, f.event("prompt-x3", "question X"), started)
 	done := currentJobDone(t, f.e, first.ConversationID)
 	if out := handleOK(t, f.e, first); out.Status != "stale_turn" {
 		t.Fatalf("late redelivery with the current text joined the current turn: %+v", out)
 	}
 	releaseOnce.Do(func() { close(release) })
 	waitSignal(t, done)
-	f.e.Limits.WaitMillis = 500
 	if out := handleOK(t, f.e, f.event("invocation-x3", "question X")); out.Status != "claimed" || out.Context == "" {
 		t.Fatalf("current turn lost its recall after the redelivery: %+v", out)
 	}
@@ -854,15 +871,11 @@ func TestWorkerCurrentPromptRedeliveredAfterToolEventJoinsRecall(t *testing.T) {
 		return oneDecision(ctx, req, tools)
 	})
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	prompt := f.event("prompt-b", "current query")
-	if out := handleOK(t, f.e, prompt); out.Status != "pending" {
-		t.Fatalf("recall did not start: %+v", out)
-	}
-	waitSignal(t, started)
+	startRecall(t, f.e, prompt, started)
 	done := currentJobDone(t, f.e, prompt.ConversationID)
-	_ = handleOK(t, f.e, f.toolEvent("tool-b", ""))
-	if out := handleOK(t, f.e, prompt); out.Status != "pending" {
+	_ = handlePending(t, f.e, f.toolEvent("tool-b", ""))
+	if out := handlePending(t, f.e, prompt); out.Status != "pending" {
 		t.Fatalf("redelivered current prompt did not join the running recall: %+v", out)
 	}
 	releaseOnce.Do(func() { close(release) })
@@ -870,7 +883,6 @@ func TestWorkerCurrentPromptRedeliveredAfterToolEventJoinsRecall(t *testing.T) {
 	if cancelled.Load() || calls.Load() != 1 {
 		t.Fatalf("redelivered current prompt restarted the recall: cancelled=%v runs=%d", cancelled.Load(), calls.Load())
 	}
-	f.e.Limits.WaitMillis = 500
 	if out := handleOK(t, f.e, f.toolEvent("tool-b2", "")); out.Status != "claimed" || out.Context == "" {
 		t.Fatalf("current turn lost its recall after the redelivery: %+v", out)
 	}
@@ -902,12 +914,8 @@ func TestWorkerEpochResetUsesEachEventIDAndReplayDoesNotCancelCurrentRun(t *test
 	if out := handleOK(t, f.e, secondReset); out.Status != "cancelled" || out.Epoch != 2 {
 		t.Fatalf("distinct compaction collapsed into the previous reset: %+v", out)
 	}
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	newPrompt := f.event("after-compact", "recheck current question")
-	if out := handleOK(t, f.e, newPrompt); out.Status != "pending" {
-		t.Fatal(out.Status)
-	}
-	waitSignal(t, started)
+	startRecall(t, f.e, newPrompt, started)
 	done := currentJobDone(t, f.e, newPrompt.ConversationID)
 	if out := handleOK(t, f.e, reset); out.Status != "duplicate_reset" || out.Epoch != 2 {
 		t.Fatalf("old compaction was applied again: %+v", out)
@@ -974,6 +982,7 @@ func TestWorkerRestartPreservesUncertainClaimsAndOwnerExitClosesSession(t *testi
 	}
 	replacements := &fakeSessions{run: allDecision}
 	restarted := New(context.Background(), f.paths, f.cfg, "codex", "alpha", "replacement-run", f.box.read, replacements.factory)
+	restarted.Limits.WaitMillis = completionHookWaitMillis
 	t.Cleanup(restarted.Close)
 	if out = handleOK(t, restarted, f.event("restart", "retry")); out.Status != "duplicate" || out.Context != "" {
 		t.Fatalf("replacement worker replayed an uncertain delivery: %+v", out)
@@ -991,9 +1000,7 @@ func TestWorkerOwnerExitCancelsActiveAgent(t *testing.T) {
 		close(stopped)
 		return native.Decision{}, ctx.Err()
 	})
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
-	_ = handleOK(t, f.e, f.event("first", "retry"))
-	waitSignal(t, started)
+	startRecall(t, f.e, f.event("first", "retry"), started)
 	f.e.Close()
 	waitSignal(t, stopped)
 	sessions, _ := f.agents.observations()

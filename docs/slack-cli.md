@@ -6,6 +6,26 @@
 
 [Slack 대화 흐름과 전체 설정표](slack-session-map.html) · [수신기·오케스트레이터·메인 구현 상세와 검증 범위](components.html)
 
+## macOS 로그인 시 백그라운드 실행
+
+Slack 설정의 `appTokenFile`과 `botTokenFile`에 권한이 `600`인 토큰 파일을 지정하고, 실행기와 `herdr`가 현재 `PATH`에 있는지 확인하세요. 서비스는 터미널에만 설정된 토큰 환경 변수를 복사하지 않습니다. 같은 앱의 포그라운드 수신기를 종료한 뒤, macOS에 로그인한 계정에서 `sudo` 없이 실행하세요.
+
+```sh
+ein service install
+ein service status
+ein service logs
+ein service restart
+ein service uninstall
+```
+
+`install`은 `~/Library/LaunchAgents/com.wintermocha.ein.orchestrate.plist`에 사용자 서비스를 설치합니다. `ein orchestrate`는 즉시 시작되고 재부팅 후에는 사용자 로그인 시 다시 시작됩니다. 프로세스가 종료되면 `launchd`가 다시 시작합니다. 에이전트 세션을 쓰려면 [오케스트레이션 시작 절차](#작업-세션과-slack-답변-연결)의 Herdr 서버도 별도로 실행되어 있어야 합니다. 설치 시 기록한 `EIN_CONFIG`, `EIN_HOME`, `PATH` 또는 실행 파일 위치가 바뀌면 제거 후 다시 설치하세요.
+
+`logs`는 `~/Library/Logs/ein/`의 표준 출력·오류 로그 끝부분을 표시합니다. `uninstall`은 서비스를 중지하고 plist를 없애지만 로그와 SQLite 상태는 보존합니다. 서비스 동작은 가짜 `launchctl`로 검증하며 실제 로그인·재부팅이나 키체인 동작은 검증하지 않았습니다.
+
+### SQLite 이력 보관
+
+수신기는 시작 시와 연결이 정상일 때 하루에 한 번씩 오래된 완료 작업, 전송이 확인된 Slack 기록, 비활성 스레드와 그 봇 게시물의 추적 정보를 정리합니다. `config.json`의 `retentionDays`에 양의 정수를 지정하면 기본값인 `30`일을 변경할 수 있습니다. 활성·보류 작업이나 미전송 답장이 남은 스레드는 보존합니다. 이전 버전에서 완료·활동 시각을 기록하지 않은 작업과 스레드는 업그레이드 시점부터 한 번의 보관 기간을 보장합니다.
+
 ## 토큰 없이 실행해 보기
 
 저장소 루트에서 제공하는 예제 설정과 이벤트 파일을 이용해 토큰 없이도 동작을 확인해 볼 수 있습니다.
@@ -199,6 +219,30 @@ ein listen
 
 리드와 연결할 이벤트 출력은 stdout으로 나가고, 운영 로그와 오류 진단은 stderr로 출력됩니다. 같은 Slack 앱에 Socket Mode 연결을 여러 개 띄우면 Slack이 이벤트를 연결마다 나누어 보내므로 하나만 유지하세요. 사내 Gateway CA 인증서가 필요한 Mac에서는 신뢰할 PEM 파일 경로를 `NODE_EXTRA_CA_CERTS` 환경변수에 지정합니다. 실행 스크립트는 Bun의 `--use-system-ca` 옵션을 사용합니다.
 
+### 작업 수명주기 hook
+
+`config.json`의 `hooks`에 필요한 항목만 넣은 뒤 수신기를 다시 시작하세요.
+
+```json
+{
+  "hooks": {
+    "onTaskDone": ["/usr/bin/osascript", "-e", "display notification \"Ein 작업 완료\""],
+    "onTaskReport": ["/절대/경로/기록-도구", "--", "{taskId}", "{project}", "{status}", "{text}"],
+    "onSessionLost": ["/절대/경로/알림-도구", "--", "{taskId}", "{text}"],
+    "onTaskHeld": ["/절대/경로/알림-도구", "--", "{taskId}", "{text}"]
+  }
+}
+```
+
+- `onTaskDone`: 최종 답변이 발송 큐에 기록될 때 (`done`).
+- `onTaskReport`: 실행 또는 검수 단계에 진입할 때 (`running`, `verifying`). Slack 상태 메시지의 경과 시간 갱신이나 재전송은 포함하지 않습니다.
+- `onSessionLost`: 오케스트레이션 턴의 세션이 사라졌음을 확인할 때 (`lost`). 이때 작업도 보류되므로 `onTaskHeld`를 함께 설정했다면 두 hook 모두 실행합니다.
+- `onTaskHeld`: 오케스트레이션이 작업을 보류하거나 추가 답변을 기다릴 때, 또는 연결된 세션에서 Slack 질문을 등록할 때 (`held`).
+
+`{taskId}`는 작업 번호(연결된 세션에서는 요청 영수증), `{project}`는 배정된 프로젝트 ID(없으면 빈 문자열), `{status}`는 위 상태, `{text}`는 회신·질문·보류 사유·중간 결과(없으면 빈 문자열)입니다. 첫 요소는 고정된 실행 파일이며, 치환은 이후 인수에만 적용합니다. 셸을 거치지 않고 인수 경계를 그대로 보존합니다. 텍스트는 데이터이므로 이를 명령으로 해석하는 스크립트나 옵션에는 연결하지 마세요.
+
+hook은 상태 기록 후 백그라운드에서 실행됩니다. 표준 입출력은 연결하지 않으며, 실행 프로세스는 2초가 지나면 종료합니다. 실패해도 작업 처리와 Slack 발송을 계속하고 재시도하지 않습니다. 상태 DB에 전이별 실행 예약을 기록하므로 같은 전이를 재시작이나 복구 때 반복하지 않습니다. 예약 직후 수신기가 종료되면 해당 hook은 실행되지 않을 수 있습니다.
+
 ## 리드 입력 계약
 
 ```text
@@ -255,6 +299,25 @@ Codex와 Claude는 `ein jobs resend`를 실행해도 입력하지 않고 **원�
 수동으로 설정할 때 워크스페이스 이름을 지정하려면 `herdrWorkspace` 값을 적습니다. 이 필드가 없는 기존 설정은 새 탭을 `Ein` 워크스페이스에 열며, 업그레이드 전부터 실행 중이던 세션은 기존 탭에서 계속 이어집니다.
 
 소유자가 공용 채널에서 봇을 멘션해 `project:ein 테스트 결과를 확인해 줘`라고 보내면 등록된 경로에서 세션이 열립니다. 같은 스레드에 후속 질문을 남기면 기존 담당 세션으로 이어집니다. 전용 채널에서는 `project:ein`을 빼고 말해도 해당 프로젝트로 연결되며, 응답은 스레드 안으로, 일반 1:1 DM은 최상위 DM으로 돌아옵니다. 프로젝트 단서가 서로 충돌하거나 작업 위치가 모호할 때는 메인 세션이 사용자에게 확인 질문을 보냅니다.
+
+### 예약 프롬프트 실행
+
+`ein schedule`로 단회·반복 프롬프트를 예약하면 `ein orchestrate`가 실행 시각에 해당 프로젝트로 작업을 넣고, 결과를 설정 파일의 `ownerDm`으로 받습니다. 예약은 소유자 DM 대화의 작업으로 들어가 예약할 때 지정한 프로젝트로 바로 배정되므로, 같은 DM의 앞선 작업이 끝난 뒤 순서대로 실행됩니다. 프롬프트 본문에 경로나 `project:` 표기가 있어도 대상 프로젝트는 바뀌지 않습니다.
+
+```sh
+ein schedule create --project ein --in 30m -- 배포 상태를 확인해 줘
+ein schedule create --project ein --cron "0 9 * * 1-5" -- 어제 실패한 테스트를 요약해 줘
+ein schedule create --project ein --every 2h --at 2026-12-10T09:00 -- 이슈 백로그를 점검해 줘
+ein schedule list
+ein schedule cancel 3
+ein schedule run 3
+```
+
+- 시각(`--at`)과 cron 식은 이 컴퓨터의 로컬 시간대를 따릅니다. 기간은 `m`·`h`·`d` 단위로 적습니다.
+- 회차마다 `<예약 번호>@<회차>` 식별자를 붙입니다. 회차 claim과 다음 회차 재무장, 작업 등록은 한 SQLite 트랜잭션으로 커밋되므로 수신기 재시작이나 `ein schedule run` 동시 실행에도 회차당 한 번만 등록됩니다. 수신기가 멈춰 있는 동안 놓친 반복 회차는 다음 실행 때 한 회차로 합쳐 실행합니다.
+- `ein schedule cancel`은 예약을 지우지 않고 취소 기록을 남기며, 이후 회차는 실행하지 않습니다. 이미 작업 큐에 들어간 회차는 `ein jobs`에서 확인합니다.
+- `ein schedule run`은 실행 시각이 된 예약을 바로 등록하고, `ein schedule run 3`은 3번 예약의 회차 하나를 지금 실행합니다. 반복 예약의 다음 정기 실행 시각은 그대로 둡니다.
+- 프로젝트 등록이 해제됐거나 `ownerDm`이 없어 전달할 수 없는 회차는 실패로 기록하고 재시도하지 않습니다. 실행이 보류된 회차는 `ein schedule list`에 운영자 확인 필요로 표시되며, 표시된 `ein jobs show` 번호로 원인을 확인합니다.
 
 ### 진행 중인 작업 정정
 

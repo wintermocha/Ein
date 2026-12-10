@@ -4,6 +4,7 @@ import { createRunTurn } from "./agent-turn";
 import type { Config, Runner } from "../config";
 import { Dispatcher } from "./dispatch";
 import type { JobQueue } from "./job-queue";
+import type { ScheduleTarget } from "./schedule-store";
 import { ensurePrivateDirectory } from "../private-directory";
 import { HerdrRunner } from "../herdr/runners";
 import type { ChoiceStore } from "../slack/choice-store";
@@ -23,6 +24,36 @@ type ServiceOptions = {
   readonly signal: AbortSignal;
   readonly onFatal: () => void;
 };
+
+type ScheduleTimerOptions = {
+  readonly queue: Pick<JobQueue, "schedules">;
+  readonly target: ScheduleTarget;
+  readonly signal: AbortSignal;
+  readonly onFired: () => void;
+  readonly onFatal: () => void;
+  readonly now?: () => number;
+  readonly intervalMs?: number;
+};
+
+/** Fires due schedules on the receiver's own clock, so a Slack delivery backlog never delays an occurrence. */
+export function startScheduleTimer(options: ScheduleTimerOptions): void {
+  const { queue, target, signal, onFired, onFatal, now = Date.now, intervalMs = 1_000 } = options;
+  if (signal.aborted) return;
+  const timer = setInterval(() => {
+    let fired: number;
+    try {
+      fired = queue.schedules.fireDue(now(), target).length;
+    } catch (error) {
+      // lint-ratchet: fail-open -- a CLI holding the state lock delays due schedules to the next tick instead of stopping the receiver
+      if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") return;
+      clearInterval(timer);
+      if (!signal.aborted) onFatal();
+      return;
+    }
+    if (fired > 0) onFired();
+  }, intervalMs);
+  signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+}
 
 export type Orchestration = {
   readonly start: () => void;
@@ -83,6 +114,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
           observed = current;
         },
       }).catch(() => { if (!signal.aborted) onFatal(); });
+      startScheduleTimer({ queue, target: config, signal, onFired: wake, onFatal });
       if (options.progress) {
         progress = startProgress({
           store: options.progress,

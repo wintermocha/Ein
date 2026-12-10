@@ -1,5 +1,7 @@
 import { Database } from "bun:sqlite";
 import { JobQueue } from "./orchestrator/job-queue";
+import { LifecycleHooks } from "./orchestrator/lifecycle-hooks";
+import type { Config } from "./config";
 import { AttachedInbox } from "./slack/attached-inbox";
 import type { ChoiceStore } from "./slack/choice-store";
 import type { DeliveryStore } from "./slack/delivery-store";
@@ -10,9 +12,11 @@ import { ProgressStore } from "./slack/progress-store";
 import { formatInboundRecord, route, type Policy, type RoutedEvent } from "./slack/routing";
 import { VoiceStore, type PendingVoiceInput, type VoiceReceiver } from "./slack/voice-store";
 import { checkReceiverIdentity, lockReceiver, prepareStateFile, StateError } from "./state-file";
+import { ThreadStore } from "./thread-store";
+import { pruneHistory } from "./state-retention";
 export { StateError } from "./state-file";
 
-type Thread = { readonly channel: string; readonly threadTs: string };
+type HookOptions = Pick<Config, "hooks" | "ownerUser"> & { readonly signal?: AbortSignal };
 type Inbound = NonNullable<RoutedEvent["inbound"]>;
 
 const schema = `
@@ -22,13 +26,6 @@ const schema = `
   CREATE TABLE IF NOT EXISTS delivery_limit (
     id INTEGER PRIMARY KEY CHECK (id = 1), endTime INTEGER NOT NULL
   );
-  CREATE TABLE IF NOT EXISTS threads (
-    channel TEXT NOT NULL, threadTs TEXT NOT NULL, owned INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (channel, threadTs)
-  ) WITHOUT ROWID;
-  CREATE TABLE IF NOT EXISTS bot_posts (
-    channel TEXT NOT NULL, ts TEXT NOT NULL, threadTs TEXT NOT NULL, PRIMARY KEY (channel, ts)
-  ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, line TEXT);
   CREATE INDEX IF NOT EXISTS pending ON outbox(id) WHERE line IS NOT NULL;
 `;
@@ -38,6 +35,7 @@ const voiceNoticePrefix = "voice-error:";
 export class ReceiverState {
   readonly #db: Database;
   readonly #lock?: Database;
+  readonly #threads: ThreadStore;
   readonly jobs: JobQueue;
   readonly inbox?: AttachedInbox;
   readonly bookmarks?: BookmarkStore;
@@ -48,7 +46,7 @@ export class ReceiverState {
   #closed = false;
 
   constructor(path: string, private readonly team: string, botUser: string,
-    private readonly mode: VoiceReceiver = "listen", blockedUsers: readonly string[] = []) {
+    private readonly mode: VoiceReceiver = "listen", blockedUsers: readonly string[] = [], hookOptions?: HookOptions) {
     if (path !== ":memory:") prepareStateFile(path);
     this.#db = new Database(path, { strict: true });
     try {
@@ -72,7 +70,12 @@ export class ReceiverState {
           .run(team, botUser);
         checkReceiverIdentity(this.#db, team, botUser);
       }).immediate();
-      this.jobs = new JobQueue(this.#db);
+      const lifecycle = hookOptions?.hooks && {
+        hooks: new LifecycleHooks(this.#db, hookOptions.hooks, hookOptions.signal),
+        ownerUser: hookOptions.ownerUser,
+      };
+      this.jobs = new JobQueue(this.#db, undefined, lifecycle);
+      this.#threads = new ThreadStore(this.#db);
       this.voice = new VoiceStore(this.#db, mode);
       if (mode !== "listen") {
         this.progress = new ProgressStore(this.#db, this.jobs.installationId);
@@ -80,21 +83,13 @@ export class ReceiverState {
         this.bookmarks = new BookmarkStore(this.#db, this.jobs);
       }
       if (typeof mode === "object") {
-        this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session, this.progress);
+        this.inbox = new AttachedInbox(this.#db, this.jobs, mode.session, this.progress, lifecycle?.hooks);
         this.choices = this.inbox.createChoiceStore();
         this.taskCommands = new TaskCommands(this.#db, this.jobs, this.inbox.tasks, mode.session);
       } else if (mode === "orchestrate") {
         this.choices = this.jobs.createChoiceStore();
       }
       this.choices?.setReactionPolicy({ botUser, blockedUsers });
-      // A confirmed Slack post is authoritative even if the corresponding Socket Mode echo is lost.
-      this.#db.exec(`CREATE TRIGGER IF NOT EXISTS track_confirmed_delivery AFTER UPDATE OF status ON slack_deliveries
-        WHEN NEW.status = 'sent' AND OLD.status != 'sent' BEGIN
-          INSERT INTO threads (channel, threadTs, owned) VALUES (NEW.channel, COALESCE(NEW.threadTs, NEW.slackTs), 1)
-            ON CONFLICT(channel, threadTs) DO UPDATE SET owned = 1;
-          INSERT OR IGNORE INTO bot_posts (channel, ts, threadTs)
-            VALUES (NEW.channel, NEW.slackTs, COALESCE(NEW.threadTs, NEW.slackTs));
-        END`);
     } catch (error) {
       this.close();
       if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
@@ -106,8 +101,7 @@ export class ReceiverState {
 
   consume(event: unknown, policy: Policy & BookmarkPolicy, transcribeVoice = true): RoutedEvent["track"] {
     const ownsThread = (channel: string, threadTs: string) => {
-      if (this.#db.query("SELECT 1 FROM threads WHERE channel = ? AND threadTs = ? AND owned = 1")
-        .get(channel, threadTs)) return true;
+      if (this.#threads.owns(channel, threadTs)) return true;
       // Orchestration accepts follow-ups as soon as a first mention queues, even before our reply.
       if (this.mode !== "listen" && this.voice.ownsThread(channel, threadTs)) return true;
       if (this.inbox) return this.inbox.ownsThread(channel, threadTs);
@@ -118,24 +112,14 @@ export class ReceiverState {
     const { track, inbound } = route(event, policy, {
       ownsThread,
       mayBufferReaction: (channel, itemTs, user, emoji) => this.choices?.mayBufferReaction(channel, itemTs, user, emoji) ?? false,
-      parentOf: (channel, ts) => this.#db.query<{ readonly threadTs: string }, [string, string]>(
-        "SELECT threadTs FROM bot_posts WHERE channel = ? AND ts = ?",
-      ).get(channel, ts)?.threadTs,
+      parentOf: (channel, ts) => this.#threads.parentOf(channel, ts),
       random: Math.random,
     });
     if (!track && !inbound) return;
     return this.#db.transaction(() => {
-      if (track) {
-        this.#db.query(`INSERT INTO threads (channel, threadTs, owned) VALUES (?, ?, 1)
-          ON CONFLICT(channel, threadTs) DO UPDATE SET owned = 1`).run(track.channel, track.threadTs);
-        this.#db.query("INSERT OR IGNORE INTO bot_posts (channel, ts, threadTs) VALUES (?, ?, ?)")
-          .run(track.channel, track.ts, track.threadTs);
-      }
+      if (track) this.#threads.record(track, true);
       if (inbound) {
-        if (inbound.recoverThread !== false) {
-          this.#db.query("INSERT OR IGNORE INTO threads (channel, threadTs) VALUES (?, ?)")
-            .run(inbound.channel, inbound.threadTs);
-        }
+        if (inbound.recoverThread !== false) this.#threads.record(inbound, false);
         const { key, channel, source, user, ts } = inbound;
         const voiceBlocker = !inbound.voice && !inbound.reaction ? this.voice.blockingVoice(inbound) : null;
         const line = this.mode === "listen" && !inbound.voice && voiceBlocker === null ? inbound.line : null;
@@ -278,15 +262,11 @@ export class ReceiverState {
     }
   }
 
-  channels(): string[] {
-    return this.#db.query<{ readonly channel: string }, []>(
-      "SELECT DISTINCT channel FROM threads WHERE channel GLOB 'D*' ORDER BY channel",
-    ).all().map(row => row.channel);
-  }
+  channels(): string[] { return this.#threads.channels(); }
 
-  threads(): Thread[] {
-    return this.#db.query<Thread, []>("SELECT channel, threadTs FROM threads ORDER BY channel, threadTs").all();
-  }
+  threads() { return this.#threads.list(); }
+
+  pruneHistory(cutoff: number): void { pruneHistory(this.#db, cutoff); }
 
   recoveryCursor(): string | undefined {
     return this.#db.query<{ readonly cursor: string | null }, []>(

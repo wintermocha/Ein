@@ -51,7 +51,7 @@ func (w Writer) shadows(snap model.Snapshot, scope, key, id string, now time.Tim
 			if m.ScopeID != parent || m.Key != key || m.ID == id || m.ExpiredAt(now) {
 				continue
 			}
-			if m.HumanOwned() || m.Status == model.StatusNeedsHuman || m.N > 0 {
+			if m.Protected() {
 				return fmt.Errorf("%w: %s 범위의 %s(key %q)", errShadowsParent, parent, m.ID, key)
 			}
 		}

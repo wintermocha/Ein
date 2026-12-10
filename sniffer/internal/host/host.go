@@ -30,6 +30,9 @@ type Event struct {
 	WorkspacePaths []string `json:"workspace_paths,omitempty"`
 	EpochReset     bool     `json:"epoch_reset,omitempty"`
 	Cancel         bool     `json:"cancel,omitempty"`
+	// ContextTokens is the input of the main thread's latest completed model
+	// request, which is the context it occupied, not a session total.
+	ContextTokens int64 `json:"context_tokens,omitempty"`
 }
 
 func Canonical(name string) (string, error) {
@@ -126,7 +129,18 @@ func Decode(host string, raw []byte) (Event, error) {
 			e.EpochReset = field(m, "source") == "compact"
 		case "Stop", "Interrupt", "SessionEnd":
 			e.Cancel = true
-		case "PreCompact", "PostCompact", "PreModelRequest", "PostModelRequest":
+		case "PostModelRequest":
+			// Diagnostic only: it reports occupancy, never an injection point.
+			// Subagent requests carry the parent session ID, so they are skipped.
+			if field(m, "status") == "completed" && field(m, "kind") == "sampling" && field(m, "agent_id") == "" {
+				var usage struct {
+					Input int64 `json:"input_tokens"`
+				}
+				if json.Unmarshal(m["token_usage"], &usage) == nil && usage.Input > 0 {
+					e.ContextTokens = usage.Input
+				}
+			}
+		case "PreCompact", "PostCompact", "PreModelRequest":
 			// Model-request hooks are diagnostics, not injection points. Compaction
 			// resets only at the documented SessionStart(source=compact) boundary.
 		default:
@@ -201,8 +215,9 @@ func WithEventName(raw []byte, name string) ([]byte, error) {
 }
 
 // Encode only returns context at documented injection sites. Observation-only
-// callbacks get {}, never an invented response field.
-func Encode(host, eventName, context string) ([]byte, error) {
+// callbacks get {}, never an invented response field. A notice is shown to the
+// person, not the model, and only where the host documents systemMessage.
+func Encode(host, eventName, context, notice string) ([]byte, error) {
 	h, err := Canonical(host)
 	if err != nil {
 		return nil, err
@@ -212,6 +227,10 @@ func Encode(host, eventName, context string) ([]byte, error) {
 	}
 	if len(context) > 64*1024 {
 		return nil, errors.New("context exceeds 64 KiB")
+	}
+	if h == "codex" && eventName == "Stop" && notice != "" {
+		b, err := json.Marshal(map[string]string{"systemMessage": notice})
+		return append(b, '\n'), err
 	}
 	if context == "" {
 		return []byte("{}\n"), nil

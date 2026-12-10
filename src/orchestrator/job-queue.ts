@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { DeliveryStore, type DeliverySettlement } from "../slack/delivery-store";
 import type { ProgressStore } from "../slack/progress-store";
-import { jobDeliveryId, jobsSchema, type Job, type JobInput } from "./job-schema";
+import { initializeJobRetention, jobDeliveryId, jobsSchema, type Job, type JobInput } from "./job-schema";
 import { redactCredentials } from "../redaction";
 import type { SessionRef } from "../herdr/runners";
 import { compareSlackTs } from "../slack/thread-history";
@@ -13,6 +13,7 @@ import { JobQuestions } from "./job-questions";
 import { JobVerification } from "./job-verification";
 import { JobCorrections } from "./job-corrections";
 import type { LifecycleHooks, LifecycleRecorder } from "./lifecycle-hooks";
+import { ScheduleStore } from "./schedule-store";
 
 export type { DeliverySettlement, OutgoingDelivery } from "../slack/delivery-store";
 export type { Job, JobInput } from "./job-schema";
@@ -31,6 +32,7 @@ export class JobQueue extends DeliveryStore {
   readonly installationId: string;
   readonly corrections: JobCorrections;
   readonly verification: JobVerification;
+  readonly schedules: ScheduleStore;
   private readonly questions: JobQuestions;
   private choices?: ChoiceStore;
   private progress: ProgressStore | undefined;
@@ -40,9 +42,11 @@ export class JobQueue extends DeliveryStore {
     super(db);
     this.progress = progress;
     db.exec(jobsSchema);
+    initializeJobRetention(db);
     this.verification = new JobVerification(db, this, () => this.progress);
     this.questions = new JobQuestions(db, () => this.progress);
     this.corrections = new JobCorrections(db, () => this.progress);
+    this.schedules = new ScheduleStore(db);
     db.query("INSERT INTO installation (id, uuid) VALUES (1, ?) ON CONFLICT(id) DO NOTHING").run(randomUUID());
     this.installationId = db.query<{ uuid: string }, []>("SELECT uuid FROM installation WHERE id = 1").get()!.uuid;
   }
@@ -60,8 +64,9 @@ export class JobQueue extends DeliveryStore {
   enqueue(input: JobInput): "queued" | "clarification" | "duplicate" {
     return this.db.transaction(() => {
       const { key, conversation, channel, threadTs, ts, source, user, text } = input;
-      const result = this.db.query(`INSERT INTO jobs (key, conversation, channel, threadTs, ts, source, user, text)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`)
+      const result = this.db.query(`INSERT INTO jobs (id, key, conversation, channel, threadTs, ts, source, user, text)
+        VALUES (MAX(COALESCE((SELECT MAX(id) FROM jobs), 0), COALESCE((SELECT id FROM pruned_job_id), 0)) + 1,
+          ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO NOTHING`)
         .run(key, conversation, channel, threadTs, ts, source, user, text);
       if (!result.changes) return "duplicate";
       if (this.questions.receive(input, Number(result.lastInsertRowid))) return "clarification";

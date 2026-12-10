@@ -39,7 +39,8 @@ function harness(options = {}) {
     session: 'main-session', cwd: '/fictional/project', messages: [], sends: [], spawns: [], stops: [], sleeps: [], review: 'cleared',
     afterToolRun: undefined, denyPermission: false, autoReport: options.autoReport, spawnModel: MODEL,
     beginGate: undefined, completeStatus: undefined, failBridge: false, throwReview: false,
-    processOverride: undefined, permissionChecks: 0, env: options.env || { EIN_SNIFFER_BIN: '/fictional/sniffer' } };
+    processOverride: undefined, permissionChecks: 0, env: options.env || { EIN_SNIFFER_BIN: '/fictional/sniffer' },
+    usage: { context: { window: 200000 }, rateLimits: [] }, logs: [] };
   register((name, match, fn) => {
     if (typeof match === 'function') { fn = match; match = undefined; }
     const row = { match, fn, recovery: undefined };
@@ -68,6 +69,7 @@ function harness(options = {}) {
 
   h.$ = {
     env: { get: async (name) => h.env[name] },
+    ui: { log: (text) => { h.logs.push(text); } },
     fs: { exists: async (path) => options.exists?.includes(path) || false },
     clock: {
       sleep: async (ms) => { h.sleeps.push(ms); await tick(); },
@@ -95,7 +97,7 @@ function harness(options = {}) {
       },
     },
     session: {
-      id: async () => h.session, cwd: async () => h.cwd, messages: async () => h.messages,
+      id: async () => h.session, cwd: async () => h.cwd, messages: async () => h.messages, usage: async () => h.usage,
       send: async ({ to, text }) => {
         h.sends.push({ to, text });
         const info = agents.get(to.agentId);
@@ -435,4 +437,35 @@ test('main prompt receives the launcher delegation guide alongside memory; the p
   assert.deepEqual(prompt.context, ['prior context', guide, canonical]);
   assert.equal(h.spawns.length, 1);
   assert.ok(!h.spawns[0].prompt.includes(guide));
+});
+
+test('Go-decided handoff suggestion is shown to the person once per main session from current context fill', async () => {
+  const h = harness();
+  const notice = 'Fictional ein handoff suggestion';
+  h.processOverride = (call) => call.op !== 'handoff' ? undefined : { exitCode: 0, stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
+    stdout: JSON.stringify({ notice: call.input.context_tokens >= 160000 ? notice : '' }) };
+  const complete = async (extra = {}) => { await h.emit('turn.complete', { turnId: 'main', reason: 'answer', ...extra }); await tick(); };
+  await complete();
+  assert.equal(h.op('handoff').length, 0, 'no request yet in the live window');
+  h.usage = { context: { tokens: 100000, window: 200000, percent: 50 }, rateLimits: [] };
+  await complete();
+  assert.deepEqual(h.logs, []);
+  h.usage = { context: { tokens: 170000, window: 200000, percent: 85 }, rateLimits: [], cost: { usd: 3.5 } };
+  await complete({ agentId: 'child-1' });
+  assert.equal(h.op('handoff').length, 1, 'a child turn never asks');
+  await complete();
+  assert.deepEqual(h.logs, [notice]);
+  assert.deepEqual(h.op('handoff')[1].input, { host: 'claude', conversation_id: 'main-session', cwd: '/fictional/project',
+    context_tokens: 170000, context_percent: 85, cost_usd: 3.5 });
+  await complete();
+  assert.equal(h.op('handoff').length, 2, 'a shown session is not asked again');
+  h.session = 'next-session';
+  h.usage = { context: { tokens: 170000, window: 1000000 }, rateLimits: [] };
+  await complete();
+  assert.deepEqual(h.logs, [notice, notice]);
+  assert.deepEqual(h.op('handoff')[2].input, { host: 'claude', conversation_id: 'next-session', cwd: '/fictional/project',
+    context_tokens: 170000, context_percent: 0 }, 'no window share and no cost are sent as absent');
+  h.session = 'failing-session'; h.failBridge = true;
+  await complete();
+  assert.equal(h.logs.length, 2, 'a bridge failure stays silent');
 });

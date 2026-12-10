@@ -99,7 +99,7 @@ func (a app) hook(args []string) error {
 	if (h == "codex" && event.Name == "SessionStart") || (h == "agy" && event.Name == "PreInvocation") {
 		hookContext = strings.TrimSpace(delegationGuide + "\n\n" + hookContext)
 	}
-	b, err := host.Encode(h, event.Name, hookContext)
+	b, err := host.Encode(h, event.Name, hookContext, response.Notice)
 	if err != nil {
 		return fail("invalid adapter output")
 	}

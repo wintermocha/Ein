@@ -29,15 +29,32 @@ export function retireSupersededQuestion(db: Database, id: string): void {
       WHERE deliveryId = slack_deliveries.id AND targetKind = 'attached' AND status = 'cancelled')`).run(id);
 }
 
-export function hasDeliveryTerminal(db: Database): boolean {
-  return Boolean(db.query("SELECT 1 FROM pragma_table_info('slack_deliveries') WHERE name = 'terminal'").get());
+export function hasDeliveryColumn(db: Database, name: "terminal" | "rejected"): boolean {
+  return Boolean(db.query("SELECT 1 FROM pragma_table_info('slack_deliveries') WHERE name = ?").get(name));
 }
 
 /** Safe for a second connection inspecting a live receiver: never resets an in-flight delivery. */
 export function initializeDeliveryRecovery(db: Database): void {
   db.transaction(() => {
-    if (!hasDeliveryTerminal(db)) db.exec("ALTER TABLE slack_deliveries ADD COLUMN terminal INTEGER NOT NULL DEFAULT 0");
+    if (!hasDeliveryColumn(db, "terminal")) db.exec("ALTER TABLE slack_deliveries ADD COLUMN terminal INTEGER NOT NULL DEFAULT 0");
+    // Set only when Slack refused the POST itself, so the reply is known never to have been posted.
+    if (!hasDeliveryColumn(db, "rejected")) db.exec("ALTER TABLE slack_deliveries ADD COLUMN rejected INTEGER NOT NULL DEFAULT 0");
     initializeChoiceStore(db);
+  }).immediate();
+}
+
+/** After the operator fixes the cause, post the same delivery ID again. Uncertain rows are never eligible. */
+export function resendRejectedDelivery(db: Database, id: string): boolean {
+  return db.query(`UPDATE slack_deliveries SET status = 'queued', rejected = 0, reason = NULL, dueAt = 0
+    WHERE id = ? AND status = 'held' AND rejected = 1 AND terminal = 0 AND text IS NOT NULL`).run(id).changes > 0;
+}
+
+export function dropRejectedDelivery(db: Database, id: string): boolean {
+  return db.transaction(() => {
+    const dropped = db.query(`UPDATE slack_deliveries SET terminal = 1, text = NULL
+      WHERE id = ? AND status = 'held' AND rejected = 1 AND terminal = 0`).run(id).changes > 0;
+    if (dropped) cancelChoicePrompt(db, id);
+    return dropped;
   }).immediate();
 }
 
@@ -53,7 +70,8 @@ export class DeliveryStore {
         channel TEXT NOT NULL, threadTs TEXT, text TEXT, createdAt INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'queued'
           CHECK(status IN ('queued', 'sending', 'uncertain', 'checking', 'sent', 'held')),
-        dueAt INTEGER NOT NULL DEFAULT 0, slackTs TEXT, reason TEXT, cursor TEXT, terminal INTEGER NOT NULL DEFAULT 0
+        dueAt INTEGER NOT NULL DEFAULT 0, slackTs TEXT, reason TEXT, cursor TEXT, terminal INTEGER NOT NULL DEFAULT 0,
+        rejected INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS delivery_destination
         ON slack_deliveries(channel, threadTs, seq) WHERE status != 'sent';
@@ -87,7 +105,7 @@ export class DeliveryStore {
           )
           AND NOT EXISTS (
             SELECT 1 FROM slack_deliveries AS earlier
-            WHERE earlier.status != 'sent' AND earlier.terminal = 0 AND earlier.channel = d.channel
+            WHERE earlier.status != 'sent' AND earlier.terminal = 0 AND earlier.rejected = 0 AND earlier.channel = d.channel
               AND earlier.threadTs IS d.threadTs AND earlier.seq < d.seq
           )
           AND substr(d.id, 1, length(?)) = ?
@@ -149,6 +167,8 @@ export class DeliveryStore {
             this.#db.query("UPDATE slack_deliveries SET terminal = 1 WHERE id = ?").run(id);
             cancelChoicePrompt(this.#db, id);
           } else {
+            // A refused POST never reached Slack, so it no longer holds back later deliveries.
+            if (result.rejected) this.#db.query("UPDATE slack_deliveries SET rejected = 1 WHERE id = ?").run(id);
             this.#db.query("UPDATE slack_choice_prompts SET status = 'held' WHERE deliveryId = ? AND status = 'queued'").run(id);
           }
         }).immediate();

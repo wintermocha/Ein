@@ -22,6 +22,17 @@ test("require verifiable criteria and confine file checks and memory queries to 
   expect(taskSpec.safeParse({ goal, checks: [{ path: "docs/결정.md", contains: "배포" }] }).success).toBe(true);
 });
 
+test("scope, out-of-scope, undecided items and the stop condition are optional bounded fields", () => {
+  const base = { goal: "Fix the parser", criteria: ["The reply names the changed parser file"] };
+  const bounded = { ...base, scope: ["src/parser.ts"], outOfScope: ["public CLI flags"],
+    undecided: ["whether to drop legacy input"], stopWhen: "The parser test passes" };
+  expect(taskSpec.parse(bounded)).toMatchObject(bounded);
+  expect(Object.keys(taskSpec.parse(base))).not.toContain("scope");
+  for (const invalid of [{ scope: [] }, { outOfScope: [" "] }, { undecided: Array(21).fill("x") }, { stopWhen: "" }]) {
+    expect(taskSpec.safeParse({ ...base, ...invalid }).success).toBe(false);
+  }
+});
+
 test("a workspace alias supports regular artifacts but a linked artifact cannot supply evidence", async () => {
   const root = await mkdtemp(join(tmpdir(), "ein-check-"));
   try {

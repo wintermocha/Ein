@@ -12,7 +12,8 @@ export async function recheckAttachedQuestions(config: Config, destination: Dest
   db.exec("PRAGMA busy_timeout = 200");
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name = 'slack_choice_prompts'").get()) return nothingHeld;
   checkReceiverIdentity(db, config.team, config.botUser);
-  const held = `SELECT id, conversation FROM slack_deliveries WHERE (id GLOB 'attached-ask:*' OR id GLOB 'check-approval:*')
+  const held = `SELECT id, conversation FROM slack_deliveries
+    WHERE (id GLOB 'attached-ask:*' OR id GLOB 'check-approval:*' OR id GLOB 'task-confirm:*')
     AND status = 'held' AND terminal = 0`;
   const rows = "session" in destination
     ? db.query<{ id: string; conversation: string }, [string]>(held + " AND conversation = ? ORDER BY seq").all(destination.session)

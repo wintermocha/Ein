@@ -355,6 +355,43 @@ test("failure to queue budget approval rolls back the usage sample and hold toge
   expect(inbox.tasks.status(id)).toMatchObject({ phase: "awaiting_approval", activeMs: 20, tokens: 300 });
 });
 
+for (const outcome of ["rejected", "unconfirmed", "in flight"] as const) {
+  test(`cancelling a task with a ${outcome} handoff question releases its thread without retrying the question`, () => {
+    using db = new Database(":memory:", { strict: true });
+    const deliveries = new DeliveryStore(db);
+    const inbox = new AttachedInbox(db, deliveries, "lead");
+    const thread = "9.000001";
+    const { id, receipt } = delegate(inbox, "budget exhausted", thread);
+    expect(inbox.tasks.claim()?.id).toBe(id);
+    expect(inbox.tasks.holdForApproval(id, "토큰 예산 소진")).toBe(true);
+    const question = "task-confirm:" + id;
+    expect(deliveries.claimDelivery(Date.now())?.id).toBe(question);
+    if (outcome === "rejected") {
+      deliveries.settleDelivery(question, { kind: "held", reason: "channel_not_found", rejected: true });
+    } else if (outcome === "unconfirmed") {
+      deliveries.settleDelivery(question, { kind: "uncertain", at: 0 });
+      expect(deliveries.claimDelivery(Date.now())).toMatchObject({ id: question, mode: "reconcile" });
+      deliveries.settleDelivery(question, { kind: "held", reason: "delivery_unconfirmed" });
+    }
+
+    deliveries.queueDelivery("other", "lead", "DROOM", "8.000001", "다른 스레드");
+    expect(deliveries.claimDelivery(Date.now())?.id).toBe("other");
+    deliveries.settleDelivery("other", { kind: "sent", ts: "20.000001" });
+    expect(inbox.tasks.confirmEscalation(id)).toBe(false);
+    expect(inbox.tasks.cancelTask(id)).toBe(true);
+    expect(inbox.tasks.controlPhase(id)).toBe("cancelled");
+    if (outcome === "in flight") deliveries.settleDelivery(question, { kind: "uncertain", at: 0 });
+    deliveries.queueDelivery("later", "lead", "DROOM", thread, "후속 답변");
+    const notice = deliveries.claimDelivery(Date.now());
+    expect(notice).toMatchObject({ id: "attached:" + receipt, threadTs: thread, mode: "send" });
+    deliveries.settleDelivery("attached:" + receipt, { kind: "sent", ts: "20.000002" });
+    expect(deliveries.claimDelivery(Date.now())).toMatchObject({ id: "later", threadTs: thread, mode: "send" });
+    expect(db.query("SELECT terminal, slackTs, reason FROM slack_deliveries WHERE id = ?").get(question)).toEqual({
+      terminal: 1, slackTs: null, reason: outcome === "rejected" ? "channel_not_found" : "task_cancelled",
+    });
+  });
+}
+
 test("retrying an old delegation preserves its ID after null budgets are added", () => {
   using db = new Database(":memory:", { strict: true });
   const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");

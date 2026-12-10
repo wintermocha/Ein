@@ -134,6 +134,22 @@ export function formatProgressText(
   return redactCredentials(parts.join(" · "));
 }
 
+// Standalone jobs commands must not run the store constructor's sender crash recovery.
+export function transitionProgress(db: Database, key: string, next: ProgressTransition): void {
+  const now = next.nowMs ?? Date.now();
+  const detail = next.detail === undefined ? null : next.detail ? redactCredentials(next.detail.trim()) || null : null;
+  db.query(`
+    UPDATE slack_progress
+    SET phase = ?,
+        attempt = COALESCE(?, attempt),
+        detail = ?,
+        phaseUpdatedAt = ?,
+        statusAttempts = CASE WHEN statusState IN ('failed', 'uncertain') THEN statusAttempts ELSE 0 END,
+        statusDueAt = CASE WHEN statusState IN ('failed', 'uncertain') THEN statusDueAt ELSE 0 END
+    WHERE key = ? AND suppressed = 0
+  `).run(next.phase, next.attempt ?? null, detail, now, key);
+}
+
 /** Dedicated SQLite store for Slack `:eyes:` receipts and single in-place status messages, isolated from `DeliveryStore`. */
 export class ProgressStore {
   readonly #db: Database;
@@ -190,18 +206,7 @@ export class ProgressStore {
   }
 
   transition(key: string, next: ProgressTransition): void {
-    const now = next.nowMs ?? Date.now();
-    const detail = next.detail === undefined ? null : next.detail ? redactCredentials(next.detail.trim()) || null : null;
-    this.#db.query(`
-      UPDATE slack_progress
-      SET phase = ?,
-          attempt = COALESCE(?, attempt),
-          detail = ?,
-          phaseUpdatedAt = ?,
-          statusAttempts = CASE WHEN statusState IN ('failed', 'uncertain') THEN statusAttempts ELSE 0 END,
-          statusDueAt = CASE WHEN statusState IN ('failed', 'uncertain') THEN statusDueAt ELSE 0 END
-      WHERE key = ? AND suppressed = 0
-    `).run(next.phase, next.attempt ?? null, detail, now, key);
+    transitionProgress(this.#db, key, next);
   }
 
   suppress(key: string): void {

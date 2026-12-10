@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { SetupError } from "../config";
 import { herdrEnvironment } from "./herdr-environment";
+import { foregroundAgent, processGroup } from "./foreground-agent";
 
 export interface AttachedPane {
   readonly id: string;
@@ -27,12 +28,7 @@ const agent = z.object({
   foreground_cwd: z.string().nullish(),
 });
 const agentReply = z.object({ result: z.object({ agent }) });
-const processReply = z.object({ result: z.object({ process_info: z.object({
-  pane_id: z.string(), shell_pid: z.number().int().positive().nullish(), foreground_process_group_id: z.number().int().positive(),
-  foreground_processes: z.array(z.object({
-    pid: z.number().int().positive(), name: z.string(), argv0: z.string().nullish(), cwd: z.string().nullish(),
-  })),
-}) }) });
+const processReply = z.object({ result: z.object({ process_info: processGroup }) });
 
 async function call(args: string[], env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<unknown> {
   signal.throwIfAborted();
@@ -50,12 +46,6 @@ async function socketIdentity(path: string) {
   const stat = await lstat(path, { bigint: true });
   if (!stat.isSocket()) throw new AttachmentError("Herdr did not report a local server socket.");
   return [stat.dev, stat.ino, stat.birthtimeNs].join("/");
-}
-
-function executableMatches(kind: z.infer<typeof agentKind>, name: string) {
-  const binary = basename(name);
-  return kind === "claude" ? binary === "claude" :
-    /^(?:codex|codex-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:musl|gnu)))$/.test(binary);
 }
 
 export async function resolveAttachedPane(pane: string, signal: AbortSignal): Promise<AttachedPane> {
@@ -81,10 +71,8 @@ export async function resolveAttachedPane(pane: string, signal: AbortSignal): Pr
     const processes = processReply.safeParse(await call(["pane", "process-info", "--pane", pane], env, stop));
     if (!processes.success) throw new AttachmentError("Cannot verify the foreground agent process.");
     const group = processes.data.result.process_info;
-    const candidates = group.foreground_processes.filter(p => executableMatches(info.agent, p.name) ||
-      (p.argv0 && p.name.length === 15 && basename(p.argv0).startsWith(p.name) && executableMatches(info.agent, p.argv0)));
-    const proc = candidates[0];
-    if (group.pane_id !== pane || group.foreground_process_group_id === group.shell_pid || candidates.length !== 1 || !proc)
+    const proc = foregroundAgent(group, pane, info.agent);
+    if (!proc)
       throw new AttachmentError("The attached agent is no longer the verified foreground process.");
     const directory = proc.cwd ?? info.foreground_cwd;
     if (!directory || !isAbsolute(directory) || await realpath(directory) !== cwd)

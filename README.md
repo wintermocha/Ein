@@ -74,21 +74,36 @@ flowchart TD
 
 ## Mac에 설치하기
 
-**처음 설치할 때는** Mac 터미널에서 아래 한 줄을 실행하세요. 최신 릴리스의 Apple Silicon 또는 Intel 패키지를 자동으로 골라 SHA-256을 확인하고 `~/.ein`에 설치합니다. 로컬 Git이 필요하며, Bun과 Go는 따로 설치할 필요가 없습니다.
+**최초 설치와 구버전에서의 전환:** 먼저 배포자가 별도 경로로 알려 준 공개 키를 `~/.config/ein/release-public-key.pem`에 저장하세요. 공개 키 원본은 소스 저장소의 [`src/release-public-key.txt`](src/release-public-key.txt)입니다. 릴리스 자산에서 키를 가져오지 마세요. 파일 내용이 `UNCONFIGURED_EIN_RELEASE_PUBLIC_KEY`이거나 배포자가 확인해 준 키가 없으면 설치하지 마세요.
+
+Mac 터미널에서 아래 블록을 실행하세요. 기본 제공 OpenSSL로 설치기 서명을 먼저 확인하고, 인증된 설치기가 CPU에 맞는 패키지의 SHA-256을 확인한 뒤 `~/.ein`에 설치합니다. 로컬 Git이 필요하며, Bun과 Go는 따로 설치할 필요가 없습니다.
 
 ```sh
-curl -fsSL https://github.com/wintermocha/Ein/releases/latest/download/install-release.sh | sh
+(
+  set -eu
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/ein-bootstrap.XXXXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  base=https://github.com/wintermocha/Ein/releases/latest/download
+  for asset in install-release.sh install-release.sh.sig; do
+    curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --output "$tmp/$asset" "$base/$asset" || exit 1
+  done
+  /usr/bin/openssl dgst -sha256 -verify "$HOME/.config/ein/release-public-key.pem" \
+    -signature "$tmp/install-release.sh.sig" "$tmp/install-release.sh" || exit 1
+  /bin/sh "$tmp/install-release.sh"
+)
 ```
 
-설치를 마친 뒤에는 `~/.ein/bin/ein --help`로 동작을 확인하고, `~/.ein/bin/ein setup`으로 Slack에 연결하세요. 어느 폴더에서든 `ein`으로 실행하려면 `~/.zshrc`에 `export PATH="$HOME/.ein/bin:$PATH"`를 추가하고 새 터미널을 열면 됩니다. Codex·Antigravity CLI의 자동 회상 hook까지 함께 등록하려면 위 명령 끝의 `| sh`를 `| sh -s -- --with-hooks`로 바꿔 실행하세요.
+설치를 마친 뒤에는 `~/.ein/bin/ein --help`로 동작을 확인하고, `~/.ein/bin/ein setup`으로 Slack에 연결하세요. 어느 폴더에서든 `ein`으로 실행하려면 `~/.zshrc`에 `export PATH="$HOME/.ein/bin:$PATH"`를 추가하고 새 터미널을 열면 됩니다. Codex·Antigravity CLI의 자동 회상 hook까지 함께 등록하려면 위 블록 마지막 `/bin/sh "$tmp/install-release.sh"` 명령에 `--with-hooks`를 추가하세요.
 
 Ein Cue도 함께 설치됩니다. 터미널에 처음 표시되는 활성화 질문에 `y`로 답하면 Herdr 단축키와 로컬 전사를 준비하며, 나중에 쓰려면 Enter를 누르세요. 자동 설치에서는 `--with-cue`로 켜거나 `--without-cue`로 끌 수 있고(`--with-hooks`와 함께 사용 가능), 구버전에서 업데이트할 때도 처음 한 번만 선택하면 이후 업데이트에서는 기존 선택을 유지합니다.
 
-**업데이트할 때는 `ein update`를 실행하세요.** 새 릴리스가 있으면 패키지를 검증해 설치하고, 이미 최신이면 현재 버전을 출력합니다. `EIN_HOME`을 지정해 설치했다면 업데이트할 때도 같은 값을 사용하세요. `update` 명령이 없는 구버전은 위 설치 명령을 한 번 실행하면 됩니다.
+**서명 검증을 지원하는 버전을 설치한 뒤에는 `ein update`를 실행하세요.** 바이너리에 내장된 공개 키로 설치기를 검증합니다. `EIN_HOME`을 지정해 설치했다면 업데이트할 때도 같은 값을 사용하세요. 서명 검증이 없던 구버전은 `ein update` 대신 위 최초 설치 절차로 한 번 전환해야 합니다.
 
-**수동 설치**: [GitHub Releases](https://github.com/wintermocha/Ein/releases)에서 `ein-darwin-arm64.tar.gz`(Apple Silicon) 또는 `ein-darwin-amd64.tar.gz`(Intel)를 직접 내려받아 압축을 푼 뒤, 해당 폴더에서 `sh install.sh`를 실행하면 됩니다. `main` 브랜치가 갱신될 때마다 GitHub Actions가 두 패키지를 빌드하고 설치 테스트를 통과한 결과물을 릴리스합니다.
+**특정 릴리스**: 위 블록의 `base` 끝을 `latest/download`에서 `download/<릴리스 태그>`로 바꿔 같은 검증을 거치세요. 서명이 없는 과거 릴리스는 설치할 수 없습니다. 릴리스에서 받은 스크립트나 압축 파일을 직접 실행하지 마세요.
 
-**소스에서 배포본 만들기**: Git, Bun, Go 1.26 이상이 설치된 Mac에서 저장소 루트로 이동해 `bun run package`를 실행하세요. `dist/` 아래에 현재 Mac CPU에 맞는 압축 파일이 생성되며, 압축을 풀고 위와 같은 방식으로 설치할 수 있습니다.
+**소스에서 배포본 만들기**: Git, Bun, Go 1.26 이상이 설치된 Mac에서 신뢰하는 소스 체크아웃의 루트로 이동해 `bun run package`를 실행하세요. `dist/` 아래에 직접 빌드한 압축 파일이 생성됩니다. 이 파일의 압축을 푼 폴더에서 `sh install.sh`로 설치할 수 있습니다.
 
 ## 처음 설치한 뒤 기억 가져오기
 
@@ -104,7 +119,9 @@ ein setup --memory ~/work/shop-api ~/work/shop-web
 
 마지막 화면에서 저장할 번호를 한 번에 선택합니다. `기본`은 폴더에 둘 기존 기억을 선택하고, `기본 +2,5`는 두 후보를 추가합니다. `보기 2`로 본문을 펼치거나 `범위 2 group:commerce`로 저장 범위를 바꾼 뒤 선택할 수 있습니다. Enter로 취소하면 폴더 연결과 기억을 저장하지 않습니다.
 
-등록된 프로젝트 폴더에서 `ein history search --query "배포 순서"`를 실행하면 Codex와 Claude에 남긴 사용자 요청을 함께 검색합니다. 각 결과에는 요청 원문과 실행기, 원본 파일의 줄 번호 또는 대화·턴 식별자가 표시됩니다. 기억으로 저장한 적이 없는 질문도 찾을 수 있습니다.
+등록된 프로젝트 폴더에서 `ein history search --query "배포 순서"`를 실행하면 Codex, Claude, Antigravity(`agy`)에 남긴 현재 프로젝트의 사용자 요청을 함께 검색합니다. 각 결과에는 요청 원문과 실행기, 원본 파일의 줄 번호 또는 대화·턴 식별자가 표시됩니다. 기억으로 저장한 적이 없는 질문도 찾을 수 있습니다.
+
+Antigravity는 읽을 수 있고 프로젝트 폴더를 확인할 수 있는 사용자 요청만 검색합니다. 암호화된 이력이나 사용자 요청 원문 없이 미리보기만 있는 색인은 건너뛰며, 같은 프로필에 읽을 수 있는 대화 로그가 있으면 계속 검색합니다.
 
 ## 소스에서 첫 Slack 이벤트 받아 보기
 

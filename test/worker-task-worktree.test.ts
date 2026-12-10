@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fixtureSystemPath, installFixtureGit } from "./fixtures/git";
 
 const cli = join(import.meta.dir, "../src/cli.ts");
 
@@ -11,12 +11,9 @@ test("concurrent worktree tasks preserve a dirty parent and report reviewable ch
   const cwd = join(root, "parent");
   const bin = join(root, "bin");
   const env = {
-    PATH: bin + ":" + process.env.PATH, HOME: root, EIN_HOME: join(root, "Ein's home"),
-    EIN_CONFIG: join(root, "config"), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    PATH: bin + ":" + fixtureSystemPath, HOME: root, EIN_HOME: join(root, "Ein's home"),
+    EIN_CONFIG: join(root, "config"),
   };
-  function git(directory: string, ...args: string[]) {
-    return execFileSync("git", args, { cwd: directory, env, encoding: "utf8" }).trimEnd();
-  }
   async function ein(args: string[], stdin = "") {
     const child = Bun.spawn([process.execPath, "--no-env-file", cli, ...args], {
       cwd, env, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe", timeout: 10_000,
@@ -26,21 +23,20 @@ test("concurrent worktree tasks preserve a dirty parent and report reviewable ch
     ]);
     return { code, out, err };
   }
-  function parentState() {
-    return {
-      head: git(cwd, "rev-parse", "HEAD"), branch: git(cwd, "branch", "--show-current"),
-      staged: git(cwd, "diff", "--cached"), unstaged: git(cwd, "diff"),
-      status: git(cwd, "status", "--porcelain"), privateNote: readFileSync(join(cwd, "local.txt"), "utf8"),
-    };
-  }
   const untracked = "worker's note.txt";
   try {
     mkdirSync(cwd);
     mkdirSync(bin);
+    const git = installFixtureGit(bin);
+    const parentState = () => ({
+      head: git(cwd, "rev-parse", "HEAD"), branch: git(cwd, "branch", "--show-current"),
+      staged: git(cwd, "diff", "--cached"), unstaged: git(cwd, "diff"),
+      status: git(cwd, "status", "--porcelain"), privateNote: readFileSync(join(cwd, "local.txt"), "utf8"),
+    });
     git(cwd, "init", "-q", "-b", "parent");
     writeFileSync(join(cwd, "tracked.txt"), "base\n");
     git(cwd, "add", "tracked.txt");
-    git(cwd, "-c", "user.name=Ein", "-c", "user.email=ein@example.test", "commit", "-qm", "base");
+    git(cwd, "commit", "-qm", "base");
     writeFileSync(join(cwd, "tracked.txt"), "parent index\n");
     git(cwd, "add", "tracked.txt");
     writeFileSync(join(cwd, "tracked.txt"), "parent working copy\n");

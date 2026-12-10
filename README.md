@@ -74,6 +74,24 @@ flowchart TD
 
 ## Mac에 설치하기
 
+macOS에서 처음 설치하거나 서명 검증이 없던 구버전에서 전환할 때는 아래 두 방식 중 하나를 쓰세요. 둘 다 동일한 서명된 릴리스와 설치 폴더를 사용합니다. Bun·Go가 없는 Mac은 `curl` 방식을 선택하세요.
+
+```sh
+bun add -g --trust @wintermocha/ein
+```
+
+Bun 명령은 npm에 `@wintermocha/ein` 설치 패키지가 게시된 뒤 사용할 수 있습니다. [설치 패키지 배포 절차](packaging/npm/README.md)를 참고하세요. `--trust`는 이 패키지의 설치 단계를 허용합니다. 이후 `ein` 명령은 Bun의 전역 bin 경로에서 잡힙니다.
+
+```sh
+(set -o pipefail; curl --disable -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/wintermocha/Ein/main/scripts/bootstrap-install.sh | /bin/bash)
+```
+
+`curl` 방식은 GitHub의 Ein `main`에서 공개 키가 내장된 부트스트랩을 실행합니다. 이 첫 스크립트 자체는 HTTPS와 소스 저장소를 신뢰하는 방식입니다. 부트스트랩은 설치기와 서명 파일을 받은 뒤 서명이 맞을 때만 설치기를 실행합니다. 부트스트랩을 실행하기 전에 독립적으로 확인한 공개 키를 쓰려면 아래 수동 절차를 선택하세요.
+
+선택 사항을 처음부터 지정하려면 `curl` 방식의 마지막 `/bin/bash`를 `/bin/bash -s -- --with-hooks` 또는 `/bin/bash -s -- --with-cue`로 바꾸세요.
+
+### 공개 키를 별도로 확인하는 수동 설치
+
 **최초 설치와 구버전에서의 전환:** 먼저 배포자가 별도 경로로 알려 준 공개 키를 `~/.config/ein/release-public-key.pem`에 저장하세요. 공개 키 원본은 소스 저장소의 [`src/release-public-key.txt`](src/release-public-key.txt)입니다. 릴리스 자산에서 키를 가져오지 마세요. 파일 내용이 `UNCONFIGURED_EIN_RELEASE_PUBLIC_KEY`이거나 배포자가 확인해 준 키가 없으면 설치하지 마세요.
 
 Mac 터미널에서 아래 블록을 실행하세요. 기본 제공 OpenSSL로 설치기 서명을 먼저 확인하고, 인증된 설치기가 CPU에 맞는 패키지의 SHA-256을 확인한 뒤 `~/.ein`에 설치합니다. 로컬 Git이 필요하며, Bun과 Go는 따로 설치할 필요가 없습니다.
@@ -99,7 +117,7 @@ Mac 터미널에서 아래 블록을 실행하세요. 기본 제공 OpenSSL로 �
 
 Ein Cue도 함께 설치됩니다. 터미널에 처음 표시되는 활성화 질문에 `y`로 답하면 Herdr 단축키와 로컬 전사를 준비하며, 나중에 쓰려면 Enter를 누르세요. 자동 설치에서는 `--with-cue`로 켜거나 `--without-cue`로 끌 수 있고(`--with-hooks`와 함께 사용 가능), 구버전에서 업데이트할 때도 처음 한 번만 선택하면 이후 업데이트에서는 기존 선택을 유지합니다.
 
-**서명 검증을 지원하는 버전을 설치한 뒤에는 `ein update`를 실행하세요.** 바이너리에 내장된 공개 키로 설치기를 검증합니다. `EIN_HOME`을 지정해 설치했다면 업데이트할 때도 같은 값을 사용하세요. 서명 검증이 없던 구버전은 `ein update` 대신 위 최초 설치 절차로 한 번 전환해야 합니다.
+**서명 검증을 지원하는 버전을 설치한 뒤에는 `ein update`를 실행하세요.** 바이너리에 내장된 공개 키로 설치기를 검증합니다. `EIN_HOME`을 지정해 설치했다면 업데이트할 때도 같은 값을 사용하세요. 서명 검증이 없던 구버전은 `ein update` 대신 위 설치 절차 중 하나로 한 번 전환해야 합니다.
 
 **특정 릴리스**: 위 블록의 `base` 끝을 `latest/download`에서 `download/<릴리스 태그>`로 바꿔 같은 검증을 거치세요. 서명이 없는 과거 릴리스는 설치할 수 없습니다. 릴리스에서 받은 스크립트나 압축 파일을 직접 실행하지 마세요.
 

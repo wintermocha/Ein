@@ -25,12 +25,25 @@ func (m Memory) Protected() bool {
 	return m.HumanOwned() || m.Status == StatusNeedsHuman || m.N > 0
 }
 
+// keyRank orders memories sharing a key: a human-owned rule, then a protected
+// agent memory, then an ordinary one.
+func (m Memory) keyRank() int {
+	switch {
+	case m.HumanOwned():
+		return 2
+	case m.Protected():
+		return 1
+	}
+	return 0
+}
+
 // Overrides reports whether a, at scope distance da, takes a shared key from b
-// at distance db. A protected memory outranks an unprotected one from any
-// scope, so a nearer agent memory cannot hide it; otherwise the nearer wins.
+// at distance db. A higher rank wins from any scope, so a nearer agent memory
+// cannot hide a human rule or a protected agent memory; within a rank the
+// nearer scope wins.
 func Overrides(a Memory, da int, b Memory, db int) bool {
-	if a.Protected() != b.Protected() {
-		return a.Protected()
+	if ra, rb := a.keyRank(), b.keyRank(); ra != rb {
+		return ra > rb
 	}
 	return da < db
 }

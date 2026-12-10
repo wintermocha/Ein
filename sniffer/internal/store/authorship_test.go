@@ -190,3 +190,55 @@ func TestPartialPromotionCountsTheRewrittenSourceAsACorrection(t *testing.T) {
 		t.Fatalf("split after promotion error = %v", err)
 	}
 }
+
+func TestAgentWritesCannotShadowProtectedOrCountedParentMemory(t *testing.T) {
+	s := authorshipStore(t)
+	addScope(t, s, "project:beta", "group:payments")
+	human, agent := s.As(Writer{Human: true}), s.As(Writer{Threshold: 5})
+	memory := func(id, scope, key string) model.Memory {
+		m := fixtureMemory(id, scope)
+		m.Key = key
+		return m
+	}
+	rule := memory("m-rule", "global", "payments.rule")
+	rule.By = model.ByHuman
+	save(t, human, rule, "new", "rule-new")
+	stale := memory("m-stale", "global", "payments.stale")
+	stale.By, stale.Expires = model.ByHuman, "2000-01-01T00:00:00Z"
+	save(t, human, stale, "new", "stale-new")
+	counted := memory("m-counted", "global", "payments.counted")
+	r := save(t, agent, counted, "new", "counted-new")
+	// Created while the global memory had no corrections, so it may exist.
+	early := memory("m-early", "project:beta", "payments.counted")
+	earlyRev := save(t, agent, early, "new", "early-new").Revision
+	counted.Body = "교정된 본문"
+	save(t, agent, counted, r.Revision, "counted-correct")
+	local := memory("m-local", "project:alpha", "payments.local")
+	localRev := save(t, agent, local, "new", "local-new").Revision
+
+	head := snapshot(t, s).Commit
+	refused := func(name string, err error) {
+		t.Helper()
+		if !errors.Is(err, errShadowsParent) {
+			t.Fatalf("%s error = %v", name, err)
+		}
+		if got := snapshot(t, s).Commit; got != head {
+			t.Fatalf("%s moved HEAD %s -> %s", name, head, got)
+		}
+	}
+	for _, key := range []string{"payments.rule", "payments.counted"} {
+		_, err := agent.Save(context.Background(), memory("m-shadow", "project:alpha", key), "new", "shadow-"+key)
+		refused("new project memory with "+key, err)
+	}
+	rekeyed := local
+	rekeyed.Key = "payments.rule"
+	_, err := agent.Save(context.Background(), rekeyed, localRev, "rekey")
+	refused("rekeying a project memory", err)
+	_, err = agent.Promote(context.Background(), early.ID, "group:payments", earlyRev, "move-early", nil, false)
+	refused("full promotion under a counted memory", err)
+	split := &Partial{New: memory("m-split", "group:payments", "payments.rule"), RemainingBody: "로컬 지연은 150 ms다."}
+	split.New.Body = "같은 결제 요청은 같은 멱등 키로 재시도한다."
+	_, err = agent.Promote(context.Background(), local.ID, "group:payments", localRev, "split", split, false)
+	refused("partial promotion with a protected key", err)
+	save(t, agent, memory("m-after-expiry", "project:alpha", "payments.stale"), "new", "after-expiry")
+}

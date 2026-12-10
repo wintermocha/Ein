@@ -214,6 +214,33 @@ test("a live orchestrator resumes a held DM question once after an external jobs
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 12_000);
 
+test("orchestrate treats SIGHUP from a closed terminal as a normal shutdown", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ein-hangup-cli-"));
+  const bin = join(dir, "bin");
+  const configFile = join(dir, "config.json");
+  try {
+    installRunner(bin);
+    writeFileSync(configFile, JSON.stringify({ team: "TTEST", appId: "AEIN", botUser: "UBOT", ownerUser: "UOWNER",
+      watchChannels: [], runner: "codex", herdrWorkspace: "Ein-AEIN", stateFile: join(dir, "state.sqlite") }));
+    const runtime = Bun.spawn([
+      process.execPath, "--no-env-file", "--preload", "./test/fixtures/orchestrate-slack.ts", "src/cli.ts", "orchestrate",
+    ], {
+      env: { HOME: dir, PATH: bin, EIN_CONFIG: configFile, FIXTURE_ROOT: dir, FIXTURE_PHASE: "choice-recheck",
+        EIN_APP_TOKEN: "xapp-test", EIN_BOT_TOKEN: "xoxb-test" },
+      stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 7000, killSignal: "SIGKILL",
+    });
+    try {
+      await waitFor(() => existsSync(join(dir, "connected.jsonl")), "authenticated receiver");
+      runtime.kill("SIGHUP");
+      expect(await runtime.exited).toBe(0);
+      expect(runtime.signalCode).toBeNull();
+    } finally {
+      runtime.kill();
+      await runtime.exited;
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 12_000);
+
 test.each(["criteria", "files"])("orchestrate posts one verified reply in the original thread after %s rework", async kind => {
   const { dir, bin, project, assign, run, rows, jobDetails } = orchestrateFixture();
   try {

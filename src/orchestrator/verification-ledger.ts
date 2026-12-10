@@ -6,6 +6,7 @@ import { mainSession, type MainSession, type Runner } from "../config";
 import { redactCredentials } from "../redaction";
 import type { ProgressTransition } from "../slack/progress-store";
 import type { CheckEvidence } from "./task-checks";
+import { hostBootId } from "./host-boot-id";
 import { storedTaskSpec, type TaskSpec } from "./task-spec";
 
 type Row = {
@@ -19,6 +20,8 @@ export type VerificationEvidence = {
   skipped?: { command: string[]; reason: string }[];
   verifier?: { runner: Runner; model: string | null; decision: string; findings: { criterion: number; met: boolean; evidence: string }[] };
 };
+
+export const restartNotice = "수신기가 재시작됐습니다. 중단된 작업의 산출물을 확인하세요.";
 
 /** Commits each verification decision together with its owner's delivery or review transition. */
 export abstract class VerificationLedger {
@@ -34,9 +37,18 @@ export abstract class VerificationLedger {
       task TEXT NOT NULL, attempt INTEGER NOT NULL, outcome TEXT NOT NULL, evidence TEXT, feedback TEXT,
       PRIMARY KEY (task, attempt)
     );`);
-    if (!db.query<{ name: string }, []>("PRAGMA table_info(verified_tasks)").all().some(column => column.name === "mainSession")) {
-      db.exec("ALTER TABLE verified_tasks ADD COLUMN mainSession TEXT");
+    const columns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(verified_tasks)").all().map(column => column.name));
+    for (const [name, type] of Object.entries({
+      mainSession: "TEXT", processGroup: "INTEGER", processGroupBootId: "TEXT", groupCleanup: "TEXT",
+    })) {
+      if (!columns.has(name)) db.exec(`ALTER TABLE verified_tasks ADD COLUMN ${name} ${type}`);
     }
+  }
+
+  /** Records the live worker group so a restart can confirm it is gone before handing the task over. */
+  setProcessGroup(id: string, pgid: number | null): void {
+    this.db.query("UPDATE verified_tasks SET processGroup = ?, processGroupBootId = ?, groupCleanup = ? WHERE session = ? AND id = ?")
+      .run(pgid, pgid === null ? null : hostBootId(), pgid === null ? "exited" : null, this.session, id);
   }
 
   protected insert(task: Pick<Row, "id" | "receipt" | "spec" | "cwd" | "runner">, main?: MainSession) {
@@ -140,11 +152,13 @@ export abstract class VerificationLedger {
     })();
   }
 
-  recover(enabled: boolean) {
+  /** `deferred` tasks still wait for their worker group's exit and are handed over separately. */
+  recover(enabled: boolean, deferred: ReadonlySet<string> = new Set()) {
     const tasks = this.db.query<{id: string; attempt: number}, [string, number]>(
       `SELECT id, attempt FROM verified_tasks WHERE session = ? AND (phase = 'running' OR (phase = 'pending' AND ? = 0))`)
       .all(this.session, Number(enabled));
-    for (const task of tasks) this.escalate(task.id, task.attempt,
-      enabled ? "수신기가 재시작됐습니다. 중단된 작업의 산출물을 확인하세요." : "설정에서 Task Verification이 꺼졌습니다.");
+    for (const task of tasks) {
+      if (!deferred.has(task.id)) this.escalate(task.id, task.attempt, enabled ? restartNotice : "설정에서 Task Verification이 꺼졌습니다.");
+    }
   }
 }

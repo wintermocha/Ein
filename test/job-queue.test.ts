@@ -1,5 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -249,6 +251,32 @@ test.each(["structured evidence", "feedback fallback"] as const)("verification r
     kind: "rework", source: { session: "orchestrate", message: "1", task: task.id },
     reasons: evidence ? [{ path: "index.html" }, { command }, { criterion: "Heading explains the purpose" }] : [{ feedback }],
   });
+});
+
+test("restart hands an interrupted task over only after its recorded worker group is gone", async () => {
+  queue.enqueue(input("interrupted"));
+  const [job] = queue.ready();
+  queue.verification.delegate(job!, { spec: verificationSpec, cwd: directory, worker: "codex", main: mainSession, bindProject: false });
+  const task = queue.verification.claim(queue.get(job!.id)!)!;
+  const worker = spawn("/bin/sleep", ["600"], { detached: true, stdio: "ignore" });
+  await once(worker, "spawn");
+  const group = worker.pid!;
+  try {
+    queue.verification.setProcessGroup(task.id, group);
+    database.close();
+    open();
+    const interrupted = queue.verification.recover(true);
+    expect(interrupted).toEqual([{ id: task.id, attempt: 1, processGroup: group }]);
+    expect(queue.get(job!.id)?.stage).toBe("verification");
+    const handover = queue.verification.handOverInterrupted(interrupted[0]!, AbortSignal.timeout(5000));
+    process.kill(-group, "SIGKILL");
+    expect(await handover).toBe(true);
+    const review = queue.get(job!.id)!;
+    expect(review.stage).toBe("verification-review");
+    expect(review.context).toContain("수신기가 재시작됐습니다.");
+  } finally {
+    worker.kill("SIGKILL");
+  }
 });
 
 test("restart escalates interrupted verification and disabling it returns pending jobs for main review", () => {

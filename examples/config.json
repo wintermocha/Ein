@@ -12,6 +12,7 @@
   "stateFile": "~/.local/state/ein/inbound.sqlite",
   "runner": "omo",
   "taskVerification": { "enabled": false },
+  "taskWorktrees": { "dependencyDirs": ["node_modules"], "fallbackCopy": false, "graceDays": 7 },
   "slackVoice": { "enabled": false },
   "models": {
     "claude": "claude-opus-5-5",

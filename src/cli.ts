@@ -17,6 +17,8 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} replay < events.jsonl
   ${einCommand} listen
   ${einCommand} jobs [show NUMBER | recheck NUMBER]
+  ${einCommand} schedule create --project ID (--at TIME | --in DURATION | --every DURATION | --cron EXPR) [--] PROMPT
+  ${einCommand} schedule list | cancel NUMBER | run [NUMBER]
   ${einCommand} slack connect [--pane PANE_ID | --session NAME]
   ${einCommand} slack next [--pane PANE_ID | --session NAME]
   ${einCommand} slack read RECEIPT
@@ -29,6 +31,7 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT]
   ${einCommand} task clean [ID [--force]]
   ${einCommand} orchestrate
+  ${einCommand} service install|uninstall|status|restart|logs
   ${einCommand} project connect [--id ID] [--runner codex|claude|omo] [--channel CHANNEL_ID] [--yes]
   ${einCommand} project add --id ID --path DIRECTORY
   ${einCommand} folder bind --path DIRECTORY [--project ID]
@@ -74,6 +77,10 @@ async function main(args: string[], debug: boolean) {
     const { jobsCommand } = await import("./orchestrator/jobs");
     return withShutdown(controller => jobsCommand(configPath, args.slice(1), controller.signal));
   }
+  if (command === "schedule") {
+    const { scheduleCommand } = await import("./orchestrator/schedule");
+    return scheduleCommand(configPath, args.slice(1));
+  }
   if (command === "history") {
     const { historyCommand } = await import("./memory/history");
     return withShutdown(controller => historyCommand(args.slice(1), controller.signal));
@@ -85,6 +92,10 @@ async function main(args: string[], debug: boolean) {
   if (command === "update") {
     const { update } = await import("./update");
     return update(args.slice(1));
+  }
+  if (command === "service") {
+    const { serviceCommand } = await import("./service");
+    return serviceCommand(args.slice(1));
   }
   if (command === "slack") {
     const { slackSessionCommand } = await import("./slack/session");

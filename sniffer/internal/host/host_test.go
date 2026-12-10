@@ -137,7 +137,7 @@ func TestDecodeRejectsMalformed(t *testing.T) {
 }
 func TestEncodeContracts(t *testing.T) {
 	for _, tt := range []struct{ h, n, key string }{{"claude", "prompt.submit", "context"}, {"codex", "UserPromptSubmit", "hookSpecificOutput"}, {"agy", "PreInvocation", "injectSteps"}} {
-		b, err := Encode(tt.h, tt.n, "한글\nreference")
+		b, err := Encode(tt.h, tt.n, "한글\nreference", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,7 +147,7 @@ func TestEncodeContracts(t *testing.T) {
 		}
 	}
 	for _, h := range []string{"claude", "codex", "agy"} {
-		b, err := Encode(h, "Stop", "must not inject")
+		b, err := Encode(h, "Stop", "must not inject", "")
 		want := "{}\n"
 		if h == "agy" {
 			want = "{\"decision\":\"stop\"}\n"
@@ -156,9 +156,39 @@ func TestEncodeContracts(t *testing.T) {
 			t.Fatal(h, string(b), err)
 		}
 	}
-	b, _ := Encode("codex", "PreModelRequest", "not supported")
+	b, _ := Encode("codex", "PreModelRequest", "not supported", "")
 	if string(b) != "{}\n" {
 		t.Fatal(string(b))
+	}
+}
+func TestEncodeNoticeOnlyAtCodexStop(t *testing.T) {
+	b, err := Encode("codex", "Stop", "", "run ein handoff")
+	var m map[string]string
+	if err != nil || json.Unmarshal(b, &m) != nil || m["systemMessage"] != "run ein handoff" || len(m) != 1 {
+		t.Fatal(string(b), err)
+	}
+	for _, tt := range []struct{ h, n string }{{"codex", "PostModelRequest"}, {"codex", "SessionEnd"}, {"claude", "Stop"}} {
+		if b, _ := Encode(tt.h, tt.n, "", "run ein handoff"); string(b) != "{}\n" {
+			t.Fatal(tt, string(b))
+		}
+	}
+}
+func TestDecodeCodexModelRequestKeepsOnlyMainSamplingOccupancy(t *testing.T) {
+	usage := `"token_usage":{"input_tokens":180000,"cached_input_tokens":150000,"output_tokens":900,"reasoning_output_tokens":0,"total_tokens":180900}`
+	for _, tt := range []struct {
+		raw  string
+		want int64
+	}{
+		{`{"hook_event_name":"PostModelRequest","session_id":"s","status":"completed","kind":"sampling",` + usage + `}`, 180000},
+		{`{"hook_event_name":"PostModelRequest","session_id":"s","status":"completed","kind":"sampling","agent_id":"sub",` + usage + `}`, 0},
+		{`{"hook_event_name":"PostModelRequest","session_id":"s","status":"completed","kind":"foreground_compaction",` + usage + `}`, 0},
+		{`{"hook_event_name":"PostModelRequest","session_id":"s","status":"failed","kind":"sampling",` + usage + `}`, 0},
+		{`{"hook_event_name":"PostModelRequest","session_id":"s","status":"completed","kind":"sampling","token_usage":null}`, 0},
+	} {
+		e, err := Decode("codex", []byte(tt.raw))
+		if err != nil || e.ContextTokens != tt.want || e.Query != "" || e.Context != "" {
+			t.Fatal(tt.raw, e, err)
+		}
 	}
 }
 func TestAntigravityAdapterKnownEvent(t *testing.T) {

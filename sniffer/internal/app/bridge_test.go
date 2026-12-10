@@ -90,6 +90,32 @@ func TestBridgeNativeAgentChoosesSearchAndMainAloneWrites(t *testing.T) {
 	}
 }
 
+func TestBridgeHandoffAppliesConfiguredThresholds(t *testing.T) {
+	p, project, _ := fixture(t)
+	binding := recall.Binding{Host: "claude", ConversationID: "main-one", Cwd: project}
+	notice := func(in bridgeInput) string {
+		t.Helper()
+		out, err := bridgeCall(t, p, "handoff", in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out["notice"].(string)
+	}
+	if got := notice(bridgeInput{Binding: binding, ContextTokens: 120_000, ContextPercent: 60}); got != "" {
+		t.Fatalf("below thresholds: %q", got)
+	}
+	over := bridgeInput{Binding: binding, ContextTokens: 170_000, ContextPercent: 85}
+	if got := notice(over); !strings.Contains(got, "ein handoff") {
+		t.Fatalf("crossed percent threshold without notice: %q", got)
+	}
+	if err := config.Update(p, func(c *config.Config) error { c.Handoff.Enabled = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := notice(over); got != "" {
+		t.Fatalf("disabled config showed %q", got)
+	}
+}
+
 func TestBridgeStaleCancelCannotResetNewGeneration(t *testing.T) {
 	p, project, m := fixture(t)
 	b := recall.Binding{Host: "claude", ConversationID: "same-session", Cwd: project, TurnID: "one", EventID: "one"}

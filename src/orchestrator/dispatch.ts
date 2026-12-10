@@ -38,6 +38,17 @@ function holdReason(error: unknown, runner: Runner): string {
   return "Agent turn requires review.";
 }
 
+// A RunnerError outside a resend means the runner accepted no input; keep in sync with holdReason.
+const runnerHolds = [/^Missing executable on PATH: /u, /^Check that the Ein herdr server is running/u,
+  /^Verify the saved \S+ session identity/u, /^Check the \S+ session's readiness/u,
+  /^예약한 pane의 OMO 브리지에서 세션을/u, /^OMO 브리지가 .+ 입력을 거부했습니다\.$/u, /입력하지 않았습니다\.$/u];
+
+/** True when a held job never reached its agent, so a new attempt cannot repeat delivered work. */
+export function heldBeforeInput(job: Pick<Job, "stage" | "reason">): boolean {
+  const { reason } = job;
+  return !job.stage.startsWith("running/") || (reason !== null && runnerHolds.some(hold => hold.test(reason)));
+}
+
 type DispatchOptions = {
   readonly queue: JobQueue;
   readonly config: Config;

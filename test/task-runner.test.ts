@@ -106,3 +106,20 @@ test("cancelling the task during the Sniffer lookup starts no worker", async () 
   expect(runs).not.toHaveBeenCalled();
   expect(escalations).not.toHaveBeenCalled();
 });
+
+test("scope, out-of-scope, undecided items and the stop condition reach the worker and the verifier", async () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const receipt = inbox.enqueue({ key: "bounded", channel: "DROOM", threadTs: null, text: "bounded" });
+  expect(inbox.claim(false)?.receipt).toBe(receipt);
+  const bounds = { scope: ["docs/"], outOfScope: ["src/"], undecided: ["the release date"], stopWhen: "The guide names the command" };
+  inbox.tasks.delegate(receipt, taskSpec.parse({ project: "fixture", goal: "Document the command",
+    criteria: ["The reply quotes the documented command"], ...bounds }), project, "codex");
+  const task = inbox.tasks.claim();
+  if (!task) throw new Error("Delegated task was not claimable");
+  const prompts: Partial<Record<"task" | "verification", string>> = {};
+  using runs = fakeSessions(prompts);
+  await new TaskRunner(inbox.tasks, config, () => {}, new AbortController().signal, { runner: "codex" }).run(task);
+  expect(runs).toHaveBeenCalledTimes(2);
+  for (const prompt of [prompts.task, prompts.verification]) expect(inputsOf(prompt ?? "")).toMatchObject(bounds);
+});

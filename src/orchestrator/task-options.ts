@@ -109,7 +109,7 @@ export function worktreeSettings() {
 export const taskUsage = "Usage: ein task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT] (or pipe text to stdin)";
 
 export function taskGuide(command: string): string {
-  return `To delegate in this folder, run ${command} task 'TASK' or pass the task on stdin. Translate the user's worker choices into one-shot options. For example, “Codex Astra ultra” means --runner codex --model gpt-6.2-astra --effort ultra. Omit unspecified options. Tell the user which settings you requested and report the worker's stdout or the error from stderr.`;
+  return `To delegate in this folder, run ${command} task 'TASK' or pass the task on stdin. The worker sees only this text, so write it as a self-contained instruction that states the goal, the deliverable, the scope with anything out of scope and any undecided decision the worker must leave to the owner, how to verify the result, when to stop, and the context it needs. Translate the user's worker choices into one-shot options. For example, “Codex Astra ultra” means --runner codex --model gpt-6.2-astra --effort ultra. Omit unspecified options. Tell the user which settings you requested and report the worker's stdout or the error from stderr.`;
 }
 
 const codexEffort = z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);

@@ -14,3 +14,13 @@
 고정 워크플로 `ein-review-publisher.yml`를 `ref: main`으로 실행합니다. 입력은 양의 정수 문자열 `pr`와, `head`, `base`, `event`, `body`, `comments`를 담은 JSON 문자열 `review_json`입니다. 현재 diff의 파일 위치에 해당하는 댓글만 넘기세요. `APPROVE`는 수정할 내용이 없을 때만 댓글 배열을 비워서 전달합니다. `COMMENT`는 정식 변경 요청 없이 일반 리뷰와 인라인 스레드를 올립니다.
 
 워크플로는 열린 비초안 PR의 head/base를 재확인하고, 같은 요청의 중복 게시를 막습니다. 실행 성공 메시지는 봇 이름과 SHA, 게시 링크를 표시합니다. 오류나 타임아웃이 나면 GitHub에서 실제 게시 여부를 확인한 뒤 같은 입력으로만 재시도하세요. 게시 가능 여부와 필수 승인 집계 여부는 별개입니다. 자동 병합 설정은 하지 않습니다.
+
+## ein-reviewer-3
+
+`ein-reviewer-3[bot]`(App ID 6142945, Installation ID 191074990)도 같은 방식으로 동작합니다. 개인 키는 같은 환경의 Secret `EIN_REVIEWER_3_PRIVATE_KEY`에 저장합니다.
+
+- 리뷰 게시: `ein-review-publisher-3.yml`를 `ref: main`으로 실행합니다. 입력 계약은 reviewer-1과 같고, 중복 게시 표식은 `ein-publish-3:`를 씁니다.
+- 스레드 답글: `ein-review-replier-3.yml`에 `reply_json`으로 PR, head/base SHA, 스레드, 순서대로 정렬된 댓글 ID·수정 시각, 답글 본문을 넘깁니다. 검토한 스냅샷이 그대로일 때만 답글을 달고, 같은 요청의 중복 답글을 막습니다.
+- 스레드 Resolve: `ein-review-resolver-3.yml`에 `resolve_json`으로 같은 스냅샷을 넘깁니다.
+- 머지 게이트 `ein/two-reviewer-approvals`는 리뷰 봇 3개 중 2개 이상이 현재 head를 승인하면 통과합니다. 세 봇 모두 고정된 숫자 사용자 ID와 Bot 유형으로 식별합니다. 이 체크는 참고용 표시이며 필수 머지 조건이 아닙니다.
+- 위 세 워크플로는 `main`에 포함된 뒤에야 실행할 수 있습니다. `dev`나 작업 브랜치에 있는 동안은 미배포 상태이므로 dispatch로 게시·답글·Resolve를 실행할 수 없습니다.

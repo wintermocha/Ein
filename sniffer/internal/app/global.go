@@ -51,16 +51,16 @@ func (a app) recoverMemory(ctx context.Context, args []string) error {
 	return a.json(result)
 }
 
-func (a app) listGlobal(scope string) error {
+func (a app) globalMemories(ctx context.Context, scope string) (string, []model.Memory, error) {
 	if scope != "" && scope != "global" {
-		return errors.New("--global can list only the global scope")
+		return "", nil, errors.New("--global은 global 범위만 조회할 수 있습니다")
 	}
 	memories := []model.Memory{}
 	var commit string
 	if _, err := os.Stat(a.paths.Store); err == nil {
-		snap, err := a.st().Snapshot(context.Background())
+		snap, err := a.st().Snapshot(ctx)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 		commit = snap.Commit
 		for _, m := range snap.Memories {
@@ -70,7 +70,7 @@ func (a app) listGlobal(scope string) error {
 		}
 		slices.SortFunc(memories, func(a, b model.Memory) int { return strings.Compare(a.ID, b.ID) })
 	} else if !os.IsNotExist(err) {
-		return err
+		return "", nil, err
 	}
-	return a.json(map[string]any{"snapshot": commit, "memories": memories})
+	return commit, memories, nil
 }

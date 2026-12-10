@@ -9,6 +9,7 @@ import { taskSpec } from "../src/orchestrator/task-spec";
 import { AttachedInbox } from "../src/slack/attached-inbox";
 import { DeliveryStore } from "../src/slack/delivery-store";
 import { cli, sessionFixture, wire } from "./fixtures/attached-session";
+import { isolateLessonEnvironment } from "./fixtures/lesson-recorder";
 import { ReceiverState } from "../src/state";
 
 const spec = taskSpec.parse({ goal: "Check report", project: "shop", criteria: ["Use source data"] });
@@ -170,14 +171,17 @@ test("redelivering an old task with a legacy read or write mode keeps its origin
   }
 });
 
-test("repair attempts retain each discovered required command and stdout predicate without changing the original spec", () => {
+test("repair attempts retain each discovered required command and stdout predicate without changing the original spec", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ein-command-approvals-"));
+  const restore = isolateLessonEnvironment(home);
+  using _environment = { [Symbol.dispose]: () => { restore(); rmSync(home, { recursive: true, force: true }); } };
   using db = new Database(":memory:", { strict: true });
   const deliveries = new DeliveryStore(db);
   const inbox = new AttachedInbox(db, deliveries, "lead");
   const task = start(inbox, "repair");
   const stricter = { ...check, stdoutMatches: "ready" };
   expect(inbox.tasks.commandApprovals.requiredCommands(task, [check, stricter, check])).toEqual([check, stricter]);
-  inbox.tasks.retry(task, "Expected ready output");
+  await inbox.tasks.retry(task, "Expected ready output");
   const restored = new AttachedInbox(db, deliveries, "lead");
   const retry = restored.tasks.claim()!;
   expect(retry.spec.checks).toEqual([]);

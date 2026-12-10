@@ -29,19 +29,6 @@ type fileChange struct {
 	After  []byte `json:"after"`
 	Temp   string `json:"temp,omitempty"`
 }
-type journal struct {
-	StoreRoot           string       `json:"store_root"`
-	RequestID           string       `json:"request_id"`
-	InputHash           string       `json:"input_hash"`
-	BeforeCommit        string       `json:"before_commit"`
-	AfterCommit         string       `json:"after_commit,omitempty"`
-	Ref                 string       `json:"ref"`
-	Changes             []fileChange `json:"changes"`
-	IndexHash           string       `json:"index_hash,omitempty"`
-	PreviousIndexHashes []string     `json:"previous_index_hashes,omitempty"`
-	Status              string       `json:"status"`
-	Result              Result       `json:"result"`
-}
 type plan struct {
 	changes              map[string][]byte
 	memoryID             string
@@ -310,60 +297,6 @@ func sortedPaths(changes map[string][]byte) []string {
 	return out
 }
 
-func (s *Store) journalPath(requestID string) (string, error) {
-	return safeChild(s.state, "transactions/"+contentDigest([]byte(requestID))+".json")
-}
-func (s *Store) writeJournal(j journal) error {
-	name, err := s.journalPath(j.RequestID)
-	if err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(j, "", "  ")
-	if err != nil {
-		return err
-	}
-	return atomicWrite(name, append(b, '\n'), 0600)
-}
-func (s *Store) readJournal(requestID string) (*journal, error) {
-	name, err := s.journalPath(requestID)
-	if err != nil {
-		return nil, err
-	}
-	b, err := os.ReadFile(name)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if len(b) > 4<<20 {
-		return nil, fmt.Errorf("oversized transaction journal")
-	}
-	var j journal
-	if err := strictJSON(b, &j); err != nil {
-		return nil, err
-	}
-	if j.RequestID != requestID {
-		return nil, fmt.Errorf("journal request ID mismatch")
-	}
-	root, err := canonicalFuturePath(s.root)
-	if err != nil {
-		return nil, err
-	}
-	if j.StoreRoot != root {
-		return nil, fmt.Errorf("transaction journal belongs to a different store")
-	}
-	for _, ch := range j.Changes {
-		if !safeRelative(ch.Path) || strings.HasPrefix(ch.Path, ".git/") || ch.Path == ".git" {
-			return nil, fmt.Errorf("unsafe journal path")
-		}
-		if ch.Temp != "" && (!safeRelative(ch.Temp) || filepath.Dir(ch.Temp) != filepath.Dir(ch.Path) || !strings.HasPrefix(filepath.Base(ch.Temp), ".ein-tmp-")) {
-			return nil, fmt.Errorf("unsafe journal temporary path")
-		}
-	}
-	return &j, nil
-}
-
 func (s *Store) clean(ctx context.Context) error {
 	status, err := s.git(ctx, nil, nil, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching")
 	if err != nil {
@@ -407,14 +340,22 @@ func (s *Store) mutate(ctx context.Context, requestID string, input any, build f
 		if old.Status == "ready" && old.AfterCommit != "" && snap.Commit != old.BeforeCommit {
 			return s.recoverLocked(ctx, requestID)
 		}
-		if old.Status != "rolled-back" {
-			return result, fmt.Errorf("unfinished transaction %s; run memory recover with this request ID", requestID)
-		}
 	} else if found, err := s.committedRequest(ctx, requestID, inputHash); err != nil || found != nil {
 		if err != nil {
 			return result, err
 		}
 		return *found, nil
+	}
+	pending, err := s.PendingTransactions()
+	if err != nil {
+		return result, err
+	}
+	if len(pending) != 0 {
+		ids := make([]string, 0, len(pending))
+		for _, tx := range pending {
+			ids = append(ids, tx.RequestID)
+		}
+		return result, recoveryRequired(ids)
 	}
 	if err := s.clean(ctx); err != nil {
 		return result, err
@@ -447,15 +388,47 @@ func (s *Store) mutate(ctx context.Context, requestID string, input any, build f
 		temp := filepath.ToSlash(filepath.Join(filepath.Dir(name), ".ein-tmp-"+contentDigest([]byte(requestID))[:16]+"-"+filepath.Base(name)))
 		j.Changes = append(j.Changes, fileChange{Path: name, Before: before, After: p.changes[name], Temp: temp})
 	}
-	if err := s.writeJournal(j); err != nil {
+	staged, err := safeChild(s.state, acquiringJournal)
+	if err != nil {
+		return result, err
+	}
+	prepared, err := s.journalPath(requestID)
+	if err != nil {
+		return result, err
+	}
+	if err := writeJournalFile(staged, j); err != nil {
+		return result, err
+	}
+	// The transactions directory may have just been created.
+	if err := syncDir(s.state); err != nil {
+		return result, err
+	}
+	if err := s.fail("before-index-acquired"); err != nil {
+		return result, err
+	}
+	if err := s.acquireIndex(j); err != nil {
+		// The reservation is inert without its lock. Leave any previous
+		// receipt for this request untouched.
+		if removeErr := os.Remove(staged); removeErr != nil {
+			return result, errors.Join(err, fmt.Errorf("인덱스 잠금 준비 기록을 정리할 수 없습니다: %w", removeErr))
+		}
 		return result, err
 	}
 	defer func() {
 		if err != nil {
-			err = fmt.Errorf("transaction %s needs recovery: %w", requestID, err)
+			err = fmt.Errorf("%w: %w", recoveryRequired([]string{requestID}), err)
 		}
 	}()
-	if err := s.acquireIndex(j); err != nil {
+	if err := syncDir(filepath.Dir(s.indexLockPath())); err != nil {
+		return result, err
+	}
+	if err := s.fail("after-index-acquired"); err != nil {
+		return result, err
+	}
+	if err := os.Rename(staged, prepared); err != nil {
+		return result, err
+	}
+	if err := syncDir(filepath.Dir(prepared)); err != nil {
 		return result, err
 	}
 	for _, ch := range j.Changes {
@@ -527,38 +500,46 @@ func (s *Store) fail(point string) error {
 	}
 	return nil
 }
-func indexToken(j journal) []byte {
-	return []byte("Sniffer-owned-index-lock:" + contentDigest([]byte(j.RequestID)) + "\n")
+func indexToken(requestID string) []byte {
+	return []byte("Sniffer-owned-index-lock:" + contentDigest([]byte(requestID)) + "\n")
 }
 func (s *Store) indexLockPath() string { return filepath.Join(s.root, ".git", "index.lock") }
 func (s *Store) acquireIndex(j journal) error {
-	f, err := os.OpenFile(s.indexLockPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	token, err := safeChild(s.root, ".git/.ein-index-token")
 	if err != nil {
-		return fmt.Errorf("Git index is locked: %w", err)
-	}
-	if _, err := f.Write(indexToken(j)); err != nil {
-		_ = f.Close()
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
+	if err := atomicWrite(token, indexToken(j.RequestID), 0600); err != nil {
 		return err
 	}
-	return f.Close()
+	defer os.Remove(token)
+	// Install the complete token atomically without replacing an existing
+	// lock. A crash cannot leave an empty or partially written index.lock.
+	if err := os.Link(token, s.indexLockPath()); err != nil {
+		return fmt.Errorf("Git 인덱스 잠금을 획득할 수 없습니다: %w", err)
+	}
+	return nil
 }
-func (s *Store) ownIndexLock(j journal) (bool, error) {
+func (s *Store) readIndexLock() ([]byte, error) {
 	name, err := safeChild(s.root, ".git/index.lock")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	b, err := os.ReadFile(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
+	return b, err
+}
+func (s *Store) ownIndexLock(j journal) (bool, error) {
+	b, err := s.readIndexLock()
 	if err != nil {
 		return false, err
 	}
-	if bytes.Equal(b, indexToken(j)) || (j.IndexHash != "" && contentDigest(b) == j.IndexHash) {
+	if b == nil {
+		return false, nil
+	}
+	if bytes.Equal(b, indexToken(j.RequestID)) || (j.IndexHash != "" && contentDigest(b) == j.IndexHash) {
 		return true, nil
 	}
 	for _, known := range j.PreviousIndexHashes {
@@ -566,7 +547,7 @@ func (s *Store) ownIndexLock(j journal) (bool, error) {
 			return true, nil
 		}
 	}
-	return false, fmt.Errorf("index.lock does not belong to this transaction")
+	return false, fmt.Errorf("index.lock은 이 트랜잭션의 잠금이 아닙니다")
 }
 func (s *Store) publishIndex(j journal, index []byte) error {
 	owned, err := s.ownIndexLock(j)

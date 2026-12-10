@@ -27,6 +27,7 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} slack task status|cancel|pause|resume ID
   ${einCommand} orchestration enable [codex|claude|omo] | disable | status
   ${einCommand} task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT]
+  ${einCommand} task clean [ID [--force]]
   ${einCommand} orchestrate
   ${einCommand} project connect [--id ID] [--runner codex|claude|omo] [--channel CHANNEL_ID] [--yes]
   ${einCommand} project add --id ID --path DIRECTORY
@@ -94,6 +95,10 @@ async function main(args: string[], debug: boolean) {
     return orchestrationCommand(args.slice(1));
   }
   if (command === "task") {
+    if (args[1] === "clean") {
+      const { cleanTaskWorktrees } = await import("./orchestrator/worktree-clean");
+      return withShutdown(controller => cleanTaskWorktrees(args.slice(2), controller.signal));
+    }
     const { workerTask } = await import("./orchestrator/worker-task");
     return workerTask(args.slice(1));
   }

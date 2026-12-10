@@ -5,8 +5,10 @@ import { hasApprovals, observation, plan, reconcile } from '../.github/scripts/e
 const repo = { id: 1473262063 };
 const head = 'a'.repeat(40), merge = 'b'.repeat(40), base = 'c'.repeat(40), old = 'd'.repeat(40);
 const alice = 365796746, bob = 365797059;
+const carol = { id: 999, login: 'ein-reviewer-3[bot]' };
 const review = (id, user, state = 'APPROVED', commit = head) => ({
-  id, user: { id: user }, state, commit_id: commit, submitted_at: '2026-12-07T12:00:00Z',
+  id, user: typeof user === 'object' ? user : { id: user }, state, commit_id: commit,
+  submitted_at: '2026-12-07T12:00:00Z',
 });
 const good = [review(1, alice), review(2, bob)];
 const pr = (ref = 'main', opts = {}) => ({
@@ -35,6 +37,15 @@ test('approvals require exact identities and same head; fresh decisive state win
   assert.equal(hasApprovals([review(4, alice, 'UNKNOWN'), ...good], head), false);
   assert.equal(observation(pr('dev'), good).pass, true);
   assert.equal(observation(pr('dev'), [good[0]]).pass, false);
+  // Any two of the three reviewer bots approving the current head pass.
+  assert.equal(hasApprovals([review(1, alice), review(2, carol)], head), true);
+  assert.equal(hasApprovals([review(1, bob), review(2, carol)], head), true);
+  assert.equal(hasApprovals([review(1, carol)], head), false);
+  assert.equal(hasApprovals([review(1, alice), review(2, carol, 'APPROVED', old)], head), false);
+  assert.equal(hasApprovals([review(3, carol, 'CHANGES_REQUESTED'),
+    review(1, alice), review(2, bob)], head), true);
+  assert.equal(hasApprovals([review(3, carol, 'DISMISSED'),
+    review(1, alice), review(2, bob, 'APPROVED', old)], head), false);
 });
 
 test('grouping rejects shared head SHA on same base and instability', () => {

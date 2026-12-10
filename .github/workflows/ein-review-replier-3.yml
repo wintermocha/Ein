@@ -1,0 +1,36 @@
+name: Reply to Ein review thread 3
+
+on:
+  workflow_dispatch:
+    inputs:
+      reply_json:
+        description: 'Reviewed thread snapshot and reply body: PR, head/base SHA, thread, ordered comment IDs and timestamps, body'
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: ein-review-replier-3
+  cancel-in-progress: false
+jobs:
+  reply:
+    if: >-
+      github.repository_id == '1473262063' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '13357256' &&
+      github.triggering_actor == 'wintermocha'
+    runs-on: ubuntu-latest
+    environment: ein-review-publisher
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reply to an unchanged thread as the Ein GitHub App
+        env:
+          REVIEWER_APP_KEY: ${{ secrets.EIN_REVIEWER_3_PRIVATE_KEY }}
+          REPLY_JSON: ${{ inputs.reply_json }}
+        run: node .github/scripts/ein-review-replier-3.mjs

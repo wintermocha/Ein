@@ -1,17 +1,19 @@
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ReceiverState } from "../src/state";
 import { taskSpec } from "../src/orchestrator/task-spec";
 import { readTurn, sessionFixture } from "./fixtures/attached-session";
+import { installFixtureGit } from "./fixtures/git";
 
 async function until(check: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 4000;
-  while (!await check()) {
-    if (Date.now() > deadline) throw new Error("Worker did not reach the expected state");
+  let ready = await check();
+  while (!ready && Date.now() < deadline) {
     await Bun.sleep(20);
+    ready = await check();
   }
+  if (!ready) throw new Error("Worker did not reach the expected state");
 }
 
 test("local CLI and owner Slack commands cancel preserved tasks through the attached receiver", async () => {
@@ -141,10 +143,9 @@ test("cancelling pending and live work sends one notice each and preserves the p
   const {folder, bin, configFile, success, connect} = sessionFixture();
   const repo = join(folder, "project");
   mkdirSync(repo);
-  execFileSync("git", ["init", "-q"], { cwd: repo });
-  execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@localhost", "commit",
-    "--allow-empty", "--no-gpg-sign", "-qm", "initial"], {cwd: repo});
-  symlinkSync(Bun.which("git")!, join(bin, "git"));
+  const git = installFixtureGit(bin);
+  git(repo, "init", "-q");
+  git(repo, "commit", "--allow-empty", "-qm", "initial");
   const config = JSON.parse(readFileSync(configFile, "utf8"));
   writeFileSync(configFile, JSON.stringify({...config, taskVerification: {enabled: true}, projects: {test: {path: repo}}}));
   writeFileSync(join(bin, "codex"), "#!" + process.execPath + "\n" + [

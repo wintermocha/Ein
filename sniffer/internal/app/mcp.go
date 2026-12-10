@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"ein.local/sniffer/internal/config"
 	"ein.local/sniffer/internal/model"
@@ -252,7 +253,7 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 		if snap, err = a.projectSnapshot(ctx, binding, false); err != nil {
 			return nil, err
 		}
-		hits, err := search.Find(snap, pid, p.Query, p.Limit)
+		hits, err := search.Find(snap.ActiveAt(time.Now()), pid, p.Query, p.Limit)
 		return map[string]any{"snapshot": snap.Commit, "hits": hits}, err
 	case "memory_list":
 		var p struct {

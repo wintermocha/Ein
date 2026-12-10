@@ -79,6 +79,7 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 | `aliases` | 아니요 | 문자열 배열; 최대 32개, 항목당 최대 256 bytes |
 | `tags` | 아니요 | 문자열 배열; 최대 32개, 항목당 최대 256 bytes |
 | `updated_at` | 아니요 | RFC 3339 시각 문자열 |
+| `expires` | 아니요 | 시간대가 있는 RFC 3339 시각. 해당 시각부터 만료되며, 없으면 만료되지 않음 |
 | `derived_from` | 아니요 | 원본 `id`와 Git blob `revision` 객체 |
 
 전체 입력 파일은 최대 96 KiB, frontmatter는 최대 16 KiB, 정규화된 본문은 최대 64 KiB까지 허용합니다. `description`, `body`, `key`는 Unicode NFC와 LF 줄바꿈을 기준으로 다룹니다.
@@ -94,6 +95,10 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 
 `memory search`, `memory list`, `memory read`는 기억 파일이나 Git 인덱스, 저널, 전달 원장을 건드리지 않습니다. 검색 단계에서부터 현재 프로젝트와 상위 범위로 대상을 좁히므로, 다른 프로젝트의 비공개 기억을 LLM에 넘긴 뒤 나중에 걸러 내는 일이 없습니다. 로컬 검색에는 벡터 DB나 임베딩 API가 필요 없으며, 자동 회상의 LLM 판단 단계만 각 제품의 네이티브 에이전트가 담당합니다.
 
+자동 회상과 CLI 검색은 만료된 기억을 제외합니다. 가까운 범위의 만료된 기억은 같은 `key`를 가진 상위 범위 기억을 가리지 않습니다. `memory list --expired`로 만료된 기억만 확인하거나, `memory read --format markdown`으로 문서를 읽어 `expires`를 변경 또는 삭제한 뒤 `memory save --if-revision <revision>`으로 갱신할 수 있습니다.
+
+`memory audit [--project ID | --global] [--scope SCOPE]`는 보이는 범위 안에서 같은 범위에 속하며 정규화된 본문이 동일한 문서의 ID를 보고합니다. 만료 여부나 설명의 차이는 중복 판정에 영향을 주지 않습니다. 다른 범위는 함께 묶지 않으며, 본문을 출력하거나 문서를 변경하지 않습니다.
+
 `glossary.json`은 문자열 배열의 배열로, 각 묶음이 서로 대응하는 용어(2개 이상)를 담습니다. 기본값에는 `["멱등성", "idempotency"]`, `["재시도", "retry"]`, `["설정", "configuration", "config"]` 등이 들어 있습니다. 한영 검색은 원 검색어, `aliases`, 양방향 glossary 확장, 제한된 한글 부분 일치를 조합해 동작하며, 임의의 모든 번역이나 의미적 유사도 검색을 제공하지는 않습니다.
 
 ## 5. 세 가지 버전 식별자
@@ -104,7 +109,7 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 | `revision` | 해당 기억 파일의 Git blob | 수정 전제 조건, 동시 수정 충돌 감지 |
 | `content_hash` | 정규화한 `description`, 본문, `key` | 동일 내용의 반복 전달 억제 |
 
-`content_hash`는 NFC·LF·양끝 공백 정규화를 거친 `description`, 본문, `key`의 JSON 표현을 SHA-256으로 계산한 값입니다. 따라서 ID, `scope_id`, 파일 경로, `updated_at`, `aliases`, `tags`, `derived_from`, 전체 Git 커밋 해시는 포함되지 않습니다. 다른 기억이 커밋되거나 범위 승격으로 파일이 옮겨지더라도, `description`·본문·`key`가 그대로면 같은 내용으로 보아 다시 주입하지 않습니다.
+`content_hash`는 NFC·LF·양끝 공백 정규화를 거친 `description`, 본문, `key`의 JSON 표현을 SHA-256으로 계산한 값입니다. 따라서 ID, `scope_id`, 파일 경로, `updated_at`, `expires`, `aliases`, `tags`, `derived_from`, 전체 Git 커밋 해시는 포함되지 않습니다. 다른 기억이 커밋되거나 범위 승격으로 파일이 옮겨지더라도, `description`·본문·`key`가 그대로면 같은 내용으로 보아 다시 주입하지 않습니다.
 
 예를 들어 전체 승격을 하면 `scope_id` 필드가 바뀌므로 blob `revision`은 달라지지만, ID와 `content_hash`는 그대로 유지됩니다. 세션별 전달 기록은 워커의 전달 원장(ledger)이 따로 관리하며, 저장소의 `request_id`는 전달 중복 키와 별개로 동작합니다.
 

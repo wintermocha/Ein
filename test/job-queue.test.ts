@@ -4,10 +4,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JobQueue, threadCutoff, type JobInput } from "../src/orchestrator/job-queue";
+import type { VerificationEvidence } from "../src/orchestrator/verification-ledger";
+import { installLessonRecorder, isolateLessonEnvironment } from "./fixtures/lesson-recorder";
 
 let directory: string;
 let database: Database;
 let queue: JobQueue;
+let restoreLessonEnvironment: () => void;
 
 function open(): void {
   database = new Database(join(directory, "test.db"), { strict: true });
@@ -16,10 +19,12 @@ function open(): void {
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "ein-jobs-"));
+  restoreLessonEnvironment = isolateLessonEnvironment(directory);
   open();
 });
 afterEach(() => {
   database.close();
+  restoreLessonEnvironment();
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -179,7 +184,7 @@ const verificationSpec = { project: "web", goal: "Publish index", mode: "write" 
   checks: [{ path: "index.html" }], criteria: [] };
 const mainSession = { runner: "claude", model: "sonnet" } as const;
 
-test("verified rework resumes with its artifact and only the approved attempt can release its thread", () => {
+test("verified rework resumes with its artifact and only the approved attempt can release its thread", async () => {
   queue.enqueue(input("publish"));
   queue.enqueue(input("same thread"));
   const job = queue.ready()[0]!;
@@ -187,7 +192,7 @@ test("verified rework resumes with its artifact and only the approved attempt ca
   expect(queue.projectFor(job.conversation)).toBe("web");
   const running = queue.ready()[0]!;
   const first = queue.verification.claim(running)!;
-  queue.verification.retry(first, "missing heading");
+  await queue.verification.retry(first, "missing heading");
   database.close();
   open();
   queue.verification.recover(true);
@@ -207,6 +212,41 @@ test("verified rework resumes with its artifact and only the approved attempt ca
   expect(sent).toMatchObject({ channel: job.channel, threadTs: job.threadTs, text: "published" });
   queue.settleDelivery(sent.id, { kind: "sent", ts: "10.0" });
   expect(queue.claimDelivery(Date.now())).toBeNull();
+});
+
+test.each(["structured evidence", "feedback fallback"] as const)("verification retry records rework reasons from %s", async (source) => {
+  const output = installLessonRecorder(directory);
+  const spec = { ...verificationSpec, criteria: ["Heading explains the purpose", "Footer identifies the author"] };
+  queue.enqueue(input("publish"));
+  const [job] = queue.ready();
+  if (!job) throw new Error("Missing fixture job");
+  queue.verification.delegate(job, { spec, cwd: directory, worker: "codex", main: mainSession, bindProject: false });
+  const [running] = queue.ready();
+  const task = running && queue.verification.claim(running);
+  if (!task) throw new Error("Missing fixture verification claim");
+  const command = ["check", "heading"];
+  const evidence: VerificationEvidence | undefined = source === "structured evidence" ? {
+    revision: null,
+    checks: [
+      { path: "index.html", matched: false, hash: "" },
+      { command, matched: false, exitCode: 1, stdout: "", stderr: "" },
+      { path: "footer.html", matched: true, hash: "" },
+    ],
+    verifier: { runner: "codex", model: null, decision: "rework", findings: [
+      { criterion: 0, met: false, evidence: "Heading is empty" },
+      { criterion: 1, met: true, evidence: "Footer has an author" },
+    ] },
+  } : undefined;
+  const feedback = "Add a heading";
+
+  await queue.verification.retry(task, feedback, evidence);
+
+  const [project, payload] = (await Bun.file(output).text()).split("\n");
+  expect(project).toBe("web");
+  expect(JSON.parse(payload ?? "")).toEqual({
+    kind: "rework", source: { session: "orchestrate", message: "1", task: task.id },
+    reasons: evidence ? [{ path: "index.html" }, { command }, { criterion: "Heading explains the purpose" }] : [{ feedback }],
+  });
 });
 
 test("restart escalates interrupted verification and disabling it returns pending jobs for main review", () => {

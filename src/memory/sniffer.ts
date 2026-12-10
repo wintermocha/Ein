@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { SetupError } from "../config";
+import { redactCredentials } from "../redaction";
 import type { ProjectMemoryEnvironment } from "../orchestrator/turn-contract";
 
 export function snifferEnvironment(env: NodeJS.ProcessEnv = process.env) {
@@ -25,6 +26,38 @@ export function snifferPaneEnvironment(project?: ProjectMemoryEnvironment, env: 
 export function snifferTurnArgv(executable: string, binding: ProjectMemoryEnvironment): string[] {
   const env = snifferPaneEnvironment(binding);
   return ["/usr/bin/env", ...Object.entries(env).map(([key, value]) => key + "=" + value), executable];
+}
+
+type LessonEvent = {
+  readonly kind: "correction" | "rework";
+  readonly source: { readonly session: string; readonly message: string; readonly task: string };
+  readonly tags?: readonly string[];
+  readonly reasons: readonly {
+    readonly path?: string;
+    readonly command?: readonly string[];
+    readonly criterion?: string;
+    readonly feedback?: string;
+  }[];
+};
+
+export async function recordLesson(project: string, event: LessonEvent): Promise<void> {
+  const paths = snifferEnvironment();
+  const reasons = event.reasons.map(({ path, command, criterion, feedback }) => ({
+    path: path === undefined ? undefined : redactCredentials(path),
+    command: command?.map(redactCredentials),
+    criterion: criterion === undefined ? undefined : redactCredentials(criterion),
+    feedback: feedback === undefined ? undefined : redactCredentials(feedback),
+  }));
+  const payload = JSON.stringify({ ...event, reasons });
+  try {
+    const child = Bun.spawn([join(paths.EIN_HOME, "bin", "sniffer"), "memory", "lessons", "record", "--project", project], {
+      env: paths, stdin: new Blob([payload]), stdout: "ignore", stderr: "ignore", timeout: 2_000, killSignal: "SIGKILL",
+    });
+    // A missing or failed auxiliary recorder must not change the committed workflow decision.
+    await child.exited;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+  }
 }
 
 export function runSniffer(args: string[]): never {

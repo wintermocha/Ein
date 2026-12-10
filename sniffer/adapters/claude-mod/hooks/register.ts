@@ -114,6 +114,21 @@ async function binary($: EngineInterface): Promise<string> {
   return "sniffer";
 }
 
+async function killDenial($: EngineInterface, command: string): Promise<string | undefined> {
+  const input = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } };
+  try {
+    const result = await $.process.run([await binary($), "hook", "claude"], {
+      stdin: JSON.stringify(input), timeoutMs: 1000,
+    });
+    if (result.exitCode !== 0 || result.isStdoutTruncated) return;
+    const value: unknown = JSON.parse(result.stdout);
+    if (record(value) && typeof value.deny === "string") return value.deny;
+  } catch {
+    // A missing or older Sniffer binary must not interrupt ordinary tools.
+    return;
+  }
+}
+
 async function bridge($: EngineInterface, op: string, payload: object): Promise<Record<string, unknown>> {
   const result = await $.process.run([await binary($), "bridge", op], {
     stdin: JSON.stringify(payload), timeoutMs: 2500,
@@ -449,6 +464,10 @@ export function register(on: On) {
       } catch { return { deny: "Memory reader failed or its request expired" }; }
     }
     if (name && READERS.includes(name)) return { deny: "Reader tools belong to the private Sniffer agent" };
+    if (e.tool === "Bash" && "command" in e && typeof e.command === "string") {
+      const deny = await killDenial($, e.command);
+      if (deny) return { deny };
+    }
     if (e.agentId || next.origin.plugin === PLUGIN) return next(e);
     const key = e.tool_use_id || "";
     let emitted = false;

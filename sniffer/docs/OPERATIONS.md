@@ -73,6 +73,17 @@ sniffer memory save --project folder-1 \
 
 새 기억을 만들 때만 `--if-revision new`를 쓰고, 기존 기억을 고칠 때는 `memory read`에서 받은 `revision` 값을 넣어야 합니다(`new`를 수정용으로 쓸 수 없습니다). `--request-id`는 같은 작업을 재시도할 때만 동일하게 유지하고, 내용을 바꿀 때는 새 ID를 부여하세요. 같은 `request_id`에 다른 본문을 넣으면 거부합니다. 전역(`global`)이나 그룹(`group:*`) 범위에 저장할 때는 Markdown 안에 해당 `scope_id`를 적어야 하며, 선택한 프로젝트의 상위 범위여야 합니다.
 
+## 반복 교훈 후보
+
+프로젝트 턴에서 전달을 확인한 소유자 정정과 Task Verification에서 다시 시도한 실패 사유는 로컬 관측 기록에 남습니다. 세션·메시지·작업 식별자를 해시해 같은 사건의 재전송을 한 번만 집계합니다. 파일 경로, 명령 인자 배열, 실패한 기준 문장 또는 정규화된 피드백으로 검수 실패를 묶습니다. 정정은 같은 프로젝트와 도메인에서 대소문자와 공백을 정리했을 때 키워드 순서까지 같은 경우에만 묶습니다. 세 단어 미만의 짧은 정정이나 도메인을 알 수 없는 정정은 서로 합치지 않습니다.
+
+```sh
+sniffer memory lessons list --project app
+sniffer memory lessons save --project app --id CANDIDATE --input lesson.md --request-id save-lesson-01
+```
+
+기본값은 서로 다른 사건 2건입니다. Sniffer의 `config.json`에서 `lesson_threshold`를 2 이상의 정수로 설정할 수 있습니다. 후보는 자동으로 장기 기억에 주입되지 않습니다. 저장할 때는 후보를 검토하여 대상 `scope_id: project:app`을 명시한 기억 Markdown을 작성하세요. Sniffer는 같은 후보를 중복 저장하지 않도록 `key`를 지정합니다. 관측 기록은 기억 Git 저장소 밖의 `memory/state/lessons/`에 보관됩니다.
+
 ## 전체·부분 승격
 
 승격하기 전에 먼저 `memory read`로 blob `revision`을 확인하고, `--dry-run` 미리보기에서 `changed_paths`, `target_scope`, `newly_visible_projects`를 살펴봅니다.
@@ -110,11 +121,13 @@ sniffer memory recall --id m-local-port --force
 | --- | ---: | --- |
 | `recall.output_count` | 3 | 자동 전달 최대 개수 (1~3) |
 | `recall.output_bytes` | 12288 | reference JSON 전체 크기 상한 |
-| `recall.wait_millis` | 1000 | Codex/`agy` hook이 즉시 기다리는 시간 (ms) |
+| `recall.wait_millis` | 1000 | Codex/`agy` 회상 hook의 요청 전체 대기 예산 (0~5000 ms, 0은 자동 회상 생략) |
 | `recall.timeout_seconds` | 60 | Codex/`agy` 회상 작업 제한 시간 (어댑터 상한 60초) |
 | `EIN_SNIFFER_PROMPT_WAIT_MS` | 1000 | Claude 프롬프트 대기 시간 (0~5000 ms) |
 
 설정의 `timeout_seconds`는 1~120초까지 입력할 수 있지만, 네이티브 어댑터 자체 상한이 60초이므로 실제로 적용되는 제한은 `min(설정값, 60초)`입니다. Claude 네이티브 에이전트의 제한 시간은 mod에서 45초로 잡혀 있고, Go 요청 상태는 3분이 지나면 만료되어 재사용할 수 없습니다. 네이티브 reader는 요청당 최대 12회 시도, 합계 192 KiB 결과 상한을 둡니다. 초기 후보를 잘라 LLM에 넘기던 예전 `candidate_limit`, `input_bytes` 설정은 제거되었으며, 이제 모델이 직접 검색어를 고릅니다.
+
+Codex/`agy` 회상 hook은 진입 시점부터 동일한 대기 예산을 적용합니다. 요청 준비, 스냅샷 읽기, 에이전트 결과 대기, 결과 재검증, 전달 예약(claim)이 모두 이 예산에 포함됩니다. 예산 안에 회상을 끝내지 못하면 기억 문맥 없이 진행합니다. 기억을 주입하지 않는 관찰·Stop·초기화 이벤트는 `wait_millis`와 관계없이 1초 예산으로 대화 기록과 정리를 마칩니다. `wait_millis`가 0이면 자동 회상을 시작하지 않고 모든 이벤트를 관찰로만 기록하므로, 수동 `sniffer memory recall`은 그대로 쓸 수 있습니다. 이미 시작한 네이티브 회상 작업은 별도의 `timeout_seconds` 한도 안에서 계속될 수 있으며, 다음 훅에서 결과를 다시 검증할 수 있습니다. Stop은 해당 대화의 전달 기록만 정리합니다.
 
 hook 대기 시간을 늘릴 때는 제품 자체의 hook 타임아웃도 함께 확인해야 합니다. 대기 시간이 길수록 첫 턴에 기억을 실을 확률은 높아지지만 사용자 응답도 그만큼 늦어지므로, 늦은 기억을 위해 추가 사용자 턴을 만들지는 않습니다. `wait_millis`를 바꿔도 Claude의 대기 시간은 여전히 `EIN_SNIFFER_PROMPT_WAIT_MS`를 따릅니다.
 

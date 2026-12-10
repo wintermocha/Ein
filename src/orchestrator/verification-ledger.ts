@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { join } from "node:path";
-import { snifferEnvironment } from "../memory/sniffer";
+import { recordLesson, snifferEnvironment } from "../memory/sniffer";
 import { createHash, randomUUID } from "node:crypto";
 import { mainSession, type MainSession, type Runner } from "../config";
 import { redactCredentials } from "../redaction";
@@ -67,8 +67,8 @@ export abstract class VerificationLedger {
     if (active) this.report(task.receipt, { phase: "verifying", attempt: task.attempt });
   }
 
-  retry(task: VerificationTask, feedback: string, evidence?: VerificationEvidence) {
-    this.db.transaction(() => {
+  async retry(task: VerificationTask, feedback: string, evidence?: VerificationEvidence) {
+    const recorded = this.db.transaction(() => {
       const updated = this.db.query(`UPDATE verified_tasks SET phase = 'pending', attempt = attempt + 1, feedback = ?
         WHERE session = ? AND id = ? AND phase = 'running' AND attempt = ?`)
         .run(redactCredentials(feedback), this.session, task.id, task.attempt);
@@ -76,7 +76,20 @@ export abstract class VerificationLedger {
         this.record(task.id, task.attempt, "rework", feedback, evidence);
         this.report(task.receipt, { phase: "rework", attempt: task.attempt });
       }
+      return updated.changes > 0;
     })();
+    if (!recorded || !task.spec.project) return;
+    const checks = evidence?.checks.filter(check => !check.matched).map(check =>
+      "path" in check ? { path: check.path } : { command: check.command }) ?? [];
+    const criteria = evidence?.verifier?.findings.flatMap(finding => {
+      const criterion = task.spec.criteria[finding.criterion];
+      return !finding.met && criterion ? [{ criterion }] : [];
+    }) ?? [];
+    const reasons = [...checks, ...criteria];
+    await recordLesson(task.spec.project, {
+      kind: "rework", source: { session: this.session, message: String(task.attempt), task: task.id },
+      reasons: reasons.length ? reasons : [{ feedback }],
+    });
   }
 
   protected abstract deliver(task: VerificationTask, answer: string, digest: string): void;

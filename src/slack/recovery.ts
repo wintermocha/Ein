@@ -10,6 +10,9 @@ type RecoveryOptions = {
   readonly signal: AbortSignal;
   readonly onEvent: (event: unknown) => void;
   readonly onIssue: (reason: string) => void;
+  // Owned by the caller across passes so each unreadable channel reaches the operator once per process.
+  readonly unreadable: Set<string>;
+  readonly onUnreadable: (diagnostic: string) => void;
   readonly http?: KyInstance;
 };
 
@@ -32,7 +35,7 @@ export async function recover(options: RecoveryOptions): Promise<boolean> {
   for (const [channel, roots] of threads) {
     if (stopScan || options.signal.aborted) break;
     const messages = new Map<string, HistoryMessage>();
-    let repliesDenied = false;
+    let denied = false;
     async function scan(threadTs?: string): Promise<void> {
       const target = threadTs ? { channel, threadTs } : { channel };
       try {
@@ -47,15 +50,21 @@ export async function recover(options: RecoveryOptions): Promise<boolean> {
         if (options.signal.aborted) return;
         const diagnostic = error.scope === "channel" && /^[CDG][A-Z0-9]{1,31}$/.test(channel)
           ? `${error.message} ${channel}` : error.message;
+        if (error.scope === "channel") {
+          // Lost channel access does not heal by retrying. Skip the channel so the remaining targets can close the gap.
+          denied = true;
+          if (!options.unreadable.has(diagnostic)) options.onUnreadable(diagnostic);
+          options.unreadable.add(diagnostic);
+          return;
+        }
         if (!issues.has(diagnostic)) options.onIssue(diagnostic);
         issues.add(diagnostic);
         stopScan = error.scope === "scan";
-        repliesDenied = threadTs !== undefined && error.scope === "channel";
       }
     }
     if (historyChannels.has(channel)) await scan();
     for (const parent of roots) {
-      if (stopScan || repliesDenied || options.signal.aborted) break;
+      if (stopScan || denied || options.signal.aborted) break;
       await scan(parent);
     }
     // A bot post early in the interval can make a later reply eligible as an own-thread event.

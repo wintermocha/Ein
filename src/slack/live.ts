@@ -157,6 +157,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
     return tracked;
   }
   const now = () => (Date.now() / 1000).toFixed(6);
+  const unreadable = new Set<string>();
   const checkpoints = new Checkpoints({
     read: () => state.recoveryCursor(),
     save: ts => state.setRecoveryCursor(ts),
@@ -171,7 +172,9 @@ export async function listen(config: Config, controller: AbortController, mode: 
       const affected = new Map<string, { channel: string; threadTs: string }>();
       const options = {
         botToken, channels, threads: state.threads(), window, signal: gapSignal,
-        onEvent: receive, onIssue: (reason: string) => history.fail(reason),
+        onEvent: receive, onIssue: (reason: string) => history.fail(reason), unreadable,
+        onUnreadable: (diagnostic: string) => console.error(
+          `Ein: ${diagnostic}. 이 채널은 연결 공백 복구에서 건너뜁니다. 봇의 채널 참여와 읽기 권한을 확인하세요.`),
       };
       const historyComplete = await recover({ ...options, onEvent: event => {
         const tracked = receive(event);

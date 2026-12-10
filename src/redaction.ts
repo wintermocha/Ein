@@ -10,21 +10,40 @@ const secretKey = String.raw`(?:\b|_)(?:password|passwd|passphrase|secret|api[_ 
 export const credentialAssignment = new RegExp(String.raw`${secretKey}\s*[:=]\s*["']?[^\s"']+`, "i");
 
 // Group 1 keeps the key and separator; group 3 is a quoted value, group 4 an
-// unquoted one. `==`, `===` and `=>` are comparisons and arrows, not values, and
-// an unquoted value followed by `(` or `.` is a call or member access.
-const assignment = new RegExp(String.raw`(${secretKey}\s*(?:=(?![=>])|:)\s*)(?:(["'])([^"'\n]+)\2|([^\s"'(),;{}\[\]<>]+)(?![\w.(]))`, "gi");
-// An unquoted secret value is masked whatever it looks like. Only values that are
-// plainly code stay: type and literal keywords, `await`/`new` before an
-// expression, shell or template variables, and environment lookups.
-const codeValue = /^(?:string|number|boolean|undefined|null|true|false|any|unknown|never|await|new|typeof|this)$|^\$|^(?:process\.env|import\.meta\.env|Bun\.env)\./u;
+// unquoted one. `==`, `===` and `=>` are comparisons and arrows, not assignments.
+const assignment = new RegExp(String.raw`(${secretKey}\s*(?:=(?![=>])|\??:)\s*)(?:(["'])([^"'\n]+)\2|(\$\{[A-Za-z_]\w*\}|[^\s"',;{}\[\]<>]+))`, "gi");
+
+// An unquoted secret value is masked by default. It stays only when the
+// surrounding text shows it is code, never because of its shape alone.
+const declaration = /\b(?:const|let|var|readonly|private|public|protected|static)\s+[\w$]*$/;
+const listOpening = /[({,;<]\s*[\w$]*$/;
+const expression = /^(?:(?:await|new|typeof)$|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\(.*)?$)/;
+const typeName = /^(?:string|number|boolean|bigint|symbol|object|undefined|null|any|unknown|never|typeof)$/;
+const reference = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[A-Za-z_]\w*\}|(?:process\.env|import\.meta\.env|Bun\.env)\.[A-Za-z_]\w*)$/;
+
+function isCode(separator: string, value: string, before: string, after: string): boolean {
+  if (reference.test(value)) return true;
+  const declared = declaration.test(before);
+  if (separator.trimEnd().endsWith(":")) {
+    // A type annotation: ended by `;`, `|` or an initializer, or inside a declaration or parameter/type list.
+    if (!typeName.test(value)) return false;
+    return /^\s*(?:[;|]|=(?![=>]))/.test(after) || declared ||
+      (listOpening.test(before) && /^\s*[,)}>\]]/.test(after));
+  }
+  // `const token = readToken();` binds an expression; a literal secret in code would be quoted.
+  return declared && expression.test(value);
+}
 
 export function redactCredentials(text: string): string {
   return text
     .replace(slackToken, "[REDACTED]")
     .replace(bearer, "Bearer [REDACTED]")
     .replace(apiKey, "[REDACTED]")
-    .replace(assignment, (match, key: string, quote: string | undefined, quoted: string | undefined, bare: string | undefined) => {
+    .replace(assignment, (match: string, key: string, quote: string | undefined, quoted: string | undefined,
+      bare: string | undefined, offset: number, input: string) => {
       if (quoted !== undefined) return `${key}${quote}[REDACTED]${quote}`;
-      return bare !== undefined && !codeValue.test(bare) ? `${key}[REDACTED]` : match;
+      if (bare === undefined) return match;
+      const after = input.slice(offset + match.length);
+      return isCode(key, bare, input.slice(Math.max(0, offset - 64), offset), after) ? match : `${key}[REDACTED]`;
     });
 }

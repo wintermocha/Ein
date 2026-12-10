@@ -40,6 +40,22 @@ test("redactCredentials keeps the key name and masks only the secret value", () 
   }
 });
 
+test("an explicit secret assignment is masked even when its value looks like code", () => {
+  const cases: [string, string][] = [
+    ["password: string", "password: [REDACTED]"],
+    ["password: string, user: ted", "password: [REDACTED], user: ted"],
+    ["password=true", "password=[REDACTED]"],
+    ["token: null", "token: [REDACTED]"],
+    ["secret: typeof value", "secret: [REDACTED] value"],
+    ["password=readToken()", "password=[REDACTED]"],
+    ["password: $ecret", "password: [REDACTED]"],
+    ["token=process.env", "token=[REDACTED]"],
+    ["spring.datasource.password=p(ss", "spring.datasource.password=[REDACTED]"],
+    ["db.password=hunter2", "db.password=[REDACTED]"],
+  ];
+  for (const [text, masked] of cases) expect(redactCredentials(text)).toBe(masked);
+});
+
 test("redactCredentials leaves ordinary prose and code untouched", () => {
   const harmless = [
     "Reset your password from the settings page.",
@@ -49,12 +65,15 @@ test("redactCredentials leaves ordinary prose and code untouched", () => {
     "const token = readToken();",
     "if (token === undefined) return;",
     "const accessToken: string;",
-    "password: string",
     "token: process.env.SLACK_TOKEN",
     "secret => secret.trim()",
     "api_key: $API_KEY",
     "const token = await fetchToken();",
-    "secret: typeof value",
+    "const secret: typeof value = load();",
+    "interface Login { password: string; token?: string }",
+    "function login(password: string, token: string | null) {}",
+    "private token = readToken();",
+    "api_key: ${API_KEY}",
     "A token is required, but no value is shown here.",
     "ghp_short and AKIA123 and AIza-short stay as they are",
   ];

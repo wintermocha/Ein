@@ -175,9 +175,11 @@ test("agent reply and clarification text are redacted before persisting or forwa
   queue.settleDelivery(ask.id, { kind: "sent", ts: "5.000002" });
   queue.enqueue(input("yes", "1", "owner", "6.000001"));
   const resumed = queue.ready()[0]!;
-  queue.answer(resumed.id, resumed.attempt, "Bearer example password=hunterfake");
-  expect(queue.claimDelivery(Date.now())!.text).toBe("Bearer [REDACTED] password=[REDACTED]");
-  expect(queue.history(first.conversation, 100)[0]?.answer).toBe("Bearer [REDACTED] password=[REDACTED]");
+  queue.answer(resumed.id, resumed.attempt, "Bearer example password=hunterfake\npassword: string\nconst token = readToken();");
+  // An explicit assignment wins over a code-looking value; only code shown by its context stays.
+  const stored = "Bearer [REDACTED] password=[REDACTED]\npassword: [REDACTED]\nconst token = readToken();";
+  expect(queue.claimDelivery(Date.now())!.text).toBe(stored);
+  expect(queue.history(first.conversation, 100)[0]?.answer).toBe(stored);
 });
 
 const verificationSpec = { project: "web", goal: "Publish index", mode: "write" as const,

@@ -30,8 +30,8 @@ export function parseRequest(raw) {
 }
 
 const actor = 'login ... on Bot{databaseId} ... on User{databaseId}';
-const query = 'query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved resolvedBy{' + actor + '} pullRequest{number state isDraft headRefOid baseRefOid repository{nameWithOwner}} comments(first:50){totalCount nodes{id updatedAt author{' + actor + '}}}}}}';
-const resolve = 'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved resolvedBy{' + actor + '}}}}';
+const query = 'query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved resolvedBy{login databaseId} pullRequest{number state isDraft headRefOid baseRefOid repository{nameWithOwner}} comments(first:50){totalCount nodes{id updatedAt author{' + actor + '}}}}}}';
+const resolve = 'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id isResolved resolvedBy{login databaseId}}}}';
 const isBot = actor => actor?.databaseId === botUserId &&
   (actor?.login === bot || actor?.login === bot + '[bot]');
 

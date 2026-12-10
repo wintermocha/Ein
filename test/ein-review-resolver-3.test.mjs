@@ -15,7 +15,9 @@ function example() {
 }
 function api(node, result = { id: snapshot.thread, isResolved: true, resolvedBy: bot }) {
   const writes = [];
-  return { writes, call: async (statement, vars) => {
+  const statements = [];
+  return { writes, statements, call: async (statement, vars) => {
+    statements.push(statement);
     assert.deepEqual(vars, {id: snapshot.thread});
     if (statement.startsWith('query')) return {node};
     writes.push(vars.id);
@@ -33,6 +35,11 @@ test('resolves exactly one bot-authored thread and verifies the bot identity', a
   const m = api(example());
   assert.equal(await resolveChecked(snapshot, m.call), 'resolved-by-bot');
   assert.deepEqual(m.writes, [snapshot.thread]);
+  // resolvedBy is concretely User in the schema; a Bot fragment there is invalid.
+  for (const statement of m.statements) {
+    assert.match(statement, /resolvedBy\{login databaseId\}/);
+    assert.doesNotMatch(statement, /resolvedBy\{login \.\.\. on Bot/);
+  }
 });
 test('refuses other authors, repository, PR, head, base, drafts and closed PRs', async () => {
   for (const mutate of [t => t.comments.nodes[0].author = human, t => t.pullRequest.repository.nameWithOwner = 'other/Ein',

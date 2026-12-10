@@ -291,6 +291,40 @@ test("jobs drop-reply retires only a rejected reply and keeps its reason visible
     .toEqual({ status: "held", text: null, terminal: 1 });
 });
 
+test("a held reply without a refusal record is released only after the operator confirms it was not posted", async () => {
+  // A reply held before refusals were recorded, or after an inconclusive history read, keeps rejected = 0.
+  enqueue(1);
+  state.jobs.answer(1, 0, "private legacy reply");
+  const held = holdOutgoing();
+  enqueue(2);
+  state.jobs.answer(2, 0, "later reply");
+  expect(state.jobs.claimDelivery(Date.now())).toBeNull();
+
+  const shown = (await jobs("show", 1)).output;
+  expect(shown).toContain("jobs resend-reply 1 --not-posted");
+  expect(shown).toContain("jobs drop-reply 1 --not-posted");
+  expect((await jobs("resend-reply", 1)).code).toBe(1);
+  expect((await jobs("resend-reply", 1, "--posted")).code).toBe(1);
+  expect(state.jobs.claimDelivery(Date.now())).toBeNull();
+
+  expect((await jobs("resend-reply", 1, "--not-posted")).code).toBe(0);
+  expect((await jobs("resend-reply", 1, "--not-posted")).code).toBe(1);
+  expect(state.jobs.claimDelivery(Date.now())).toMatchObject({ id: held.id, mode: "send", text: "private legacy reply" });
+});
+
+test("--not-posted never releases a reply whose posting is still being checked", async () => {
+  enqueue(1);
+  state.jobs.answer(1, 0, "private reply");
+  const item = state.jobs.claimDelivery(Date.now());
+  if (!item) throw new Error("Expected a queued reply");
+  state.jobs.settleDelivery(item.id, { kind: "uncertain", at: 0, cursor: "old-page" });
+  expect((await jobs("drop-reply", 1, "--not-posted")).code).toBe(1);
+  expect((await jobs("resend-reply", 1, "--not-posted")).code).toBe(1);
+  using db = new Database(join(dir, config.stateFile), { readonly: true });
+  expect(db.query("SELECT status, terminal FROM slack_deliveries WHERE id = ?").get(item.id))
+    .toEqual({ status: "uncertain", terminal: 0 });
+});
+
 test("a throttled recheck waits for the persisted read limit, then resumes on the interrupted page", async () => {
   enqueue(1);
   state.jobs.answer(1, 0, "private reply");

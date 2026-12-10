@@ -10,7 +10,7 @@ import { redactCredentials } from "../redaction";
 import { checkReceiverIdentity, hasPrivateStateFile, StateError } from "../state-file";
 
 const usage = `사용법: ${einCommand} jobs | jobs show|recheck <작업 번호> | jobs drop|resend <작업 번호> <시도> --pane-cleared
-  | jobs resend-reply|drop-reply <작업 번호>`;
+  | jobs resend-reply|drop-reply <작업 번호> [--not-posted]`;
 const rejectedReplyCommands = ["resend-reply", "drop-reply"];
 const positiveId = (value?: string) => value && /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
 const recentLimit = 20;
@@ -123,7 +123,9 @@ function details(job: InspectedJob): string {
   } else if (delivery?.status === "held") {
     lines.push(`보류 사유: ${delivery.reason ?? "기록 없음"}`,
       "확인할 곳: 위 Slack 대화에서 실제 게시 여부와 봇의 채널 접근 및 기록 조회 권한을 확인하세요.");
-    if (!delivery.terminal) lines.push(`게시 기록 재확인: ${einCommand} jobs recheck ${job.id}`);
+    if (!delivery.terminal) lines.push(`게시 기록 재확인: ${einCommand} jobs recheck ${job.id}`,
+      `Slack에 게시되지 않은 것을 직접 확인했다면 재전송: ${einCommand} jobs resend-reply ${job.id} --not-posted`,
+      `또는 폐기: ${einCommand} jobs drop-reply ${job.id} --not-posted`);
   } else if (job.status === "waiting" && delivery?.status === "sent") {
     lines.push("확인할 곳: 위 Slack 대화에 도착한 질문에 답하세요.");
   }
@@ -141,11 +143,13 @@ function rejectedReplyDetails(id: number, delivery: Delivery): string[] {
     `답장 폐기: ${einCommand} jobs drop-reply ${id}`];
 }
 
-function settleRejectedReply(db: Database, job: InspectedJob, command: string): void {
+function settleRejectedReply(db: Database, job: InspectedJob, command: string, notPosted: boolean): void {
   const delivery = job.delivery;
-  const changed = delivery !== null && delivery.rejected === 1 &&
-    (command === "resend-reply" ? resendRejectedDelivery(db, delivery.id) : dropRejectedDelivery(db, delivery.id));
-  if (!changed) throw new SetupError(`작업 #${job.id}에 Slack이 게시를 거부한 답장이 없습니다.`);
+  const changed = delivery !== null && (delivery.rejected === 1 || notPosted) &&
+    (command === "resend-reply" ? resendRejectedDelivery(db, delivery.id, notPosted) : dropRejectedDelivery(db, delivery.id, notPosted));
+  if (!changed) throw new SetupError(notPosted
+    ? `작업 #${job.id}에 보류된 Slack 전송이 없습니다. 게시 확인 중인 전송은 처리하지 않습니다.`
+    : `작업 #${job.id}에 Slack이 게시를 거부한 답장이 없습니다. 게시되지 않은 것을 확인한 보류 전송은 --not-posted를 붙이세요.`);
   console.log(command === "resend-reply" ? "수신기가 같은 답장을 다시 전송합니다." : "답장을 폐기했습니다.");
 }
 
@@ -162,11 +166,13 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
   const recover = command === "drop" || command === "resend";
   const recheck = command === "recheck";
   const rejectedReply = rejectedReplyCommands.includes(command ?? "");
+  const notPosted = rejectedReply && attemptText === "--not-posted";
   const id = positiveId(value);
   const attempt = positiveId(attemptText);
   if (args.length) {
     if (!id || (recover ? args.length !== 4 || !attempt || confirmation !== "--pane-cleared" :
-      (command !== "show" && !recheck && !rejectedReply) || args.length !== 2)) throw new SetupError(usage);
+      rejectedReply ? args.length !== (notPosted ? 3 : 2) :
+      (command !== "show" && !recheck) || args.length !== 2)) throw new SetupError(usage);
   }
   const config = loadConfig(configPath);
   try {
@@ -178,7 +184,7 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
       let [job] = jobs;
       if (!job) throw new SetupError(`작업 #${id} 정보를 찾을 수 없습니다.`);
       if (rejectedReply && db && command) {
-        settleRejectedReply(db, job, command);
+        settleRejectedReply(db, job, command, notPosted);
         [job] = readJobs(db, config, id);
         if (!job) throw new StateError(`작업 #${id} 정보를 찾을 수 없습니다.`);
       } else if (recover && db && attempt) {

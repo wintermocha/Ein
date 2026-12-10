@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { einCommand } from "../cli-invocation";
 import { loadConfig, SetupError, type Config } from "../config";
+import { heldBeforeInput } from "./dispatch";
 import { jobDeliveryId, type Job } from "./job-schema";
 import { recheckHeldDelivery } from "./job-recheck";
 import { hasDeliveryTerminal } from "../slack/delivery-store";
@@ -9,8 +10,10 @@ import { JobCorrections } from "./job-corrections";
 import { redactCredentials } from "../redaction";
 import { checkReceiverIdentity, hasPrivateStateFile, StateError } from "../state-file";
 
-const usage = `사용법: ${einCommand} jobs | jobs show|recheck <작업 번호> | jobs drop|resend <작업 번호> <시도> --pane-cleared`;
+const usage = `사용법: ${einCommand} jobs | jobs show|recheck <작업 번호> | jobs drop|resend <작업 번호> <시도> --pane-cleared | jobs drop|rerun <작업 번호> <시도> --checked`;
 const positiveId = (value?: string) => value && /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
+// A job held before its first claim is still at attempt 0.
+const attemptNumber = (value?: string) => value === "0" ? 0 : positiveId(value);
 const recentLimit = 20;
 const canResend = "s.runner = 'omo' AND s.nativeId IS NOT NULL AND s.paneId IS NOT NULL";
 
@@ -113,6 +116,12 @@ function details(job: InspectedJob): string {
       `폐기: ${einCommand} jobs drop ${job.id} ${job.attempt} --pane-cleared`,
       job.canResend ? `새 시도로 재전송: ${einCommand} jobs resend ${job.id} ${job.attempt} --pane-cleared` :
         "원래 pane과 native 세션에 입력을 묶을 수 없어 재전송하지 않습니다.");
+    else lines.push(heldBeforeInput(job)
+      ? "에이전트에 입력하기 전에 보류됐습니다. 원인을 해결한 뒤 재실행해도 같은 요청이 두 번 실행되지 않습니다."
+      : "원래 시도가 에이전트에 입력됐을 수 있습니다. pane과 결과 파일에서 실행 여부를 확인하고, 이미 처리됐다면 재실행하지 말고 폐기하세요.",
+      "같은 대화의 다음 요청은 이 작업을 폐기하거나 재실행할 때까지 기다립니다.",
+      `폐기: ${einCommand} jobs drop ${job.id} ${job.attempt} --checked`,
+      `원인 해결 후 새 시도로 재실행: ${einCommand} jobs rerun ${job.id} ${job.attempt} --checked`);
   } else if (delivery?.status === "held") {
     lines.push(`보류 사유: ${delivery.reason ?? "기록 없음"}`,
       "확인할 곳: 위 Slack 대화에서 실제 게시 여부와 봇의 채널 접근 및 기록 조회 권한을 확인하세요.");
@@ -133,12 +142,15 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
     return;
   }
   const [command, value, attemptText, confirmation] = args;
-  const recover = command === "drop" || command === "resend";
+  const recover = command === "drop" || command === "resend" || command === "rerun";
+  // --pane-cleared confirms a DELIVERY-AMBIGUOUS pane; --checked confirms any other hold's cause.
+  const ambiguous = confirmation === "--pane-cleared";
   const recheck = command === "recheck";
   const id = positiveId(value);
-  const attempt = positiveId(attemptText);
+  const attempt = attemptNumber(attemptText);
   if (args.length) {
-    if (!id || (recover ? args.length !== 4 || !attempt || confirmation !== "--pane-cleared" :
+    if (!id || (recover ? args.length !== 4 || attempt === undefined ||
+      (ambiguous ? command === "rerun" || !attempt : confirmation !== "--checked" || command === "resend") :
       (command !== "show" && !recheck) || args.length !== 2)) throw new SetupError(usage);
   }
   const config = loadConfig(configPath);
@@ -150,7 +162,30 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
     if (id !== undefined) {
       let [job] = jobs;
       if (!job) throw new SetupError(`작업 #${id} 정보를 찾을 수 없습니다.`);
-      if (recover && db && attempt) {
+      if (recover && db && attempt !== undefined && !ambiguous) {
+        if (job.status === "held" && job.reason === "DELIVERY-AMBIGUOUS") {
+          throw new SetupError("DELIVERY-AMBIGUOUS 보류는 pane을 확인한 뒤 --pane-cleared로 처리하세요.");
+        }
+        // Same stage and session; a rerun is a new attempt with its own durable reservation.
+        const rerun = command === "rerun";
+        db.transaction(() => {
+          const changed = db.query<{ key: string; stage: string }, [number, number, number, number, number, number]>(`UPDATE jobs
+          SET status = CASE WHEN ? = 0 THEN 'done' WHEN stage = 'new' THEN 'queued' ELSE 'active' END,
+            reason = NULL, attempt = attempt + ?,
+            question = CASE WHEN ? = 0 THEN question END, questionDelivery = CASE WHEN ? = 0 THEN questionDelivery END
+          WHERE id = ? AND attempt = ? AND status = 'held' AND reason IS NOT 'DELIVERY-AMBIGUOUS' RETURNING key, stage`)
+            .get(Number(rerun), Number(rerun), Number(rerun), Number(rerun), id, attempt);
+          if (!changed) throw new SetupError("해당 보류 시도를 찾을 수 없습니다. 작업 번호와 시도를 확인하세요.");
+          if (!rerun) new JobCorrections(db, () => undefined).finishJob(id, attempt);
+          transitionProgress(db, "job:" + changed.key, !rerun ? { phase: "completed", detail: "운영자 폐기" } :
+            { phase: changed.stage === "new" ? "received" : "running" });
+        }).immediate();
+        [job] = readJobs(db, config, id);
+        if (!job) throw new StateError(`작업 #${id} 정보를 찾을 수 없습니다.`);
+      } else if (recover && db && attempt) {
+        if (job.status === "held" && job.reason !== "DELIVERY-AMBIGUOUS") {
+          throw new SetupError("DELIVERY-AMBIGUOUS 보류가 아닙니다. 보류 원인을 확인한 뒤 --checked로 처리하세요.");
+        }
         // Keep the routing stage and session pinned. A new attempt gets a distinct durable reservation.
         const resend = command === "resend";
         db.transaction(() => {

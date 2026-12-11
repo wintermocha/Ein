@@ -150,7 +150,7 @@ EIN_CONFIG=examples/config.json bun run ein check
 EIN_CONFIG=examples/config.json bun run ein replay < examples/events.jsonl
 ```
 
-`check` 명령이 `Ein config OK (offline).`을 출력하면 설정을 정상적으로 읽은 것입니다. `replay`는 예제 이벤트 5건을 읽어 봇 멘션(`mention`), 같은 스레드의 후속 질문(`own-thread`), 답글에 달린 이모지 반응(`reaction`)을 한 줄씩 출력합니다. 배포본으로 설치한 경우에는 압축을 푼 폴더에서 `bun run ein` 대신 `ein`을 입력해 실행할 수 있습니다.
+`check` 명령이 `Ein 설정을 확인했습니다 (오프라인).`을 출력하면 설정을 정상적으로 읽은 것입니다. `replay`는 예제 이벤트 5건을 읽어 봇 멘션(`mention`), 같은 스레드의 후속 질문(`own-thread`), 답글에 달린 이모지 반응(`reaction`)을 한 줄씩 출력합니다. 배포본으로 설치한 경우에는 압축을 푼 폴더에서 `bun run ein` 대신 `ein`을 입력해 실행할 수 있습니다.
 
 ## 내 Slack에 연결하기
 

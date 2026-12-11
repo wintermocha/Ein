@@ -217,7 +217,7 @@ bun run typecheck
 
 원본 Linux 샘플과 Ein에 통합한 macOS 버전의 검증 결과는 [VALIDATION.md](VALIDATION.md)에 기록했습니다.
 
-pane 전송은 macOS/native Linux의 idle/done interactive Claude/Codex/agy/OpenCode를 대상으로 합니다. 시작 시 대상·routing을 고정하고 전송 직전 pane/session/foreground process를 재검사합니다. 일반 shell, OMO observer, headless/RPC pane은 제외합니다. OMO는 기존 RPC bridge에 연결해야 합니다. CLI에는 원자적 대상 확인+write가 없어 검사와 쓰기 사이의 변경 가능성을 완전히 제거하지 못합니다. 전송 오류 후 자동 재시도하지 않으므로 일부 입력 여부를 확인하세요.
+pane 전송은 macOS/native Linux의 idle/done interactive Claude/Codex/agy/OpenCode를 대상으로 합니다. 시작 시 대상·routing을 고정하고 전송 직전 pane/session/foreground process를 재검사합니다. 일반 shell, headless/RPC pane은 제외합니다. CLI에는 원자적 대상 확인+write가 없어 검사와 쓰기 사이의 변경 가능성을 완전히 제거하지 못합니다. 전송 오류 후 자동 재시도하지 않으므로 일부 입력 여부를 확인하세요.
 
 파일 제한은 25,000,000 bytes(Gemini 14,000,000), preview 텍스트 64 KiB, pane 전달 16 KiB입니다. 임시 녹음/cleanup 폴더는 일반 완료·오류·취소 후 정리합니다. 외부 CLI의 기록·캐시, 강제 종료/전원 중단 때의 정리까지 보장하지 않습니다.
 

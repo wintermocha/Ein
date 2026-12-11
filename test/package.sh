@@ -208,7 +208,30 @@ grep -q 'm-local-port' same-project.json
 if grep -q 'm-local-port' other-project.json; then exit 1; fi
 printf 'local edits\n' >> "$EIN_HOME/adapters/codex/hooks.example.json"
 sh "$archive/install.sh"
-grep -q 'local edits' "$EIN_HOME"/backups/*/adapters/codex/hooks.example.json
+set -- "$EIN_HOME"/backups/*
+test "$#" = 1
+first_backup=$1
+grep -qx 'local edits' "$first_backup/adapters/codex/hooks.example.json"
+cmp "$archive/adapters/codex/hooks.example.json" "$EIN_HOME/adapters/codex/hooks.example.json"
+
+# A second successful update must retain its own replaced files, not the first update's.
+mkdir "$EIN_HOME/backups/USER1234"
+cp -R "$first_backup" "$scratch/outside-backup"
+ln -s "$scratch/outside-backup" "$EIN_HOME/backups/LINK1234"
+printf 'newest local edits\n' >> "$EIN_HOME/adapters/codex/hooks.example.json"
+sh "$archive/install.sh"
+test -L "$EIN_HOME/backups/LINK1234"
+grep -qx 'local edits' "$scratch/outside-backup/adapters/codex/hooks.example.json"
+rmdir "$EIN_HOME/backups/USER1234"
+rm "$EIN_HOME/backups/LINK1234"
+set -- "$EIN_HOME"/backups/*
+if [ "$#" != 1 ]; then
+  printf 'Expected one backup after two successful updates; found %s.\n' "$#" >&2
+  exit 1
+fi
+newest_backup=$1
+test "$newest_backup" != "$first_backup"
+grep -qx 'newest local edits' "$newest_backup/adapters/codex/hooks.example.json"
 cmp "$archive/adapters/codex/hooks.example.json" "$EIN_HOME/adapters/codex/hooks.example.json"
 # Force a failed rename after the executable has already been upgraded.
 printf '#!/bin/sh\necho previous-version\n' > previous-ein
@@ -230,6 +253,7 @@ cmp previous-tag "$EIN_HOME/release-tag"
 cmp previous-ein "$EIN_HOME/bin/ein"
 grep -q 'modified hook' "$EIN_HOME/adapters/codex/hooks.example.json"
 grep -qx prior-voice-release "$EIN_HOME/$voice/VALIDATION.md"
+grep -qx 'newest local edits' "$newest_backup/adapters/codex/hooks.example.json"
 cmp personal-voice.json "$voice_config"
 test ! -e "$EIN_HOME/.install.lock"
 printf 'tamper test\n' >> "$archive/release-tag"

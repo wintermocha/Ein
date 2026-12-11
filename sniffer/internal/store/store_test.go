@@ -17,7 +17,7 @@ import (
 func fixtureMemory(id, scope string) model.Memory {
 	return model.Memory{SchemaVersion: 1, ID: id, ScopeID: scope, Description: "가상의 결제 재시도 설정", Key: "payments.retry", Aliases: []string{"idempotency", "멱등성"}, Body: "같은 결제 요청은 같은 멱등 키로 재시도한다.\n로컬 지연은 150 ms다."}
 }
-func newStore(t *testing.T) *Store {
+func newStore(t testing.TB) *Store {
 	t.Helper()
 	d := t.TempDir()
 	s := New(filepath.Join(d, "store"), filepath.Join(d, "state"))
@@ -49,7 +49,7 @@ func snapshot(t *testing.T, s *Store) model.Snapshot {
 	}
 	return snap
 }
-func gitTest(t *testing.T, s *Store, args ...string) string {
+func gitTest(t testing.TB, s *Store, args ...string) string {
 	t.Helper()
 	out, err := s.git(context.Background(), nil, nil, args...)
 	if err != nil {

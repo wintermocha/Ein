@@ -113,6 +113,8 @@ switch (command) {
   default: throw Error("Unexpected command: " + command);
 }
 if (command !== "api snapshot") writeFileSync(state, JSON.stringify(data));
+// Signal only after the state above is fully written, so a reader never sees a partial record.
+if (command === "pane run") writeFileSync(state + ".pane-run", "");
 if (result) console.log(JSON.stringify({ result }));
 `;
 
@@ -248,13 +250,26 @@ test.each([
   const file = join(dir, label + ".jsonl");
   writeFileSync(file, JSON.stringify({ type: "session", id: nativeId, cwd: ref.cwd }) + "\n");
 
-  await expect(adapter("installation-a", { expectedNamespace: brand })
-    .ensure(ref, AbortSignal.timeout(500), nop)).rejects.toThrow();
+  // Cancel once the fake herdr signals the recorded resume command, not after a fixed delay that load can outrun.
+  const stop = new AbortController();
+  const stallGuard = AbortSignal.timeout(15_000);
+  let settled = false;
+  const outcome = adapter("installation-a", { expectedNamespace: brand })
+    .ensure(ref, AbortSignal.any([stop.signal, stallGuard]), nop)
+    .then(() => { settled = true; return "resolved"; }, (error: unknown) => { settled = true; return error; });
+  const ran = dataFile + ".pane-run";
+  for (let i = 0; i < 1500 && !existsSync(ran) && !settled; i++) await Bun.sleep(10);
+  expect(settled).toBe(false);
+  expect(existsSync(ran)).toBe(true);
+  stop.abort();
+  // Only the manual cancel may end it: another failure is not an AbortError, and the stall guard never fired.
+  expect(await outcome).toMatchObject({ name: "AbortError" });
+  expect(stallGuard.aborted).toBe(false);
 
   const command = load().paneRuns[0];
   expect(command).toContain(file);
   expect(command).toContain(join("/tmp", `${brand}-rpc-${process.getuid?.()}`));
-});
+}, 20_000);
 
 test.each(["codex", "claude"] as const)("%s resumes the exact saved native conversation after its pane disappears", async kind => {
   const ref = reservation(kind);

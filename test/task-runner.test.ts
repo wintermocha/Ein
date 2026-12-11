@@ -116,7 +116,9 @@ test.each(["SIGKILL", "SIGHUP"] as const)("an orchestrate worker's group dies wi
   const dbPath = join(root, "state.sqlite");
   for (const directory of [bin, folder]) mkdirSync(directory);
   // The fake worker records its PID, which is also its group ID, then runs until something kills the group.
-  writeFileSync(join(bin, "claude"), `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile + ".tmp")}\nmv ${JSON.stringify(pidFile + ".tmp")} ${JSON.stringify(pidFile)}\nexec /bin/sleep 600\n`, { mode: 0o700 });
+  // The test never owns this grandchild, so it never signals the saved PGID: a failed guard leaves only a
+  // worker that ends itself well after the exit check below and the test timeout.
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile + ".tmp")}\nmv ${JSON.stringify(pidFile + ".tmp")} ${JSON.stringify(pidFile)}\nexec /bin/sleep 30\n`, { mode: 0o700 });
   const script = join(root, "receiver.ts");
   const source = (name: string) => JSON.stringify(join(import.meta.dir, "../src/orchestrator", name));
   writeFileSync(script, `
@@ -136,11 +138,10 @@ await new TaskRunner(queue.verification, ${JSON.stringify({ ...config, projects:
   const receiver = Bun.spawn([process.execPath, "--no-env-file", script], {
     cwd: root, env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, EIN_HOME: join(root, "ein") }, stdout: "ignore", stderr: "ignore",
   });
-  let group = 0;
   try {
     const started = performance.now() + 5000;
     while (!existsSync(pidFile) && receiver.exitCode === null && performance.now() < started) await Bun.sleep(20);
-    group = Number(readFileSync(pidFile, "utf8"));
+    const group = Number(readFileSync(pidFile, "utf8"));
     expect(group).toBeGreaterThan(1);
     receiver.kill(signal);
     await receiver.exited;
@@ -156,12 +157,9 @@ await new TaskRunner(queue.verification, ${JSON.stringify({ ...config, projects:
     expect(await queue.verification.handOverInterrupted(interrupted[0]!, AbortSignal.timeout(5000))).toBe(true);
     expect(queue.get(1)?.stage).toBe("verification-review");
   } finally {
+    // Only the receiver handle is ours. Killing it hands any live worker group to its guard.
     receiver.kill("SIGKILL");
     await receiver.exited;
-    if (group > 1) {
-      try { process.kill(-group, "SIGKILL"); }
-      catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error; }
-    }
     rmSync(root, { recursive: true, force: true });
   }
 }, 15_000);

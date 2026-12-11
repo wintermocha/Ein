@@ -269,7 +269,8 @@ test("restart hands an interrupted task over only after its recorded worker grou
     expect(interrupted).toEqual([{ id: task.id, attempt: 1, processGroup: group }]);
     expect(queue.get(job!.id)?.stage).toBe("verification");
     const handover = queue.verification.handOverInterrupted(interrupted[0]!, AbortSignal.timeout(5000));
-    process.kill(-group, "SIGKILL");
+    // The sleep is the group's only member, and this handle cannot signal it once it has been reaped.
+    worker.kill("SIGKILL");
     expect(await handover).toBe(true);
     const review = queue.get(job!.id)!;
     expect(review.stage).toBe("verification-review");

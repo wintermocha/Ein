@@ -17,7 +17,7 @@ let checkout: string;
 const keys = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const publicPem = keys.publicKey.export({ format: "pem", type: "spki" });
 const readme = readFileSync("README.md", "utf8");
-const firstInstall = readme.split("## Mac에 설치하기\n")[1]?.match(/```sh\n([\s\S]*?)\n```/)?.[1];
+const firstInstall = readme.split("### 공개 키를 별도로 확인하는 수동 설치\n")[1]?.match(/```sh\n([\s\S]*?)\n```/)?.[1];
 if (!firstInstall) throw new Error("Missing README install command");
 
 beforeAll(() => {

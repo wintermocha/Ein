@@ -1,0 +1,30 @@
+{
+  "name": "@wintermocha/ein",
+  "version": "0.1.0",
+  "description": "Signed installer for Ein on macOS",
+  "homepage": "https://github.com/wintermocha/Ein",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wintermocha/Ein.git"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "bin": {
+    "ein": "ein.sh"
+  },
+  "scripts": {
+    "postinstall": "/bin/bash ./bootstrap-install.sh"
+  },
+  "files": [
+    "ein.sh",
+    "bootstrap-install.sh"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

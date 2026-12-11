@@ -29,9 +29,15 @@ function ownerRunning(pid: number) {
   }
 }
 
-function verificationPhase(path: string, id: string) {
+/**
+ * Receivers clear processGroup only after confirming that the worker group exited, so a recorded group is still
+ * unconfirmed. A ledger without the column predates process-group tracking and records no groups.
+ */
+function verificationTask(path: string, id: string) {
   using db = new Database(path, { readonly: true, strict: true });
-  return db.query<{ phase: string }, [string]>("SELECT phase FROM verified_tasks WHERE id = ?").get(id)?.phase;
+  const tracked = db.query<{ name: string }, []>("PRAGMA table_info(verified_tasks)").all().some(column => column.name === "processGroup");
+  return db.query<{ phase: string; unconfirmedGroup: number }, [string]>(
+    `SELECT phase, ${tracked ? "processGroup IS NOT NULL" : "0"} AS unconfirmedGroup FROM verified_tasks WHERE id = ?`).get(id) ?? undefined;
 }
 
 const endedPhases = new Set(["approved", "escalated", "cancelled"]);
@@ -40,12 +46,12 @@ const endedPhases = new Set(["approved", "escalated", "cancelled"]);
  * A worktree created before owner records has no pid or ledger path. Its verification task, if any, lives in the
  * configured receiver state; a missing state file or table means no verification task was ever recorded there.
  */
-async function legacyPhase(id: string) {
+async function legacyTask(id: string) {
   const path = worktreeConfig()?.stateFile ?? pathFrom(process.cwd(), defaultStateFile);
   if (!await lstat(path).catch(error => { if (!missingFile(error)) throw error; })) return undefined;
   using db = new Database(path, { readonly: true, strict: true });
   if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'verified_tasks'").get()) return undefined;
-  return verificationPhase(path, id);
+  return verificationTask(path, id);
 }
 
 /**
@@ -75,26 +81,31 @@ async function cleanOne(root: string, { id, cutoff, force, confirmed, signal }: 
   if (await realpath(cwd) !== cwd) return "격리 worktree 경로가 변경됐습니다.";
 
   let phase: string | undefined, owner: z.infer<typeof ownerRecord> | undefined;
+  let task: ReturnType<typeof verificationTask>;
   if (info) {
     owner = ownerRecord.parse(JSON.parse(await readFile(recordPath, { encoding: "utf8", signal })));
-    phase = owner.ledger ? verificationPhase(owner.ledger, id) : undefined;
+    task = owner.ledger ? verificationTask(owner.ledger, id) : undefined;
+    phase = task?.phase;
     if (owner.ledger !== undefined) {
       if (!endedPhases.has(phase ?? "")) return "검수 작업이 끝났는지 확인할 수 없습니다.";
     } else if (ownerRunning(owner.pid)) return "소유 프로세스가 실행 중입니다.";
   } else {
-    const ledger = await legacyPhase(id).then(value => ({ value }), error => {
+    const ledger = await legacyTask(id).then(value => ({ value }), error => {
       signal.throwIfAborted();
       if (!(error instanceof Error)) throw error;
       return undefined;
     });
     if (!ledger) return "검수 원장을 읽을 수 없어 작업이 끝났는지 확인할 수 없습니다.";
-    phase = ledger.value;
+    task = ledger.value;
+    phase = task?.phase;
     // Only the ledger or the owner's explicit confirmation proves that a legacy worker ended.
     if (phase === undefined) {
       if (!confirmed) return `작업이 끝났는지 확인할 근거가 없습니다. 종료를 직접 확인했다면 ${einCommand} task clean ${id} --confirm-ended로 정리하세요.`;
     } else if (confirmed) return "검수 원장에 기록된 작업은 원장 상태로 판단하므로 --confirm-ended를 쓸 수 없습니다.";
     else if (!endedPhases.has(phase)) return "검수 작업이 끝났는지 확인할 수 없습니다.";
   }
+  // Older attached recovery could end a task while its worker group's exit was never confirmed.
+  if (task?.unconfirmedGroup) return "검수 작업자 프로세스 그룹의 종료가 확인되지 않았습니다.";
   const preserved = await lstat(cwd + ".preserved").catch(error => { if (!missingFile(error)) throw error; });
   if (!force && (preserved || phase === "cancelled")) return "취소 후 보존한 작업입니다.";
 

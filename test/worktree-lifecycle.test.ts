@@ -212,10 +212,14 @@ test("task clean removes aged abandoned and merged worktrees but preserves recen
   expect(existsSync(repo.tree(dirty))).toBe(false);
 });
 
-function verificationLedger(path: string, rows: Record<string, string>) {
+/** Without `groups` the ledger predates process-group tracking and has no processGroup column. */
+function verificationLedger(path: string, rows: Record<string, string>, groups?: Record<string, number>) {
   using ledger = new Database(path);
-  ledger.exec("CREATE TABLE verified_tasks (id TEXT PRIMARY KEY, phase TEXT NOT NULL)");
-  for (const [id, phase] of Object.entries(rows)) ledger.query("INSERT INTO verified_tasks VALUES (?, ?)").run(id, phase);
+  ledger.exec(`CREATE TABLE verified_tasks (id TEXT PRIMARY KEY, phase TEXT NOT NULL${groups ? ", processGroup INTEGER" : ""})`);
+  for (const [id, phase] of Object.entries(rows)) {
+    if (groups) ledger.query("INSERT INTO verified_tasks VALUES (?, ?, ?)").run(id, phase, groups[id] ?? null);
+    else ledger.query("INSERT INTO verified_tasks VALUES (?, ?)").run(id, phase);
+  }
 }
 
 const commitIn = (repo: ReturnType<typeof repository>, id: string) => {
@@ -253,6 +257,29 @@ test("batch task clean removes legacy worktrees only when the ledger proves they
   expect(cleanup.err).toContain(`작업 ${dirty} 보존: 커밋하지 않은 변경이 있습니다.`);
   expect(cleanup.err).toContain(`작업 ${recent} 보존: 정리 유예 기간이 지나지 않았습니다.`);
   expect(repo.git(["branch", "--list", "codex/ein-task-" + approved])).toContain(approved);
+});
+
+test("task clean preserves ended ledger tasks whose recorded worker group exit is unconfirmed", async () => {
+  using repo = repository();
+  repo.settings({});
+  const ids = await Promise.all(Array.from({ length: 4 }, () => repo.add()));
+  const [legacyGrouped, legacyClear, ownedGrouped, ownedClear] = ids;
+  if (!legacyGrouped || !legacyClear || !ownedGrouped || !ownedClear) throw new Error("Fixture did not create four worktrees.");
+  verificationLedger(repo.stateFile, Object.fromEntries(ids.map(id => [id, "escalated"])),
+    { [legacyGrouped]: 4242, [ownedGrouped]: 4343 });
+  for (const id of [ownedGrouped, ownedClear]) {
+    const record = repo.tree(id) + ".owner";
+    writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, "utf8")), ledger: repo.stateFile }));
+    repo.age(id, 8);
+  }
+  for (const id of [legacyGrouped, legacyClear]) repo.legacy(id, 8);
+
+  const cleanup = await repo.ein(["task", "clean"]);
+
+  expect(cleanup.code, cleanup.err).toBe(0);
+  expect(ids.filter(id => existsSync(repo.tree(id!)))).toEqual([legacyGrouped, ownedGrouped]);
+  for (const id of [legacyGrouped, ownedGrouped])
+    expect(cleanup.err).toContain(`작업 ${id} 보존: 검수 작업자 프로세스 그룹의 종료가 확인되지 않았습니다.`);
 });
 
 test("task clean ID --confirm-ended removes a legacy worktree without a ledger row only when every other condition holds", async () => {

@@ -54,15 +54,15 @@ orchestrate는 설정된 에이전트 세션을 실행하고 Slack으로 답장�
 async function withShutdown(run: (controller: AbortController) => Promise<void>) {
   const controller = new AbortController();
   const stop = () => controller.abort();
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
+  // A closed terminal (SIGHUP) is a normal shutdown too, so workers are stopped and confirmed gone.
+  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  for (const signal of signals) process.once(signal, stop);
   try {
     await run(controller);
   } catch (error) {
     if (!(controller.signal.aborted && error instanceof Error && error.name === "AbortError")) throw error;
   } finally {
-    process.off("SIGTERM", stop);
-    process.off("SIGINT", stop);
+    for (const signal of signals) process.off(signal, stop);
   }
 }
 

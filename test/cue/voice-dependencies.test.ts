@@ -85,6 +85,107 @@ test("a same-length checksum mismatch is rejected without replacing a user's exi
   expect(readFileSync(join(home, "requests"), "utf8")).toBe(requests);
 });
 
+const modelDirectory = () => join(home, "models", "whisper");
+const resumeFile = () => join(modelDirectory(), ".ein-whisper-" + pinned.sha256.slice(0, 12) + ".partial");
+// Records argv and the bytes already present in --output, then appends to them like a resumed curl.
+function resumingCurl(append: string, exitCode = 0) {
+  tool("curl", `import { appendFileSync, existsSync, readFileSync } from "node:fs";
+    const output = process.argv[process.argv.indexOf("--output") + 1];
+    const before = existsSync(output) ? readFileSync(output, "utf8") : "";
+    appendFileSync(process.env.HOME + "/requests", JSON.stringify({ argv: process.argv.slice(2), before }) + "\\n");
+    appendFileSync(output, ${JSON.stringify(append)});
+    process.exit(${exitCode});`);
+}
+const requests = () => readFileSync(join(home, "requests"), "utf8").trim().split("\n").map(line => JSON.parse(line) as { argv: string[]; before: string });
+
+test("the model download detects stalls and resumes instead of using a fixed time limit", () => {
+  resumingCurl("abc");
+  expect(run("await installWhisperModel(process.env.MODEL, pinned)").code).toBe(0);
+  const { argv } = requests()[0]!;
+  expect(argv).toContain("--speed-limit");
+  expect(argv).toContain("--speed-time");
+  expect(argv.slice(argv.indexOf("--continue-at"), argv.indexOf("--continue-at") + 2)).toEqual(["--continue-at", "-"]);
+  expect(argv).not.toContain("--max-time");
+  expect(argv).not.toContain("--retry-max-time");
+});
+
+test("a download left partial by an earlier run is resumed and then installed", () => {
+  mkdirSync(modelDirectory(), { recursive: true });
+  writeFileSync(resumeFile(), "ab");
+  resumingCurl("c");
+  const result = run("await installWhisperModel(process.env.MODEL, pinned)");
+  expect(result.code).toBe(0);
+  expect(requests().map(request => request.before)).toEqual(["ab"]);
+  expect(requests()[0]!.argv).toContain("--continue-at");
+  expect(readFileSync(model, "utf8")).toBe("abc");
+  expect(readdirSync(modelDirectory())).toEqual(["ggml-small.bin"]);
+});
+
+test("a stalled download reports how to resume, keeps its bytes and installs nothing", () => {
+  resumingCurl("ab", 28);
+  const result = run("await installWhisperModel(process.env.MODEL, pinned)");
+  expect(result.code).toBe(1);
+  expect(result.error).toContain("진행되지 않아");
+  expect(result.error).toContain("ein cue enable");
+  expect(existsSync(model)).toBe(false);
+  expect(readdirSync(modelDirectory())).toEqual([resumeFile().split("/").pop()!]);
+  expect(readFileSync(resumeFile(), "utf8")).toBe("ab");
+  // The next run continues from the kept bytes.
+  resumingCurl("c");
+  expect(run("await installWhisperModel(process.env.MODEL, pinned)").code).toBe(0);
+  expect(requests().at(-1)!.before).toBe("ab");
+  expect(readFileSync(model, "utf8")).toBe("abc");
+});
+
+// Refuses to resume a non-empty file like a server without byte-range support; otherwise appends.
+function rangeRefusingCurl() {
+  tool("curl", `import { appendFileSync, existsSync, readFileSync } from "node:fs";
+    const output = process.argv[process.argv.indexOf("--output") + 1];
+    const before = existsSync(output) ? readFileSync(output, "utf8") : "";
+    appendFileSync(process.env.HOME + "/requests", JSON.stringify({ argv: process.argv.slice(2), before }) + "\\n");
+    if (before !== "" && process.argv.includes("--continue-at")) process.exit(33);
+    appendFileSync(output, "abc");`);
+}
+
+test("a server that refuses to resume a partial makes the download start over once and still be verified", () => {
+  mkdirSync(modelDirectory(), { recursive: true });
+  writeFileSync(resumeFile(), "ab");
+  rangeRefusingCurl();
+  const result = run("await installWhisperModel(process.env.MODEL, pinned)");
+  expect(result.code).toBe(0);
+  expect(requests().map(request => request.before)).toEqual(["ab", ""]);
+  expect(readFileSync(model, "utf8")).toBe("abc");
+  expect(readdirSync(modelDirectory())).toEqual(["ggml-small.bin"]);
+});
+
+test("a range error on a fresh download is reported without a second attempt", () => {
+  tool("curl", `import { appendFileSync } from "node:fs";
+    appendFileSync(process.env.HOME + "/requests", JSON.stringify({ argv: process.argv.slice(2), before: "" }) + "\\n");
+    process.exit(33);`);
+  const result = run("await installWhisperModel(process.env.MODEL, pinned)");
+  expect(result.code).toBe(1);
+  expect(result.error).toContain("33");
+  expect(requests()).toHaveLength(1);
+  expect(existsSync(model)).toBe(false);
+  expect(readdirSync(modelDirectory())).toEqual([]);
+});
+
+test("a resumed partial that is too large or fails the checksum is removed so the next run starts clean", () => {
+  mkdirSync(modelDirectory(), { recursive: true });
+  writeFileSync(resumeFile(), "abcd");
+  resumingCurl("abc");
+  expect(run("await installWhisperModel(process.env.MODEL, pinned)").code).toBe(0);
+  expect(requests()[0]!.before).toBe("");
+  rmSync(model);
+
+  writeFileSync(resumeFile(), "ab");
+  resumingCurl("x");
+  const result = run("await installWhisperModel(process.env.MODEL, pinned)");
+  expect(result.error).toContain("SHA-256");
+  expect(requests().at(-1)!.before).toBe("ab");
+  expect(readdirSync(modelDirectory())).toEqual([]);
+});
+
 test("a model placed at the destination during download is preserved", () => {
   tool("curl", `import { writeFileSync } from "node:fs";
     writeFileSync(process.env.MODEL, "user model");

@@ -46,6 +46,14 @@ function repository() {
     const at = new Date(Date.now() - days * day);
     utimesSync(tree(id) + ".owner", at, at);
   };
+  // Simulates a worktree created before owner records existed, last touched `days` ago.
+  const legacy = (id: string, days: number) => {
+    rmSync(tree(id) + ".owner", { force: true });
+    const at = new Date(Date.now() - days * day);
+    const admin = git(["rev-parse", "--absolute-git-dir"], tree(id));
+    for (const path of [tree(id), join(admin, "HEAD"), join(admin, "index"), join(admin, "logs", "HEAD")])
+      if (existsSync(path)) utimesSync(path, at, at);
+  };
   mkdirSync(bin);
   mkdirSync(cwd);
   git(["init", "-qb", "primary"]);
@@ -69,7 +77,7 @@ if (task === "wait") {
 }
 console.log(basename(process.cwd()));
 `, { mode: 0o700 });
-  return { home, cwd, stateFile, git, tree, spawn, result, ein, settings, task, add, age,
+  return { home, cwd, stateFile, git, tree, spawn, result, ein, settings, task, add, age, legacy,
     [Symbol.dispose]: () => rmSync(home, { recursive: true, force: true }) };
 }
 
@@ -202,6 +210,52 @@ test("task clean removes aged abandoned and merged worktrees but preserves recen
   const force = await repo.ein(["task", "clean", dirty, "--force"]);
   expect(force.code, force.err).toBe(0);
   expect(existsSync(repo.tree(dirty))).toBe(false);
+});
+
+test("task clean removes legacy worktrees without an owner record only when ended, idle, clean, and merged", async () => {
+  using repo = repository();
+  repo.settings({});
+  const ids = await Promise.all(Array.from({ length: 8 }, () => repo.add()));
+  const [abandoned, merged, approved, unmerged, dirty, recent, locked, live] = ids;
+  if (!abandoned || !merged || !approved || !unmerged || !dirty || !recent || !locked || !live)
+    throw new Error("Fixture did not create eight worktrees.");
+  using ledger = new Database(repo.stateFile);
+  ledger.exec("CREATE TABLE verified_tasks (id TEXT PRIMARY KEY, phase TEXT NOT NULL)");
+  ledger.query("INSERT INTO verified_tasks VALUES (?, 'approved'), (?, 'running')").run(approved, live);
+  for (const id of [merged, unmerged]) {
+    writeFileSync(join(repo.tree(id), "source"), id);
+    repo.git(["commit", "-qam", "worker commit"], repo.tree(id));
+  }
+  repo.git(["merge", "--ff-only", "codex/ein-task-" + merged]);
+  writeFileSync(join(repo.tree(dirty), "untracked"), "keep");
+  repo.git(["worktree", "lock", repo.tree(locked)]);
+  for (const id of ids) repo.legacy(id!, id === recent ? 6 : 8);
+
+  const cleanup = await repo.ein(["task", "clean"]);
+
+  expect(cleanup.code, cleanup.err).toBe(0);
+  expect(ids.filter(id => existsSync(repo.tree(id!)))).toEqual([unmerged, dirty, recent, locked, live]);
+  expect(cleanup.err).toContain(`작업 ${unmerged} 보존: 병합되지 않은 커밋이 있습니다.`);
+  expect(cleanup.err).toContain(`작업 ${dirty} 보존: 커밋하지 않은 변경이 있습니다.`);
+  expect(cleanup.err).toContain(`작업 ${recent} 보존: 정리 유예 기간이 지나지 않았습니다.`);
+  expect(cleanup.err).toContain(`작업 ${live} 보존: 검수 작업이 끝났는지 확인할 수 없습니다.`);
+  expect(repo.git(["branch", "--list", "codex/ein-task-" + abandoned])).toContain(abandoned);
+});
+
+test("task clean keeps a legacy worktree when forced or when the ledger cannot be read", async () => {
+  using repo = repository();
+  repo.settings({});
+  const id = await repo.add();
+  repo.legacy(id, 8);
+
+  const forced = await repo.ein(["task", "clean", id, "--force"]);
+  expect(forced.code).toBe(1);
+  expect(forced.err).toContain("소유 기록이 없는 worktree는 --force로 정리하지 않습니다.");
+  writeFileSync(repo.stateFile, "not a database");
+  const unreadable = await repo.ein(["task", "clean"]);
+  expect(unreadable.code, unreadable.err).toBe(0);
+  expect(unreadable.err).toContain(`작업 ${id} 보존: 검수 원장을 읽을 수 없어 작업이 끝났는지 확인할 수 없습니다.`);
+  expect(existsSync(repo.tree(id))).toBe(true);
 });
 
 test("cancellation preserves a clean worktree even after the configured grace period", async () => {

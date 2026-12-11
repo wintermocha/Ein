@@ -137,6 +137,39 @@ test("a stalled download reports how to resume, keeps its bytes and installs not
   expect(readFileSync(model, "utf8")).toBe("abc");
 });
 
+// Refuses to resume a non-empty file like a server without byte-range support; otherwise appends.
+function rangeRefusingCurl() {
+  tool("curl", `import { appendFileSync, existsSync, readFileSync } from "node:fs";
+    const output = process.argv[process.argv.indexOf("--output") + 1];
+    const before = existsSync(output) ? readFileSync(output, "utf8") : "";
+    appendFileSync(process.env.HOME + "/requests", JSON.stringify({ argv: process.argv.slice(2), before }) + "\\n");
+    if (before !== "" && process.argv.includes("--continue-at")) process.exit(33);
+    appendFileSync(output, "abc");`);
+}
+
+test("a server that refuses to resume a partial makes the download start over once and still be verified", () => {
+  mkdirSync(modelDirectory(), { recursive: true });
+  writeFileSync(resumeFile(), "ab");
+  rangeRefusingCurl();
+  const result = run("await installWhisperModel(process.env.MODEL, pinned)");
+  expect(result.code).toBe(0);
+  expect(requests().map(request => request.before)).toEqual(["ab", ""]);
+  expect(readFileSync(model, "utf8")).toBe("abc");
+  expect(readdirSync(modelDirectory())).toEqual(["ggml-small.bin"]);
+});
+
+test("a range error on a fresh download is reported without a second attempt", () => {
+  tool("curl", `import { appendFileSync } from "node:fs";
+    appendFileSync(process.env.HOME + "/requests", JSON.stringify({ argv: process.argv.slice(2), before: "" }) + "\\n");
+    process.exit(33);`);
+  const result = run("await installWhisperModel(process.env.MODEL, pinned)");
+  expect(result.code).toBe(1);
+  expect(result.error).toContain("33");
+  expect(requests()).toHaveLength(1);
+  expect(existsSync(model)).toBe(false);
+  expect(readdirSync(modelDirectory())).toEqual([]);
+});
+
 test("a resumed partial that is too large or fails the checksum is removed so the next run starts clean", () => {
   mkdirSync(modelDirectory(), { recursive: true });
   writeFileSync(resumeFile(), "abcd");

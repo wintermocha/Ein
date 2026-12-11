@@ -212,21 +212,31 @@ test("task clean removes aged abandoned and merged worktrees but preserves recen
   expect(existsSync(repo.tree(dirty))).toBe(false);
 });
 
-test("task clean removes legacy worktrees without an owner record only when ended, idle, clean, and merged", async () => {
+function verificationLedger(path: string, rows: Record<string, string>) {
+  using ledger = new Database(path);
+  ledger.exec("CREATE TABLE verified_tasks (id TEXT PRIMARY KEY, phase TEXT NOT NULL)");
+  for (const [id, phase] of Object.entries(rows)) ledger.query("INSERT INTO verified_tasks VALUES (?, ?)").run(id, phase);
+}
+
+const commitIn = (repo: ReturnType<typeof repository>, id: string) => {
+  writeFileSync(join(repo.tree(id), "source"), id);
+  repo.git(["commit", "-qam", "worker commit"], repo.tree(id));
+};
+
+test("batch task clean removes legacy worktrees only when the ledger proves they ended and every other condition holds", async () => {
   using repo = repository();
   repo.settings({});
-  const ids = await Promise.all(Array.from({ length: 8 }, () => repo.add()));
-  const [abandoned, merged, approved, unmerged, dirty, recent, locked, live] = ids;
-  if (!abandoned || !merged || !approved || !unmerged || !dirty || !recent || !locked || !live)
-    throw new Error("Fixture did not create eight worktrees.");
-  using ledger = new Database(repo.stateFile);
-  ledger.exec("CREATE TABLE verified_tasks (id TEXT PRIMARY KEY, phase TEXT NOT NULL)");
-  ledger.query("INSERT INTO verified_tasks VALUES (?, 'approved'), (?, 'running')").run(approved, live);
-  for (const id of [merged, unmerged]) {
-    writeFileSync(join(repo.tree(id), "source"), id);
-    repo.git(["commit", "-qam", "worker commit"], repo.tree(id));
-  }
-  repo.git(["merge", "--ff-only", "codex/ein-task-" + merged]);
+  const ids = await Promise.all(Array.from({ length: 9 }, () => repo.add()));
+  const [approved, escalated, unconfirmed, live, unmerged, chained, dirty, recent, locked] = ids;
+  if (!approved || !escalated || !unconfirmed || !live || !unmerged || !chained || !dirty || !recent || !locked)
+    throw new Error("Fixture did not create nine worktrees.");
+  verificationLedger(repo.stateFile, Object.fromEntries(ids.filter(id => id !== unconfirmed)
+    .map(id => [id, id === escalated ? "escalated" : id === live ? "running" : "approved"])));
+  commitIn(repo, escalated);
+  repo.git(["merge", "--ff-only", "codex/ein-task-" + escalated]);
+  commitIn(repo, unmerged);
+  // A follow-up task branched from an unmerged task: its HEAD exists only on isolated task branches.
+  repo.git(["merge", "--ff-only", "codex/ein-task-" + unmerged], repo.tree(chained));
   writeFileSync(join(repo.tree(dirty), "untracked"), "keep");
   repo.git(["worktree", "lock", repo.tree(locked)]);
   for (const id of ids) repo.legacy(id!, id === recent ? 6 : 8);
@@ -234,19 +244,65 @@ test("task clean removes legacy worktrees without an owner record only when ende
   const cleanup = await repo.ein(["task", "clean"]);
 
   expect(cleanup.code, cleanup.err).toBe(0);
-  expect(ids.filter(id => existsSync(repo.tree(id!)))).toEqual([unmerged, dirty, recent, locked, live]);
+  expect(ids.filter(id => existsSync(repo.tree(id!)))).toEqual([unconfirmed, live, unmerged, chained, dirty, recent, locked]);
+  expect(cleanup.err).toContain(`작업 ${unconfirmed} 보존: 작업이 끝났는지 확인할 근거가 없습니다.`);
+  expect(cleanup.err).toContain(`task clean ${unconfirmed} --confirm-ended`);
+  expect(cleanup.err).toContain(`작업 ${live} 보존: 검수 작업이 끝났는지 확인할 수 없습니다.`);
   expect(cleanup.err).toContain(`작업 ${unmerged} 보존: 병합되지 않은 커밋이 있습니다.`);
+  expect(cleanup.err).toContain(`작업 ${chained} 보존: 병합되지 않은 커밋이 있습니다.`);
   expect(cleanup.err).toContain(`작업 ${dirty} 보존: 커밋하지 않은 변경이 있습니다.`);
   expect(cleanup.err).toContain(`작업 ${recent} 보존: 정리 유예 기간이 지나지 않았습니다.`);
-  expect(cleanup.err).toContain(`작업 ${live} 보존: 검수 작업이 끝났는지 확인할 수 없습니다.`);
-  expect(repo.git(["branch", "--list", "codex/ein-task-" + abandoned])).toContain(abandoned);
+  expect(repo.git(["branch", "--list", "codex/ein-task-" + approved])).toContain(approved);
 });
 
-test("task clean keeps a legacy worktree when forced or when the ledger cannot be read", async () => {
+test("task clean ID --confirm-ended removes a legacy worktree without a ledger row only when every other condition holds", async () => {
   using repo = repository();
   repo.settings({});
-  const id = await repo.add();
-  repo.legacy(id, 8);
+  const ids = await Promise.all(Array.from({ length: 7 }, () => repo.add()));
+  const [abandoned, merged, dirty, unmerged, recent, locked, preserved] = ids;
+  if (!abandoned || !merged || !dirty || !unmerged || !recent || !locked || !preserved)
+    throw new Error("Fixture did not create seven worktrees.");
+  commitIn(repo, merged);
+  repo.git(["merge", "--ff-only", "codex/ein-task-" + merged]);
+  commitIn(repo, unmerged);
+  writeFileSync(join(repo.tree(dirty), "untracked"), "keep");
+  repo.git(["worktree", "lock", repo.tree(locked)]);
+  writeFileSync(repo.tree(preserved) + ".preserved", "");
+  for (const id of ids) repo.legacy(id!, id === recent ? 6 : 8);
+
+  const kept: [string, string][] = [
+    [dirty, "커밋하지 않은 변경이 있습니다."], [unmerged, "병합되지 않은 커밋이 있습니다."],
+    [recent, "정리 유예 기간이 지나지 않았습니다."], [locked, "등록된 격리 작업 브랜치를 확인할 수 없습니다."],
+    [preserved, "취소 후 보존한 작업입니다."],
+  ];
+  for (const [id, reason] of kept) {
+    const response = await repo.ein(["task", "clean", id, "--confirm-ended"]);
+    expect(response.code, id).toBe(1);
+    expect(response.err).toContain(`작업 ${id} 보존: ${reason}`);
+    expect(existsSync(repo.tree(id))).toBe(true);
+  }
+  for (const id of [abandoned, merged]) {
+    const response = await repo.ein(["task", "clean", id, "--confirm-ended"]);
+    expect(response.code, response.err).toBe(0);
+    expect(existsSync(repo.tree(id))).toBe(false);
+  }
+});
+
+test("task clean refuses --confirm-ended for owned or ledger-recorded worktrees and --force for legacy ones", async () => {
+  using repo = repository();
+  repo.settings({});
+  const [owned, recorded, id] = await Promise.all([repo.add(), repo.add(), repo.add()]);
+  verificationLedger(repo.stateFile, { [recorded]: "approved" });
+  repo.age(owned, 8);
+  for (const legacy of [recorded, id]) repo.legacy(legacy, 8);
+
+  const ownedConfirm = await repo.ein(["task", "clean", owned, "--confirm-ended"]);
+  expect(ownedConfirm.code).toBe(1);
+  expect(ownedConfirm.err).toContain("소유 기록이 있는 작업은 기록된 종료 근거로 판단하므로 --confirm-ended를 쓸 수 없습니다.");
+  const recordedConfirm = await repo.ein(["task", "clean", recorded, "--confirm-ended"]);
+  expect(recordedConfirm.code).toBe(1);
+  expect(recordedConfirm.err).toContain("검수 원장에 기록된 작업은 원장 상태로 판단하므로 --confirm-ended를 쓸 수 없습니다.");
+  expect([owned, recorded].every(kept => existsSync(repo.tree(kept)))).toBe(true);
 
   const forced = await repo.ein(["task", "clean", id, "--force"]);
   expect(forced.code).toBe(1);

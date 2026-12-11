@@ -185,13 +185,14 @@ MCP는 newline-delimited JSON-RPC stdio만 지원합니다(`initialize` → `not
 
 ## 복구와 백업
 
-쓰기 오류 메시지에 request ID가 함께 나왔다면 같은 명령을 다시 실행하거나 아래 복구 명령을 실행하세요.
+새 쓰기가 `복구가 필요한 미완료 트랜잭션이 있습니다` 오류로 멈추면 메시지에 나온 원래 `request_id`로 복구하세요. 강제 종료로 오류가 출력되지 않았거나 ID를 모르면 `--list`에서 미완료 요청의 `request_id`와 `status`를 확인하세요. 목록 조회는 상태를 변경하지 않습니다.
 
 ```bash
+sniffer memory recover --list
 sniffer memory recover --request-id ORIGINAL_REQUEST_ID
 ```
 
-복구 명령은 `ein run`·`sniffer run`으로 시작했거나 위임으로 프로젝트가 배정된 세션에서는 거부되므로, 그런 세션 밖의 일반 터미널에서 실행하세요.
+목록 조회와 복구 모두 `ein run`·`sniffer run`으로 시작했거나 위임으로 프로젝트가 배정된 세션에서는 거부되므로, 그런 세션 밖의 일반 터미널에서 실행하세요. 목록이 비어 있는데 `Git 인덱스 잠금을 획득할 수 없습니다` 오류가 나면 다른 Git 작업이 진행 중인지 확인하세요. 잠금을 얻지 못한 요청 자체는 새 복구 대상이 아닙니다.
 
 복구 과정에서 알 수 없는 외부 편집, 다른 프로세스의 `index.lock`, 예상치 못한 `HEAD` 변경이 감지되면 파일을 덮어쓰지 않고 멈춥니다. 이 경우 `store`와 `state`를 그대로 둔 채 [STORAGE.md](STORAGE.md)의 복구 조건을 참고해 상태를 확인하세요. `.git/index.lock`을 임의로 지우거나 `git reset --hard`를 자동으로 돌리지는 않습니다.
 

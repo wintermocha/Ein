@@ -163,8 +163,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
 
   const controller = new AbortController();
   const interrupt = () => controller.abort();
-  process.on("SIGINT", interrupt);
-  process.on("SIGTERM", interrupt);
+  for (const name of CANCEL_SIGNALS) process.on(name, interrupt);
   let work: string | undefined;
   let paneEditor: HerdrPaneEditor | undefined;
   try {
@@ -310,12 +309,14 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
   } finally {
     try { await paneEditor?.cancel(); }
     finally {
-      process.off("SIGINT", interrupt);
-      process.off("SIGTERM", interrupt);
+      for (const name of CANCEL_SIGNALS) process.off(name, interrupt);
       if (work) await rm(work, { recursive: true, force: true });
     }
   }
 }
+
+// SIGHUP: the popup or terminal was closed, so clean up like a cancel.
+const CANCEL_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 function showLivePreview(label: string, text: string): void {
   if (process.stdout.isTTY) process.stdout.write(`\x1b[2J\x1b[HEin Cue · ${label}\n\n${text}\n`);

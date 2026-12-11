@@ -109,7 +109,7 @@ flowchart TD
 
 ### 사전 요구사항
 
-- **실행기:** `codex`, `claude`, `omo` 중 사용할 실행기가 `PATH`에 있어야 합니다.
+- **실행기:** `codex`, `claude` 중 사용할 실행기가 `PATH`에 있어야 합니다.
 - **작업 폴더**는 위임할 프로젝트 경로입니다. 커밋된 Git 저장소 루트에서는 작업 브랜치를 만들고, 일반 폴더에서는 전용 복사본을 사용합니다. Ein 수신기의 설정·상태·토큰 파일이 Git에 추적된 경우에도 해당 파일을 제외한 복사본을 사용합니다.
 
 ### 켜는 방법
@@ -135,14 +135,14 @@ ein setup --confirm <사용자 ID> --task-verification on
 | `taskVerification.enabled` | `false` | `ein slack delegate`와 `ein orchestrate`의 프로젝트 위임에 Task Runner 검수를 활성화합니다. |
 | `taskVerification.maxMinutes` | `null` | `ein slack delegate` 워커와 검수의 누적 활성 시간 상한(분). 대기 및 일시정지 시간은 제외합니다. |
 | `taskVerification.maxTokens` | `null` | `ein slack delegate` 최초 실행, 재작업, 검수 및 검수 재시도의 토큰 합계 상한입니다. |
-| `taskVerification.verifierRunner` | 메인 세션 상속 | `criteria` 검수를 고정할 실행기(`codex`, `claude`, `omo`)입니다. 생략하면 메인 세션을 따릅니다. |
+| `taskVerification.verifierRunner` | 메인 세션 상속 | `criteria` 검수를 고정할 실행기(`codex`, `claude`)입니다. 생략하면 메인 세션을 따릅니다. |
 | `taskVerification.verifierModel` | 메인 모델 상속 | 검수에 사용할 모델 ID입니다. `verifierRunner` 없이 `verifierModel`만 지정하면 하위 호환을 위해 `codex` 모델 ID로 해석합니다. |
 
 ### 작업 실행기와 검수 실행기(Verifier) 선택 순서
 
 **작업 워커**는 대상 폴더의 작업 환경을 따릅니다.
 
-1. 대상 폴더의 `ein orchestration` 설정 (`ein orchestration enable codex|claude|omo`)
+1. 대상 폴더의 `ein orchestration` 설정 (`ein orchestration enable codex|claude`)
 2. Ein 설정 파일 최상위의 `runner`
 3. 위 두 값이 모두 없으면 `codex`
 
@@ -155,7 +155,7 @@ ein setup --confirm <사용자 ID> --task-verification on
 1. **검수 실행기 결정:** `taskVerification.verifierRunner`가 있으면 그 실행기를 씁니다. 없고 `verifierModel`만 지정됐다면 `codex`를 사용합니다. 둘 다 생략하면 위임한 메인 세션 실행기(연결된 `herdr pane` → 호출 에이전트 환경 → `config.runner` → `codex`)를 상속합니다.
 2. **검수 모델 결정:** `taskVerification.verifierModel` → `--main-session`으로 전달된 메인 모델 → `config.models.<runner>` → 해당 실행기 기본값 순으로 선택합니다.
 3. **재작업 일관성:** 위임 시점에 저장된 메인 세션 정보는 이후 자동 재작업에서도 그대로 유지됩니다.
-4. **지원 범위:** 읽기 전용 검수는 `codex`, `claude`, `omo`를 지원합니다. Antigravity(`agy`)가 메인 세션이면 `taskVerification.verifierRunner`를 `codex`, `claude`, `omo` 중 하나로 지정해야 합니다.
+4. **지원 범위:** 읽기 전용 검수는 `codex`, `claude`를 지원합니다. Antigravity(`agy`)가 메인 세션이면 `taskVerification.verifierRunner`를 `codex`, `claude` 중 하나로 지정해야 합니다.
 
 ## 작업 위임하기 (`ein slack delegate`)
 
@@ -411,10 +411,10 @@ ein task clean <taskId>
 ### 격리 및 보안 경계
 
 - 워커와 Verifier 프로세스는 `EIN_CONFIG`, Slack 토큰·세션 변수(`SLACK_*`), 부모 에이전트 세션 변수를 상속받지 않으며 `EIN_SNIFFER_DELEGATION="none"`으로 실행됩니다.
-- Verifier Session은 읽기 전용 권한으로 제한됩니다(Codex `--sandbox read-only` 및 MCP 서버 비활성화, Claude `--tools Read,Grep,Glob`, OMO `--tools read,grep,find,ls`).
+- Verifier Session은 읽기 전용 권한으로 제한됩니다(Codex `--sandbox read-only` 및 MCP 서버 비활성화, Claude `--tools Read,Grep,Glob`).
 - 프로젝트 기억, 피드백, 증거, 최종 답변에는 자격 증명 마스킹(`redactCredentials`)이 적용됩니다.
 
 ### 현재 알려진 제약
 
 - **동시 실행:** `ein slack connect`는 연결당 한 작업을 처리합니다. `ein orchestrate`에서는 같은 대화의 작업을 순서대로 처리하고 독립적인 대화는 기존 워커 동시 실행 한도 안에서 처리합니다.
-- **Antigravity 메인 세션:** Antigravity(`agy`)는 읽기 전용 Verifier 실행기로 직접 호출할 수 없으므로 `taskVerification.verifierRunner`를 `codex`, `claude`, `omo` 중 하나로 지정해야 합니다.
+- **Antigravity 메인 세션:** Antigravity(`agy`)는 읽기 전용 Verifier 실행기로 직접 호출할 수 없으므로 `taskVerification.verifierRunner`를 `codex`, `claude` 중 하나로 지정해야 합니다.

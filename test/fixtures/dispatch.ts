@@ -14,6 +14,7 @@ type Options = {
   readonly verification?: boolean;
   readonly projects?: Config["projects"];
   readonly hooks?: Config["hooks"];
+  readonly turnDir?: string;
 };
 let sequence = 0;
 export const timestamp = () => `1700000000.${String(++sequence).padStart(6, "0")}`;
@@ -34,6 +35,7 @@ export function createHarness(runTurn: RunTurn, options: Options = {}) {
   let fatal = false;
   const dispatcher = new Dispatcher({
     queue: state.jobs, config, runner: options.runner ?? "omo", neutralDirectory, onFatal() { fatal = true; },
+    ...(options.turnDir && { turnDir: options.turnDir }),
     runTurn(request, signal, update, onThreadUnavailable) {
       calls.push(request);
       return runTurn(request, signal, update, onThreadUnavailable);

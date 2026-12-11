@@ -55,6 +55,8 @@ if [ "${EIN_UPDATE_FROM+x}" = x ]; then
 fi
 stage=$(mktemp -d "$target/.install.XXXXXXXX")
 backup="$target/backups/${stage##*.}"
+new_backup=false
+if [ ! -e "$backup" ] && [ ! -L "$backup" ]; then new_backup=true; fi
 pending=
 restore_on_error() {
   status=$?
@@ -118,4 +120,22 @@ if [ "$with_hooks" = true ]; then
 fi
 if ! EIN_HOME="$target" "$target/bin/ein" cue "$cue_action" </dev/null; then
   printf 'Ein 설치를 완료했습니다. Ein Cue 설정을 다시 시도하려면 EIN_HOME="%s" "%s/bin/ein" cue %s 를 실행하세요.\n' "$target" "$target" "$cue_action" >&2
+fi
+
+# Only backups marked by a successful install are safe to prune.
+if [ "$new_backup" = true ] && [ ! -L "$target/backups" ] && [ -d "$target/backups" ] && (
+  cd -P "$target/backups" || exit 1
+  latest="./${backup##*/}"
+  marker=.ein-install-backup
+  [ ! -L "$latest" ] && [ -d "$latest" ] || exit 1
+  (set -C; : > "$latest/$marker") || exit 1
+  pruned=true
+  for older in ./*; do
+    [ "$older" != "$latest" ] && [ ! -L "$older" ] && [ -d "$older" ] &&
+      [ ! -L "$older/$marker" ] && [ -f "$older/$marker" ] || continue
+    rm -rf "$older" || pruned=false
+  done
+  "$pruned"
+); then
+  printf '설치 프로그램이 관리하는 백업 중 최신 백업만 보관합니다.\n'
 fi

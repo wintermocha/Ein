@@ -140,7 +140,9 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
   progress = state.progress ? startProgress({
     store: state.progress, scope: inbox.sessionId, botToken, botUser: config.botUser, signal: active, onIssue,
   }) : undefined;
-  inbox.tasks.recover(Boolean(config.taskVerification?.enabled));
+  // A task whose worker may outlive the old receiver is handed over only after its group's exit is confirmed.
+  void inbox.tasks.superviseInterrupted(inbox.tasks.recover(Boolean(config.taskVerification?.enabled)), active,
+    { changed: wake, held: onIssue, failed });
   const work = async () => {
     while (!active.aborted) {
       const change = once(events, "change", { signal: active });

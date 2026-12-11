@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { projectTask, taskSpecTooLarge } from "../src/orchestrator/task-spec";
@@ -86,6 +86,20 @@ test("an untrusted claim or result directory is skipped without stopping the swe
   expect(removeFinishedTurns(root, () => "pruned")).toBe(2);
   expect(readdirSync(outside)).toHaveLength(3);
   expect(listFiles(join(root, "claims")).filter(file => /-7-[12]\.json/u.test(file))).toHaveLength(4);
+  expect(healthy).toHaveLength(6);
+  expect(listFiles(root).filter(file => healthy.includes(file))).toEqual([]);
+});
+
+test("a file that cannot be deleted keeps that attempt's claim without stopping the sweep", () => {
+  const root = join(dir, "turns");
+  const stuck = finishedTurn(root, 7, "session");
+  const healthy = finishedTurn(root, 9, "other session").files.filter(file => !stuck.files.includes(file));
+  // unlink of a directory fails with EPERM (macOS) or EISDIR (Linux), never ENOENT.
+  rmSync(stuck.result + ".input");
+  mkdirSync(stuck.result + ".input");
+
+  expect(removeFinishedTurns(root, () => "pruned")).toBe(1);
+  expect(listFiles(join(root, "claims")).filter(file => /-7-1\.json$/u.test(file))).toHaveLength(1);
   expect(healthy).toHaveLength(6);
   expect(listFiles(root).filter(file => healthy.includes(file))).toEqual([]);
 });

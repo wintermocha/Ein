@@ -248,13 +248,18 @@ test.each([
   const file = join(dir, label + ".jsonl");
   writeFileSync(file, JSON.stringify({ type: "session", id: nativeId, cwd: ref.cwd }) + "\n");
 
-  await expect(adapter("installation-a", { expectedNamespace: brand })
-    .ensure(ref, AbortSignal.timeout(500), nop)).rejects.toThrow();
+  // Cancel once the fake herdr has recorded the resume command, not after a fixed delay that load can outrun.
+  const stop = new AbortController();
+  const ensuring = adapter("installation-a", { expectedNamespace: brand })
+    .ensure(ref, AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)]), nop);
+  for (let i = 0; i < 1500 && !readFileSync(dataFile, "utf8").includes(file); i++) await Bun.sleep(10);
+  stop.abort();
+  await expect(ensuring).rejects.toThrow();
 
   const command = load().paneRuns[0];
   expect(command).toContain(file);
   expect(command).toContain(join("/tmp", `${brand}-rpc-${process.getuid?.()}`));
-});
+}, 20_000);
 
 test.each(["codex", "claude"] as const)("%s resumes the exact saved native conversation after its pane disappears", async kind => {
   const ref = reservation(kind);

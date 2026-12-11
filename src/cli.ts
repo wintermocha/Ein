@@ -16,7 +16,8 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} doctor
   ${einCommand} replay < events.jsonl
   ${einCommand} listen
-  ${einCommand} jobs [show NUMBER | recheck NUMBER | resend-reply NUMBER [--not-posted] | drop-reply NUMBER [--not-posted]]
+  ${einCommand} jobs [show NUMBER | recheck NUMBER | resend-reply NUMBER [--not-posted] | drop-reply NUMBER [--not-posted]
+    | deliveries | resend-reply --delivery ID | drop-reply --delivery ID]
   ${einCommand} schedule create --project ID (--at TIME | --in DURATION | --every DURATION | --cron EXPR) [--] PROMPT
   ${einCommand} schedule list | cancel NUMBER | run [NUMBER]
   ${einCommand} slack connect [--pane PANE_ID | --session NAME]

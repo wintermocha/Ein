@@ -11,7 +11,8 @@ import { redactCredentials } from "../redaction";
 import { checkReceiverIdentity, hasPrivateStateFile, StateError } from "../state-file";
 
 const usage = `사용법: ${einCommand} jobs | jobs show|recheck <작업 번호> | jobs drop|resend <작업 번호> <시도> --pane-cleared | jobs drop|rerun <작업 번호> <시도> --checked
-  | jobs resend-reply|drop-reply <작업 번호> [--not-posted]`;
+  | jobs resend-reply|drop-reply <작업 번호> [--not-posted]
+  | jobs deliveries | jobs resend-reply|drop-reply --delivery <전송 ID>`;
 const rejectedReplyCommands = ["resend-reply", "drop-reply"];
 const positiveId = (value?: string) => value && /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
 // A job held before its first claim is still at attempt 0.
@@ -161,12 +162,74 @@ function settleRejectedReply(db: Database, job: InspectedJob, command: string, n
     (command === "resend-reply" ? resendRejectedDelivery(db, delivery.id, notPosted) : dropRejectedDelivery(db, delivery.id, notPosted));
   if (!changed) throw new SetupError(notPosted
     ? `작업 #${job.id}에 보류된 Slack 전송이 없습니다. 게시 확인 중인 전송은 처리하지 않습니다.`
-    : `작업 #${job.id}에 Slack이 게시를 거부한 답장이 없습니다. 게시되지 않은 것을 확인한 보류 전송은 --not-posted를 붙이세요.`);
+    : `작업 #${job.id}에 Slack이 게시를 거부한 답장이 없습니다. 게시되지 않은 것을 확인한 보류 전송은 --not-posted를 붙이세요. 작업 번호가 없는 전송은 ${einCommand} jobs deliveries로 확인하세요.`);
   console.log(command === "resend-reply" ? "수신기가 같은 답장을 다시 전송합니다." : "답장을 폐기했습니다.");
 }
 
 function terminalText(value: string): string {
   return redactCredentials(Bun.stripANSI(value)).replace(/[\p{Cc}]/gu, " ");
+}
+
+type RejectedDelivery = { id: string; channel: string; threadTs: string | null; reason: string | null; createdAt: number };
+
+/** Refused, unsettled deliveries. A job question is excluded: only its own job flow may retire it. */
+function readRejectedDeliveries(db: Database, config: Config, id?: string): RejectedDelivery[] {
+  return db.transaction(() => {
+    if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'slack_deliveries'").get()) return [];
+    checkReceiverIdentity(db, config.team, config.botUser);
+    if (!hasDeliveryColumn(db, "terminal") || !hasDeliveryColumn(db, "rejected")) return [];
+    const notQuestion = db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jobs'").get()
+      ? "AND NOT EXISTS (SELECT 1 FROM jobs WHERE questionDelivery = d.id)" : "";
+    return db.query<RejectedDelivery, [string | null]>(`SELECT id, channel, threadTs, reason, createdAt FROM slack_deliveries d
+      WHERE status = 'held' AND rejected = 1 AND terminal = 0 AND text IS NOT NULL ${notQuestion}
+      AND (?1 IS NULL OR id = ?1) ORDER BY seq`).all(id ?? null);
+  }).deferred();
+}
+
+function deliveryKind(id: string): string {
+  if (id.startsWith("[")) return id.endsWith("\"reply\"]") ? "작업 답장" : "작업 질문";
+  return id.split(":")[0] ?? id;
+}
+
+function listRejectedDeliveries(deliveries: RejectedDelivery[]): void {
+  if (!deliveries.length) {
+    console.log("Slack이 게시를 거부한 전송이 없습니다.");
+    return;
+  }
+  console.log("전송 ID\t종류\t대화\t거부 사유\t생성 시각");
+  for (const d of deliveries) {
+    console.log([d.id, deliveryKind(d.id), `${d.channel}${d.threadTs ? " / " + d.threadTs : ""}`, d.reason ?? "기록 없음",
+      new Date(d.createdAt).toISOString()].map(terminalText).join("\t"));
+  }
+  console.log(`원인을 고친 뒤 재전송: ${einCommand} jobs resend-reply --delivery <전송 ID>`,
+    `\n폐기: ${einCommand} jobs drop-reply --delivery <전송 ID>`);
+}
+
+async function deliveriesCommand(configPath: string, args: string[]): Promise<void> {
+  const [command, flag, deliveryId] = args;
+  const list = command === "deliveries";
+  if (list ? args.length !== 1 : args.length !== 3 || flag !== "--delivery" || !deliveryId) throw new SetupError(usage);
+  const config = loadConfig(configPath);
+  try {
+    using db = hasPrivateStateFile(config.stateFile) ? new Database(config.stateFile,
+      list ? { readonly: true, strict: true } : { readwrite: true, strict: true }) : null;
+    db?.exec("PRAGMA busy_timeout = 200");
+    if (list) {
+      listRejectedDeliveries(db ? readRejectedDeliveries(db, config) : []);
+      return;
+    }
+    // Only a refused delivery qualifies, so --not-posted does not exist on this path.
+    const target = db ? readRejectedDeliveries(db, config, deliveryId)[0] : undefined;
+    const changed = db !== null && target !== undefined &&
+      (command === "resend-reply" ? resendRejectedDelivery(db, target.id) : dropRejectedDelivery(db, target.id));
+    if (!changed) throw new SetupError(`Slack이 게시를 거부한 전송 중 ID가 일치하는 것이 없습니다. ${einCommand} jobs deliveries로 목록을 확인하세요. 게시 확인 중이거나 --not-posted 확인이 필요한 보류 전송은 작업 번호로 처리하세요.`);
+    console.log(command === "resend-reply" ? "수신기가 같은 전송을 다시 보냅니다." : "전송을 폐기했습니다.");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
+      throw new StateError("상태 파일이 잠겨 있습니다. 잠시 후 다시 시도하세요.");
+    }
+    throw error;
+  }
 }
 
 export async function jobsCommand(configPath: string, args: string[], signal: AbortSignal): Promise<void> {
@@ -175,6 +238,9 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
     return;
   }
   const [command, value, attemptText, confirmation] = args;
+  if (command === "deliveries" || (rejectedReplyCommands.includes(command ?? "") && value === "--delivery")) {
+    return deliveriesCommand(configPath, args);
+  }
   const recover = command === "drop" || command === "resend" || command === "rerun";
   // --pane-cleared confirms a DELIVERY-AMBIGUOUS pane; --checked confirms any other hold's cause.
   const ambiguous = confirmation === "--pane-cleared";
@@ -257,6 +323,8 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
     } else {
       console.log("기록된 작업이 없습니다.");
     }
+    const refused = id === undefined && db ? readRejectedDeliveries(db, config).length : 0;
+    if (refused) console.log(`Slack이 게시를 거부한 전송 ${refused}건: ${einCommand} jobs deliveries`);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
       throw new StateError("상태 파일이 잠겨 있습니다. 잠시 후 다시 조회하세요. 문제가 계속되면 수신기 버전을 확인하세요.");

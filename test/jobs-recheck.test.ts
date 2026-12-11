@@ -32,10 +32,14 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function jobs(verb: string, id: number, ...confirmation: string[]) {
+function jobs(verb: string, id: number, ...confirmation: string[]) {
+  return jobsCli(verb, String(id), ...confirmation);
+}
+
+async function jobsCli(...args: string[]) {
   const preload = peer ? "sdk-slack-redirect" : "orchestrate-slack";
   const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", `./test/fixtures/${preload}.ts`,
-    "src/cli.ts", "jobs", verb, String(id), ...confirmation], {
+    "src/cli.ts", "jobs", ...args], {
     env: { HOME: dir, PATH: dir, EIN_CONFIG: join(dir, "config.json"), EIN_BOT_TOKEN: "xoxb-fixture",
       ...(peer ? { EIN_TEST_SLACK_API: peer.apiUrl, NODE_EXTRA_CA_CERTS: peer.caFile } :
         { FIXTURE_PHASE: "choice-recheck", FIXTURE_ROOT: dir }) },
@@ -330,6 +334,66 @@ test("a rejected DM reply shows its reason, stops blocking, and is resent under 
   state.jobs.settleDelivery(rejected.id, { kind: "sent", ts: "1700000003.000001" });
   expect((await jobs("show", 1)).output).toContain("답장 전송 완료");
   expect((await jobs("drop-reply", 1)).code).toBe(1);
+});
+
+// Three unnumbered deliveries in separate destinations: refused, awaiting a posting check, and held without a refusal.
+function queueUnnumbered() {
+  const ids = ["bookmark:b1:refused", "bookmark:b2:uncertain", "bookmark:b3:plain-held"];
+  ids.forEach((id, index) => state.jobs.queueDelivery(id, "bookmark:" + index, "C" + index, null, "private bookmark text " + index));
+  for (const settlement of [{ kind: "held", reason: "not_in_channel", rejected: true },
+    { kind: "uncertain", at: Date.now() + 3_600_000 }, { kind: "held", reason: "missing_scope" }] as const) {
+    const item = state.jobs.claimDelivery(Date.now());
+    if (!item) throw new Error("Expected a queued delivery");
+    state.jobs.settleDelivery(item.id, settlement);
+  }
+  return ids as [string, string, string];
+}
+
+test("a rejected delivery without a job number is listed and resent by delivery ID once the cause is fixed", async () => {
+  const [refused, uncertain, plain] = queueUnnumbered();
+  const listed = await jobsCli("deliveries");
+  expect(listed.code).toBe(0);
+  expect(listed.output).toContain(refused);
+  expect(listed.output).toContain("not_in_channel");
+  expect(listed.output).not.toContain(uncertain);
+  expect(listed.output).not.toContain(plain);
+  expect(listed.output).not.toContain("private bookmark text");
+  expect((await jobsCli()).output).toContain("jobs deliveries");
+
+  for (const target of [uncertain, plain, "bookmark:missing"]) {
+    for (const verb of ["resend-reply", "drop-reply"]) {
+      const result = await jobsCli(verb, "--delivery", target);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain("게시를 거부한 전송 중 ID가 일치하는 것이 없습니다");
+    }
+  }
+  // The confirmation option belongs to the job-number form only.
+  expect((await jobsCli("resend-reply", "--delivery", plain, "--not-posted")).code).toBe(1);
+  {
+    using db = new Database(join(dir, config.stateFile), { readonly: true });
+    expect(db.query("SELECT id, status, terminal FROM slack_deliveries WHERE id IN (?, ?) ORDER BY seq").all(uncertain, plain))
+      .toEqual([{ id: uncertain, status: "uncertain", terminal: 0 }, { id: plain, status: "held", terminal: 0 }]);
+  }
+
+  expect((await jobsCli("resend-reply", "--delivery", refused)).code).toBe(0);
+  expect((await jobsCli("resend-reply", "--delivery", refused)).code).toBe(1);
+  expect(state.jobs.claimDelivery(Date.now())).toMatchObject({ id: refused, mode: "send", text: "private bookmark text 0" });
+  state.jobs.settleDelivery(refused, { kind: "sent", ts: "1700000003.000001" });
+  expect((await jobsCli("deliveries")).output).toContain("게시를 거부한 전송이 없습니다");
+});
+
+test("drop-reply --delivery retires only a rejected unnumbered delivery", async () => {
+  const [refused, uncertain] = queueUnnumbered();
+  expect((await jobsCli("drop-reply", "--delivery", uncertain)).code).toBe(1);
+  expect((await jobsCli("drop-reply", "--delivery", refused)).code).toBe(0);
+  expect((await jobsCli("drop-reply", "--delivery", refused)).code).toBe(1);
+  expect((await jobsCli("resend-reply", "--delivery", refused)).code).toBe(1);
+  expect((await jobsCli("deliveries")).output).not.toContain(refused);
+  using db = new Database(join(dir, config.stateFile), { readonly: true });
+  expect(db.query("SELECT status, text, terminal FROM slack_deliveries WHERE id = ?").get(refused))
+    .toEqual({ status: "held", text: null, terminal: 1 });
+  expect(db.query("SELECT status, terminal FROM slack_deliveries WHERE id = ?").get(uncertain))
+    .toEqual({ status: "uncertain", terminal: 0 });
 });
 
 test("jobs drop-reply retires only a rejected reply and keeps its reason visible", async () => {

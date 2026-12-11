@@ -15,7 +15,8 @@ const ownerRecord = z.object({
   sourceRef: z.string().startsWith("refs/heads/").nullable(),
   ledger: z.string().startsWith("/").nullable().optional(),
 });
-export const cleanUsage = `${einCommand} task clean [ID [--force]]`;
+export const cleanUsage = `${einCommand} task clean [ID [--force | --confirm-ended]]`;
+const isolatedBranchPrefix = "refs/heads/codex/ein-task-";
 
 function ownerRunning(pid: number) {
   try { process.kill(pid, 0); return true; }
@@ -47,7 +48,10 @@ async function legacyPhase(id: string) {
   return verificationPhase(path, id);
 }
 
-/** Latest activity of a worktree without an owner record: its top-level entries, HEAD, index, and reflog. */
+/**
+ * Latest activity of a worktree without an owner record: its top-level entries, HEAD, index, and reflog.
+ * Inactivity is a required condition only; it never proves that the worker ended.
+ */
 async function lastActivity(cwd: string, signal: AbortSignal) {
   const admin = await git(cwd, ["rev-parse", "--absolute-git-dir"], signal);
   const times = await Promise.all([cwd, join(admin, "HEAD"), join(admin, "index"), join(admin, "logs", "HEAD")].map(path =>
@@ -55,14 +59,17 @@ async function lastActivity(cwd: string, signal: AbortSignal) {
   return Math.max(...times);
 }
 
-type Cleanup = { readonly id: string; readonly cutoff: number; readonly force: boolean; readonly signal: AbortSignal };
+type Cleanup = {
+  readonly id: string; readonly cutoff: number; readonly force: boolean; readonly confirmed: boolean; readonly signal: AbortSignal;
+};
 
-async function cleanOne(root: string, { id, cutoff, force, signal }: Cleanup) {
+async function cleanOne(root: string, { id, cutoff, force, confirmed, signal }: Cleanup) {
   const cwd = join(root, id);
   const recordPath = cwd + ".owner";
-  const branch = "refs/heads/codex/ein-task-" + id;
+  const branch = isolatedBranchPrefix + id;
   const info = await lstat(recordPath).catch(error => { if (!missingFile(error)) throw error; });
   if (info && !info.isFile()) return "소유 기록이 없습니다.";
+  if (info && confirmed) return "소유 기록이 있는 작업은 기록된 종료 근거로 판단하므로 --confirm-ended를 쓸 수 없습니다.";
   if (!info && force) return "소유 기록이 없는 worktree는 --force로 정리하지 않습니다.";
   if (info && !force && info.mtimeMs > cutoff) return "정리 유예 기간이 지나지 않았습니다.";
   if (await realpath(cwd) !== cwd) return "격리 worktree 경로가 변경됐습니다.";
@@ -82,7 +89,11 @@ async function cleanOne(root: string, { id, cutoff, force, signal }: Cleanup) {
     });
     if (!ledger) return "검수 원장을 읽을 수 없어 작업이 끝났는지 확인할 수 없습니다.";
     phase = ledger.value;
-    if (phase !== undefined && !endedPhases.has(phase)) return "검수 작업이 끝났는지 확인할 수 없습니다.";
+    // Only the ledger or the owner's explicit confirmation proves that a legacy worker ended.
+    if (phase === undefined) {
+      if (!confirmed) return `작업이 끝났는지 확인할 근거가 없습니다. 종료를 직접 확인했다면 ${einCommand} task clean ${id} --confirm-ended로 정리하세요.`;
+    } else if (confirmed) return "검수 원장에 기록된 작업은 원장 상태로 판단하므로 --confirm-ended를 쓸 수 없습니다.";
+    else if (!endedPhases.has(phase)) return "검수 작업이 끝났는지 확인할 수 없습니다.";
   }
   const preserved = await lstat(cwd + ".preserved").catch(error => { if (!missingFile(error)) throw error; });
   if (!force && (preserved || phase === "cancelled")) return "취소 후 보존한 작업입니다.";
@@ -93,7 +104,6 @@ async function cleanOne(root: string, { id, cutoff, force, signal }: Cleanup) {
   const fields = worktrees.split("\0\0").map(entry => entry.split("\0")).find(entry => entry[0] === "worktree " + cwd);
   if (!fields?.includes("branch " + branch) ||
       fields.some(field => field === "locked" || field.startsWith("locked "))) return "등록된 격리 작업 브랜치를 확인할 수 없습니다.";
-  // Without an owner record, inactivity past the grace period is the only evidence that the creator has ended.
   if (!owner && await lastActivity(cwd, signal) > cutoff) return "정리 유예 기간이 지나지 않았습니다.";
 
   if (!force) {
@@ -101,9 +111,9 @@ async function cleanOne(root: string, { id, cutoff, force, signal }: Cleanup) {
       return "커밋하지 않은 변경이 있습니다.";
     const head = await git(cwd, ["rev-parse", "--verify", "HEAD"], signal);
     if (!owner) {
-      // The base and source branch are unknown, so HEAD must already be reachable from another local branch.
+      // The base and source branch are unknown, so HEAD must be reachable from a local branch outside isolated tasks.
       const holders = await git(cwd, ["for-each-ref", "--contains", head, "--format=%(refname)", "refs/heads/"], signal);
-      if (!holders.split("\n").some(ref => ref && ref !== branch)) return "병합되지 않은 커밋이 있습니다.";
+      if (!holders.split("\n").some(ref => ref && !ref.startsWith(isolatedBranchPrefix))) return "병합되지 않은 커밋이 있습니다.";
     } else if (head !== owner.base) {
       const merged = owner.sourceRef && await git(cwd, ["merge-base", "--is-ancestor", head, owner.sourceRef], signal)
         .then(() => true, error => {
@@ -121,13 +131,15 @@ async function cleanOne(root: string, { id, cutoff, force, signal }: Cleanup) {
 
 export async function cleanTaskWorktrees(args: string[], signal: AbortSignal) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
-    console.log(`${cleanUsage}\n유예 기간이 지난 격리 Git worktree를 정리합니다. --force는 작업 ID와 함께 사용하세요.`);
+    console.log(`${cleanUsage}\n유예 기간이 지난 격리 Git worktree를 정리합니다. --force는 작업 ID와 함께 사용하세요.
+--confirm-ended는 소유 기록과 검수 원장 기록이 모두 없는 이전 worktree의 작업 종료를 직접 확인했을 때 작업 ID와 함께 사용하세요.`);
     return;
   }
   const [id, flag] = args;
-  if (args.length > 2 || (id !== undefined && !taskId.safeParse(id).success) || (flag !== undefined && flag !== "--force"))
+  if (args.length > 2 || (id !== undefined && !taskId.safeParse(id).success) || (flag !== undefined && flag !== "--force" && flag !== "--confirm-ended"))
     throw new SetupError(`사용법: ${cleanUsage}`);
   const force = flag === "--force";
+  const confirmed = flag === "--confirm-ended";
   const cutoff = Date.now() - (worktreeSettings()?.graceDays ?? 7) * 86_400_000;
   const root = await taskWorktreeRoot();
   // Owner records name owned worktrees; bare task directories are legacy worktrees created before owner records.
@@ -136,7 +148,7 @@ export async function cleanTaskWorktrees(args: string[], signal: AbortSignal) {
   let removed = 0;
   for (const candidate of candidates) {
     signal.throwIfAborted();
-    const reason = await cleanOne(root, { id: candidate, force, cutoff, signal }).catch(error => {
+    const reason = await cleanOne(root, { id: candidate, force, confirmed, cutoff, signal }).catch(error => {
       signal.throwIfAborted();
       if (!(error instanceof Error)) throw error;
       return "작업 상태를 확인하거나 worktree를 정리하지 못했습니다.";

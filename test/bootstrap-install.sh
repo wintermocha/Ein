@@ -19,6 +19,12 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 case "$url" in
+  https://raw.githubusercontent.com/wintermocha/Ein/main/scripts/bootstrap-install.sh)
+    case "${BOOTSTRAP_DOWNLOAD_MODE:-complete}" in
+      complete) cat "$SOURCE_BOOTSTRAP" ;;
+      http-error) exit 22 ;;
+      partial) sed '$s/.*/install_ein/' "$SOURCE_BOOTSTRAP"; exit 18 ;;
+    esac > "${output:-/dev/stdout}" ;;
   https://github.com/wintermocha/Ein/releases/latest/download/install-release.sh|\
   https://github.com/wintermocha/Ein/releases/latest/download/install-release.sh.sig)
     cp "$FIXTURES/${url##*/}" "$output" ;;
@@ -33,6 +39,7 @@ awk -v key="$tmp/source/src/release-public-key.txt" '
   /^-----END PUBLIC KEY-----$/ {skipping=0; next}
   !skipping {print}
 ' "$root/scripts/bootstrap-install.sh" > "$tmp/source/scripts/bootstrap-install.sh"
+export SOURCE_BOOTSTRAP="$tmp/source/scripts/bootstrap-install.sh"
 cat > "$FIXTURES/install-release.sh" <<'EOF'
 #!/bin/sh
 set -eu
@@ -56,8 +63,40 @@ printf 'invalid signature\n' > "$FIXTURES/install-release.sh.sig"
 if /bin/bash "$tmp/source/scripts/bootstrap-install.sh"; then exit 1; fi
 test ! -e "$EIN_HOME"
 mv "$FIXTURES/saved.sig" "$FIXTURES/install-release.sh.sig"
-cat "$tmp/source/scripts/bootstrap-install.sh" | /bin/bash -s -- --with-hooks
+
+# Run the documented one-liner, not a hand-written copy of the download gate.
+first_install=$(awk '/curl .*https:\/\/raw.githubusercontent.com\/wintermocha\/Ein\/main\/scripts\/bootstrap-install.sh/{print; exit}' "$root/README.md")
+test -n "$first_install"
+for mode in http-error partial; do
+  case "$mode" in
+    http-error) expected=22 ;;
+    partial) expected=18 ;;
+  esac
+  if BOOTSTRAP_DOWNLOAD_MODE="$mode" /bin/bash -c "$first_install"; then
+    echo "Expected the documented command to fail on $mode." >&2
+    exit 1
+  else
+    test "$?" -eq "$expected"
+  fi
+  if [ -e "$EIN_HOME" ]; then
+    echo "The documented command ran the installer on $mode." >&2
+    exit 1
+  fi
+  test -z "$(ls -A "$TMPDIR")"
+done
+/bin/bash -c "$first_install"
+test -e "$EIN_HOME/args"
+test -z "$(ls -A "$TMPDIR")"
+
+# The public command also preserves explicit installer options.
+rm "$EIN_HOME/args"
+install_with_hooks=${first_install% *}
+case "$install_with_hooks" in
+  *'/bin/bash "$installer"') /bin/bash -c "$install_with_hooks --with-hooks )" ;;
+  *) echo 'Cannot append installer options to the documented command.' >&2; exit 1 ;;
+esac
 test "$(cat "$EIN_HOME/args")" = --with-hooks
+test -z "$(ls -A "$TMPDIR")"
 rm "$EIN_HOME/args"
 
 # Install the actual tarball with Bun, not a hand-wired shim.

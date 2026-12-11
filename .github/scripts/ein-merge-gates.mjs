@@ -19,17 +19,25 @@ const interval = 12;
 const maxPages = 20;
 const recentLimit = 30;
 
+// GitHub never dismisses an approval because of a later COMMENTED review, so a bot that
+// corrects itself in a review body would otherwise keep counting. Only a COMMENTED review
+// with a body on the current head voids it; the empty-body COMMENTED reviews GitHub creates
+// for plain review-thread replies do not.
+const voidingComment = (review, head) => review.state === 'COMMENTED' &&
+  review.commit_id === head && typeof review.body === 'string' && review.body.trim() !== '';
+
 export function hasApprovals(reviews, head) {
   const states = new Map();
   for (const review of reviews) {
     const reviewer = reviewerIndex(review);
     if (reviewer < 0) continue;
-    if (review.state === 'COMMENTED' || review.state === 'PENDING') continue;
-    if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state) ||
+    if (review.state === 'PENDING' || (review.state === 'COMMENTED' && !voidingComment(review, head))) continue;
+    if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED', 'COMMENTED'].includes(review.state) ||
         !Number.isSafeInteger(review.id) || !Number.isFinite(Date.parse(review.submitted_at)) ||
         !shaRE.test(review.commit_id ?? '')) return false;
-    // A review of some other commit is not a current approval. A newer
-    // decisive review (or dismissal) can only block, not bless, this head.
+    // A review of some other commit is not a current approval. A newer decisive review,
+    // dismissal or voiding comment can only block, not bless, this head. Reviews are
+    // ordered by submitted_at with the id as tiebreaker, never by API response order.
     const old = states.get(reviewer);
     const date = Date.parse(review.submitted_at);
     if (!old || date > old.date || (date === old.date && review.id > old.id)) {

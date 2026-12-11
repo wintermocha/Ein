@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -80,3 +80,57 @@ console.log("녹음 확인");
       rmSync(root, { recursive: true, force: true });
     }
   }, 9000);
+
+test.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
+  "%s cancels a non-interactive recording, reaps the recorder and removes the temp folder", async name => {
+    const root = mkdtempSync(join(tmpdir(), "ein-record-signal-"));
+    const scratch = join(root, "tmp");
+    mkdirSync(scratch);
+    const ready = join(root, "recorder.pid");
+    const downstream = join(root, "downstream");
+    writeFileSync(join(root, "rec"), `#!${process.execPath}
+import { renameSync, writeFileSync } from "node:fs";
+const readyTmp = ${JSON.stringify(ready)} + ".tmp." + process.pid;
+writeFileSync(readyTmp, String(process.pid));
+renameSync(readyTmp, ${JSON.stringify(ready)});
+setInterval(() => {}, 1000);
+`, { mode: 0o700 });
+    const marker = `#!${process.execPath}
+await Bun.write(${JSON.stringify(downstream)}, "called");
+console.log("녹음 확인");
+`;
+    writeFileSync(join(root, "stt"), marker, { mode: 0o700 });
+    writeFileSync(join(root, "cleanup"), marker, { mode: 0o700 });
+    const config = join(root, "voice.json");
+    writeFileSync(config, JSON.stringify({ stt: { kind: "command", argv: [join(root, "stt")] },
+      cleanup: { kind: "command", argv: [join(root, "cleanup")] } }));
+    const draft = join(root, "draft.txt");
+    const child = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "cue",
+      "record", "--config", config, "--write-draft", draft], {
+      stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 8000, killSignal: "SIGKILL",
+      env: { ...process.env, PATH: root + ":" + process.env.PATH, TMPDIR: scratch },
+    });
+    let recorderPid = 0;
+    try {
+      for (let i = 0; i < 300 && !existsSync(ready) && child.exitCode === null; i++) await Bun.sleep(10);
+      expect(existsSync(ready)).toBe(true);
+      recorderPid = Number(readFileSync(ready, "utf8").trim());
+      expect(readdirSync(scratch).some(entry => entry.startsWith("ein-voice-record-"))).toBe(true);
+      child.kill(name);
+      expect(await child.exited).toBe(130);
+      expect(child.signalCode).toBeNull();
+      expect(() => process.kill(recorderPid, 0)).toThrow();
+      expect(readdirSync(scratch)).toEqual([]);
+      expect(existsSync(downstream)).toBe(false);
+      expect(existsSync(draft)).toBe(false);
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+      // Only the recorder this test spawned may be signalled.
+      if (recorderPid > 0) {
+        try { process.kill(recorderPid, "SIGKILL"); }
+        catch (e) { if (!(e instanceof Error && "code" in e && e.code === "ESRCH")) throw e; }
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 12000);

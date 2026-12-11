@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { setImmediate } from "node:timers/promises";
+import ky from "ky";
 import { Checkpoints } from "../src/slack/checkpoints";
+import { recover } from "../src/slack/recovery";
 
 function setup(cursor?: string, limitEnd?: number) {
   const attempts: {
@@ -159,6 +161,42 @@ test("shutdown aborts and joins the active recovery before resources close", asy
   expect(saves).toEqual([]);
   expect(errors).toEqual([]);
   expect(attempts).toHaveLength(1);
+});
+
+test.each([
+  { outcome: "saves", readable: () => Response.json({ ok: true, messages: [] }), saved: ["1700000000.000000"] as string[] },
+  { outcome: "holds", readable: () => new Response(null, { status: 503 }), saved: [] as string[] },
+])("$outcome the cursor when one channel is unreadable and the other is read or transiently failing", async ({ readable, saved }) => {
+  const finished = Promise.withResolvers<boolean>();
+  const saves: string[] = [];
+  const http = ky.create({
+    fetch: async input => {
+      const url = new URL((input instanceof Request ? input : new Request(input)).url);
+      return url.searchParams.get("channel") === "C01" ? Response.json({ ok: false, error: "not_in_channel" }) : readable();
+    },
+  });
+  const checkpoints = new Checkpoints({
+    read: () => "1699999900.000000",
+    save: ts => saves.push(ts),
+    readLimitEnd: () => undefined,
+    saveRateLimit: () => {},
+    clearLimit: () => {},
+    now: () => "1700000000.000000",
+    onFatal: error => finished.reject(error),
+    recover: async (window, signal) => {
+      const complete = await recover({
+        botToken: "test-credential", channels: ["C01", "D01"], threads: [], window, signal, http,
+        onEvent: () => {}, onIssue: () => {}, unreadable: new Set(), onUnreadable: () => {},
+      });
+      finished.resolve(complete);
+      return complete;
+    },
+  });
+  checkpoints.ready();
+  await finished.promise;
+  await setImmediate();
+  expect(saves).toEqual(saved);
+  await checkpoints.stop();
 });
 
 test("reports fatal processing errors once and leaves the cursor available for restart", async () => {

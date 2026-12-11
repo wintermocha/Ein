@@ -22,6 +22,8 @@ type Options = {
   readonly pollMs?: number;
   readonly probeMs?: number;
   readonly blockedWarningMs?: number;
+  /** Clock that measures how long a session has stayed blocked. */
+  readonly now?: () => number;
   readonly onIssue?: (message: string) => void;
   readonly readThread?: (window: ThreadWindow, signal: AbortSignal) => Promise<readonly ThreadMessage[]>;
 };
@@ -112,6 +114,7 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
   const pollMs = options.pollMs ?? 300;
   const probeMs = options.probeMs ?? 60_000;
   const blockedWarningMs = options.blockedWarningMs ?? 10 * 60_000;
+  const now = options.now ?? Date.now;
   return async (request, signal, onUpdate, onThreadUnavailable) => {
     signal.throwIfAborted();
     const files = turnFiles(privateRoot, request);
@@ -177,7 +180,7 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
       }
       // A worker may finish during the status lookup. Consume its result before acting on the observation.
       if (observed === "gone") throw acknowledged ? new SessionLostError() : new DeliveryAmbiguousError();
-      if (observed && options.onIssue && files.blockedNotice(observed, blockedWarningMs)) {
+      if (observed && options.onIssue && files.blockedNotice(observed, blockedWarningMs, now())) {
         options.onIssue(`Job ${request.jobId} (${session.runner}) has remained blocked or in error. Check its reserved pane.`);
       }
       observed = undefined;

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, rmSync, writeFileSync,
+  closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, rmSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
@@ -123,7 +123,8 @@ export function turnFiles(root: string, request: TurnRequest) {
     return { claimed: true, claim };
   }
   // Keep the first blocked observation and the notification receipt across service restarts.
-  function blockedNotice(status: Exclude<SessionHealth, "gone">, thresholdMs: number): boolean {
+  // The marker's mtime records the first observation on the caller's clock.
+  function blockedNotice(status: Exclude<SessionHealth, "gone">, thresholdMs: number, now: number): boolean {
     const pending = path + ".blocked";
     const notified = path + ".notified";
     if (status !== "blocked") {
@@ -134,11 +135,13 @@ export function turnFiles(root: string, request: TurnRequest) {
     if (lstatSync(notified, { throwIfNoEntry: false })) return false;
     const first = lstatSync(pending, { throwIfNoEntry: false });
     if (!first) {
-      try { writeFileSync(pending, "", { flag: "wx", mode: 0o600 }); }
-      catch (error) { if (!hasCode(error, "EEXIST")) throw error; }
+      try {
+        writeFileSync(pending, "", { flag: "wx", mode: 0o600 });
+        utimesSync(pending, now / 1000, now / 1000);
+      } catch (error) { if (!hasCode(error, "EEXIST")) throw error; }
       return false;
     }
-    if (Date.now() - first.mtimeMs < thresholdMs) return false;
+    if (now - first.mtimeMs < thresholdMs) return false;
     try { renameSync(pending, notified); }
     catch (error) {
       if (hasCode(error, "ENOENT")) return false;

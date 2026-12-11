@@ -6,6 +6,19 @@ import { z } from "zod";
 export const cli = join(import.meta.dir, "../../src/cli.ts");
 export const wire = join(import.meta.dir, "attached-slack.ts");
 const input = z.object({ channel: z.string(), thread: z.string(), message: z.string() });
+// A child CLI that outlives this is stalled. Every test that spawns one sets its own limit to
+// sessionTestMs, so a slow but progressing child under load is never what fails a test.
+export const stallGuardMs = 30_000;
+export const sessionTestMs = 2 * stallGuardMs;
+
+/** Kill a stalled child and name the stall instead of reporting an exit code. */
+export async function settled(child: {
+  exited: Promise<number>; stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; signalCode: NodeJS.Signals | number | null;
+}) {
+  const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  if (child.signalCode === "SIGKILL") throw new Error(`Child CLI stalled past ${stallGuardMs}ms: ${err}`);
+  return { code, out, err };
+}
 
 export function readTurn(prompt: string) {
   const receipt = prompt.match(/\bslack reply ([\w-]+) --stdin/u)?.[1];
@@ -21,10 +34,9 @@ export function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.",
     EIN_SNIFFER_DELEGATION: "none" };
   async function run(args: string[], stdin = "") {
     const child = Bun.spawn([process.execPath, "--no-env-file", cli, ...args], {
-      cwd: folder, env: { ...env, ...agentEnv }, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe", timeout: 4000, killSignal: "SIGKILL",
+      cwd: folder, env: { ...env, ...agentEnv }, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe", timeout: stallGuardMs, killSignal: "SIGKILL",
     });
-    const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    return { code, out, err };
+    return settled(child);
   }
   async function success(args: string[], stdin?: string) {
     const result = await run(args, stdin);
@@ -53,7 +65,8 @@ export function sessionFixture(rootText = "<@UBOT> Stand by for the inventory.",
       cwd: folder, env: { ...env, FIXTURE: folder, FIXTURE_ROOT_TEXT: rootText, FIXTURE_PARALLEL: parallel ? "1" : "",
         FIXTURE_MANUAL_EVENTS: agentEnv.FIXTURE_MANUAL_EVENTS ?? "",
         EIN_APP_TOKEN: "xapp-test", EIN_BOT_TOKEN: "xoxb-test" },
-      stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 12000, killSignal: "SIGKILL",
+      // The receiver lives for the whole test; its guard only reaps it after a test timeout skipped cleanup.
+      stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: sessionTestMs + stallGuardMs, killSignal: "SIGKILL",
       ipc(message: unknown) {
         if (typeof message === "string") {
           acks.push(message);

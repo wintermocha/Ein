@@ -6,6 +6,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JobQueue, threadCutoff, type JobInput } from "../src/orchestrator/job-queue";
+import { prepareOrchestration } from "../src/orchestrator/orchestrator";
+import { exitObservedAtStop, supervisionOf } from "./fixtures/interrupted-handover";
 import type { VerificationEvidence } from "../src/orchestrator/verification-ledger";
 import { installLessonRecorder, isolateLessonEnvironment } from "./fixtures/lesson-recorder";
 
@@ -275,6 +277,38 @@ test("restart hands an interrupted task over only after its recorded worker grou
     const review = queue.get(job!.id)!;
     expect(review.stage).toBe("verification-review");
     expect(review.context).toContain("수신기가 재시작됐습니다.");
+  } finally {
+    worker.kill("SIGKILL");
+  }
+});
+
+test("stopping orchestrate during a restart handover waits for it and leaves the task for the next start", async () => {
+  queue.enqueue(input("interrupted"));
+  const [job] = queue.ready();
+  queue.verification.delegate(job!, { spec: verificationSpec, cwd: directory, worker: "codex", main: mainSession, bindProject: false });
+  const task = queue.verification.claim(queue.get(job!.id)!)!;
+  const worker = spawn("/bin/sleep", ["600"], { detached: true, stdio: "ignore" });
+  await once(worker, "spawn");
+  try {
+    queue.verification.setProcessGroup(task.id, worker.pid!);
+    database.close();
+    open();
+    using probe = exitObservedAtStop();
+    using supervision = supervisionOf(queue.verification);
+    let fatal = 0;
+    const orchestration = prepareOrchestration({
+      config: { team: "T", appId: "A", botUser: "UBOT", ownerUser: "owner", blockedUsers: [], watchChannels: [],
+        otherUserReplyRate: {}, projects: {}, stateFile: join(directory, "test.db"), taskVerification: { enabled: true } },
+      runner: "codex", queue, botToken: "xoxb-test", signal: new AbortController().signal, onFatal: () => { fatal++; },
+    });
+    orchestration.start();
+    await probe.probing;
+    await orchestration.stop();
+    expect(supervision.settled).toBe(true);
+    expect(fatal).toBe(0);
+    expect(queue.get(job!.id)?.stage).toBe("verification");
+    expect(database.query("SELECT phase, processGroup FROM verified_tasks WHERE id = ?").get(task.id))
+      .toEqual({ phase: "running", processGroup: worker.pid! });
   } finally {
     worker.kill("SIGKILL");
   }

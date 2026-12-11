@@ -140,7 +140,9 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
   progress = state.progress ? startProgress({
     store: state.progress, scope: inbox.sessionId, botToken, botUser: config.botUser, signal: active, onIssue,
   }) : undefined;
-  inbox.tasks.recover(Boolean(config.taskVerification?.enabled));
+  // A task whose worker may outlive the old receiver is handed over only after its group's exit is confirmed.
+  const supervision = inbox.tasks.superviseInterrupted(inbox.tasks.recover(Boolean(config.taskVerification?.enabled)), active,
+    { changed: wake, held: onIssue, failed });
   const work = async () => {
     while (!active.aborted) {
       const change = once(events, "change", { signal: active });
@@ -177,7 +179,7 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
     "Ein: Slack을 연결했습니다. 같은 에이전트에서 slack next를 실행하세요.");
   return { wake, async stop() {
     lifetime.abort();
-    await Promise.all([ipc.close(), scheduler.stopped(), sender, pushing, controls, working, progress?.stop(), choiceWorker?.stop()]);
+    await Promise.all([ipc.close(), scheduler.stopped(), sender, pushing, controls, working, progress?.stop(), choiceWorker?.stop(), supervision]);
   } };
 }
 

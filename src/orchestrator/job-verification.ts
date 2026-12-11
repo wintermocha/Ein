@@ -7,9 +7,7 @@ import type { JobQueue } from "./job-queue";
 import { jobClarifications } from "./job-questions";
 import type { Job } from "./job-schema";
 import type { TaskSpec } from "./task-spec";
-import { hostBootId } from "./host-boot-id";
-import { restartNotice, VerificationLedger, type VerificationTask } from "./verification-ledger";
-import { waitForGroupExit } from "./worker-process";
+import { VerificationLedger, type VerificationTask } from "./verification-ledger";
 
 type Assignment = {
   readonly spec: Omit<TaskSpec, "maxMinutes" | "maxTokens"> & { project: string };
@@ -20,9 +18,6 @@ type Assignment = {
 };
 
 const jobReceiptPrefix = "job:";
-
-/** A task whose worker group was alive when the previous receiver stopped. */
-export type InterruptedWorker = { readonly id: string; readonly attempt: number; readonly processGroup: number };
 
 export class JobVerification extends VerificationLedger {
   constructor(db: Database, private readonly queue: JobQueue, progress: () => ProgressStore | undefined) {
@@ -65,35 +60,10 @@ export class JobVerification extends VerificationLedger {
     return job;
   }
 
-  /** Escalates interrupted tasks, except those whose worker group may still run; the caller confirms those. */
-  override recover(enabled: boolean): InterruptedWorker[] {
-    const bootId = hostBootId();
-    return this.db.transaction(() => {
-      const groups = this.db.query<InterruptedWorker & { processGroupBootId: string | null }, [string]>(
-        `SELECT id, attempt, processGroup, processGroupBootId FROM verified_tasks
-          WHERE session = ? AND phase = 'running' AND processGroup IS NOT NULL`).all(this.session);
-      const interrupted: InterruptedWorker[] = [];
-      for (const { processGroupBootId, ...group } of groups) {
-        // A reboot ended the old group, and its PGID may now name an unrelated one. Unknown boots still need a probe.
-        if (bootId && processGroupBootId && processGroupBootId !== bootId) this.setProcessGroup(group.id, null);
-        else interrupted.push(group);
-      }
-      super.recover(enabled, new Set(interrupted.map(task => task.id)));
-      return interrupted;
-    })();
-  }
-
-  /**
-   * Hands an interrupted task to the main session once its saved group is gone. The guard kills the group when
-   * the receiver dies, but asynchronously, so a fast restart can arrive first. False keeps the task held.
-   */
-  async handOverInterrupted(task: InterruptedWorker, signal: AbortSignal): Promise<boolean> {
-    if (!await waitForGroupExit(task.processGroup, 5000, signal)) return false;
-    this.db.transaction(() => {
-      this.setProcessGroup(task.id, null);
-      this.escalate(task.id, task.attempt, restartNotice);
-    })();
-    return true;
+  /** Releases groups of an earlier boot before deferring the rest; see `VerificationLedger.recover`. */
+  override recover(enabled: boolean) {
+    this.recoverProcessGroups();
+    return super.recover(enabled);
   }
 
   protected deliver(task: VerificationTask, answer: string) {

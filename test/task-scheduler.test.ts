@@ -13,6 +13,9 @@ import * as processes from "../src/orchestrator/worker-process";
 import * as workers from "../src/orchestrator/worker-task";
 import { AttachedInbox } from "../src/slack/attached-inbox";
 import { DeliveryStore } from "../src/slack/delivery-store";
+import { serveAttached } from "../src/slack/session";
+import { ReceiverState } from "../src/state";
+import { exitObservedAtStop, supervisionOf } from "./fixtures/interrupted-handover";
 
 const config: Config = { team: "TTEST", appId: "AEIN", botUser: "UBOT", ownerUser: "UOWNER",
   blockedUsers: [], watchChannels: [], otherUserReplyRate: {}, projects: {}, stateFile: ":memory:" };
@@ -231,6 +234,65 @@ test("an attached task whose worker group outlives the confirmation stays held a
     await worker.stop();
   }
 }, 10000);
+
+test("an attached handover stopped while its exit probe is in flight leaves the task running for the next start", async () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const live = delegate(inbox, "worker stopped mid-check");
+  const worker = group();
+  try {
+    expect(inbox.tasks.claim()?.id).toBe(live);
+    inbox.tasks.setProcessGroup(live, worker.control.groupId);
+    const restored = new AttachedInbox(db, deliveries, "lead");
+    const [task] = restored.tasks.recover(true);
+    const stopping = new AbortController();
+    // The probe in flight observes the exit, but the receiver stopped first.
+    using _wait = spyOn(processes, "waitForGroupExit").mockImplementation(async () => {
+      stopping.abort();
+      return true;
+    });
+    await expect(restored.tasks.handOverInterrupted(task!, stopping.signal)).rejects.toBe(stopping.signal.reason);
+    expect(restored.tasks.controlPhase(live)).toBe("running");
+    expect(restored.tasks.processGroup(live)).toBe(worker.control.groupId);
+    expect(restored.claim(false)).toBeUndefined();
+  } finally {
+    await worker.stop();
+  }
+});
+
+test("stopping the attached receiver during a restart handover waits for it and leaves the task for the next start", async () => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "ein-attached-stop-")));
+  const stateFile = join(folder, "state.sqlite");
+  const session = JSON.stringify([config.ownerUser, folder, "session:lead"]);
+  const worker = group();
+  let state = new ReceiverState(stateFile, config.team, config.botUser, { session });
+  try {
+    const live = delegate(state.inbox!, "interrupted worker");
+    expect(state.inbox!.tasks.claim()?.id).toBe(live);
+    state.inbox!.tasks.setProcessGroup(live, worker.control.groupId);
+    state.close();
+    state = new ReceiverState(stateFile, config.team, config.botUser, { session });
+    using probe = exitObservedAtStop();
+    using supervision = supervisionOf(state.inbox!.tasks);
+    // Progress for the running task must never reach Slack from a test.
+    using _offline = spyOn(globalThis, "fetch").mockImplementation(Object.assign(
+      () => Promise.reject(new Error("offline test")), { preconnect: globalThis.fetch.preconnect }));
+    const fatal: unknown[] = [];
+    const attached = await serveAttached({ id: "session:lead" }, state, { ...config, stateFile }, "xoxb-test",
+      new AbortController().signal, error => { fatal.push(error); });
+    await probe.probing;
+    await attached.stop();
+    expect(supervision.settled).toBe(true);
+    expect(fatal).toEqual([]);
+    expect(state.inbox!.tasks.controlPhase(live)).toBe("running");
+    expect(state.inbox!.tasks.processGroup(live)).toBe(worker.control.groupId);
+  } finally {
+    state.close();
+    await worker.stop();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
 
 test("an attached worker outliving a SIGKILLed receiver is handed over only after its group's exit is confirmed", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ein-attached-restart-")));

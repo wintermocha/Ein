@@ -77,6 +77,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
   let sender: Promise<void> | undefined;
   let progress: ProgressHandle | undefined;
   let choiceWorker: ReturnType<typeof startChoiceWorker> | undefined;
+  let supervision: Promise<void> | undefined;
   queue.catchUpOwnedChoices();
   const dispatcher = new Dispatcher({
     config, queue, runner, neutralDirectory, onFatal, onIssue,
@@ -99,7 +100,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
     start() {
       if (sender || signal.aborted) return;
       queue.corrections.recover();
-      void queue.verification.superviseInterrupted(queue.verification.recover(Boolean(config.taskVerification?.enabled)), signal,
+      supervision = queue.verification.superviseInterrupted(queue.verification.recover(Boolean(config.taskVerification?.enabled)), signal,
         { changed: wake, held: onIssue, failed: () => onFatal() });
       if (options.choices) {
         choiceWorker = startChoiceWorker({
@@ -131,7 +132,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
     wake,
     async stop() {
       controller.abort();
-      await Promise.all([dispatcher.stop().catch(onFatal), sender, progress?.stop(), choiceWorker?.stop()]);
+      await Promise.all([dispatcher.stop().catch(onFatal), sender, progress?.stop(), choiceWorker?.stop(), supervision]);
     },
   };
 }

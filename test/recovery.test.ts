@@ -12,6 +12,7 @@ function setup(respond: (url: URL, request: Request) => Response) {
   const requests: URL[] = [];
   const events: unknown[] = [];
   const issues: string[] = [];
+  const skipped: string[] = [];
   const controller = new AbortController();
   const http = ky.create({
     fetch: async (input) => {
@@ -29,9 +30,11 @@ function setup(respond: (url: URL, request: Request) => Response) {
     window,
     http,
     onIssue: (reason: string) => { issues.push(reason); },
+    unreadable: new Set<string>(),
+    onUnreadable: (diagnostic: string) => { skipped.push(diagnostic); },
     onEvent: (event: unknown) => { events.push(event); },
   };
-  return { requests, events, issues, options, controller };
+  return { requests, events, issues, skipped, options, controller };
 }
 
 test("reads all history and reply pages, discovers parents and adds DM context", async () => {
@@ -80,23 +83,74 @@ test("retains a gap on thread_not_found when it did not request a thread", async
   expect(await recover(run.options)).toBe(false);
 });
 
-test("leaves the checkpoint pending while continuing independent channels on missing scope", async () => {
+test("skips channels without access and completes the gap from the readable ones", async () => {
   const run = setup(url => url.searchParams.get("channel")?.startsWith("C")
     ? Response.json({ ok: false, error: "missing_scope", detail: "SECRET-DATA" })
     : page([message(at(1))]));
-  expect(await recover({ ...run.options, channels: ["C01", "C02", "D01", "C02"] })).toBe(false);
-  expect(run.issues).toHaveLength(2);
-  expect(run.issues).toContainEqual(expect.stringMatching(/missing_scope.*C01/));
-  expect(run.issues).toContainEqual(expect.stringMatching(/missing_scope.*C02/));
-  expect(run.issues.join(" ")).not.toContain("SECRET-DATA");
-  expect(run.events).toHaveLength(1);
+  expect(await recover({ ...run.options, channels: ["C01", "C02", "D01", "C02"] })).toBe(true);
+  expect(run.issues).toBeEmpty();
+  expect(run.skipped).toHaveLength(2);
+  expect(run.skipped).toContainEqual(expect.stringMatching(/missing_scope.*C01/));
+  expect(run.skipped).toContainEqual(expect.stringMatching(/missing_scope.*C02/));
+  expect(run.skipped.join(" ")).not.toContain("SECRET-DATA");
+  expect(run.events).toEqual([expect.objectContaining({ channel: "D01", ts: at(1) })]);
 });
 
 test("keeps untrusted content out of permission diagnostics", async () => {
   const run = setup(() => Response.json({ ok: false, error: "channel_not_found" }));
-  expect(await recover({ ...run.options, channels: ["C01\nsecret"] })).toBe(false);
+  expect(await recover({ ...run.options, channels: ["C01\nsecret"] })).toBe(true);
+  expect(run.skipped).toHaveLength(1);
+  expect(run.skipped[0]).not.toContain("secret");
+});
+
+test("a removed bot or deleted channel no longer blocks recovery of other tracked threads", async () => {
+  const run = setup(url => url.searchParams.get("channel") === "C01"
+    ? Response.json({ ok: false, error: "not_in_channel" })
+    : page([message(at(2))]));
+  const threads = [
+    { channel: "C01", threadTs: at(1) },
+    { channel: "C01", threadTs: at(3) },
+    { channel: "C02", threadTs: at(1) },
+  ];
+  expect(await recover({ ...run.options, threads })).toBe(true);
+  expect(run.requests.filter(url => url.searchParams.get("channel") === "C01")).toHaveLength(1);
+  expect(run.events).toContainEqual(expect.objectContaining({ channel: "C02", ts: at(2), thread_ts: at(1) }));
+  expect(run.issues).toBeEmpty();
+});
+
+test("reports an unreadable channel once across retries and reconnects of the same process", async () => {
+  const run = setup(url => url.searchParams.get("channel") === "G01"
+    ? Response.json({ ok: false, error: "channel_not_found" })
+    : page([]));
+  // A watched channel and a tracked thread in the same channel produce a single report.
+  const options = { ...run.options, channels: ["G01", "D01"], threads: [{ channel: "G01", threadTs: at(1) }] };
+  for (let pass = 0; pass < 3; pass++) expect(await recover(options)).toBe(true);
+  expect(run.skipped).toEqual([expect.stringMatching(/channel_not_found G01$/)]);
+  expect(run.issues).toBeEmpty();
+});
+
+test("reports an unreadable channel once even when Slack changes the reason on a reconnect", async () => {
+  const reasons = ["not_in_channel", "channel_not_found", "access_denied"];
+  let pass = 0;
+  const run = setup(url => url.searchParams.get("channel") === "C01"
+    ? Response.json({ ok: false, error: reasons[pass] })
+    : page([]));
+  const options = { ...run.options, channels: ["C01", "D01"] };
+  for (; pass < reasons.length; pass++) expect(await recover(options)).toBe(true);
+  expect(run.skipped).toEqual([expect.stringMatching(/not_in_channel C01$/)]);
+});
+
+test.each([
+  ["an HTTP 5xx", () => new Response(null, { status: 503 })],
+  ["a network failure", () => { throw new TypeError("fixture network failure"); }],
+])("keeps the gap open on %s while still skipping an unreadable channel", async (_name, transient) => {
+  const run = setup(url => url.searchParams.get("channel") === "C01"
+    ? Response.json({ ok: false, error: "not_in_channel" })
+    : transient());
+  expect(await recover({ ...run.options, channels: ["C01", "D01"] })).toBe(false);
+  expect(run.skipped).toEqual([expect.stringMatching(/not_in_channel C01$/)]);
   expect(run.issues).toHaveLength(1);
-  expect(run.issues[0]).not.toContain("secret");
+  expect(run.issues[0]).not.toContain("C01");
 });
 
 test.each([
@@ -150,7 +204,7 @@ test("cancels a Slack rate-limit wait without polling more targets", async () =>
 test("does not probe every thread of a channel after Slack rejects thread access", async () => {
   const run = setup(url => url.pathname.endsWith("history") ? page([]) : Response.json({ ok: false, error: "missing_scope" }));
   const threads = [1, 2, 3].map(n => ({ channel: "D01", threadTs: at(n) }));
-  expect(await recover({ ...run.options, threads })).toBe(false);
+  expect(await recover({ ...run.options, threads })).toBe(true);
   expect(run.requests.filter(url => url.pathname.endsWith("replies"))).toHaveLength(1);
 });
 

@@ -85,6 +85,16 @@ export async function groupHasExited(pid: number): Promise<boolean> {
   } catch { return false; }
 }
 
+/** Waits up to `ms` for the group to disappear; false means its exit is still unconfirmed. */
+export async function waitForGroupExit(pid: number, ms: number, signal?: AbortSignal): Promise<boolean> {
+  const deadline = performance.now() + ms;
+  while (!await groupHasExited(pid)) {
+    if (performance.now() >= deadline) return false;
+    await delay(25, undefined, { signal });
+  }
+  return true;
+}
+
 export async function terminateWorkerGroup(pid: number) {
   let denied;
   try {
@@ -95,11 +105,7 @@ export async function terminateWorkerGroup(pid: number) {
     if (!(cause instanceof Error && "code" in cause && cause.code === "EPERM")) throw new WorkerCleanupError(cause);
     denied = cause;
   }
-  const deadline = performance.now() + 2000;
-  while (!await groupHasExited(pid)) {
-    if (performance.now() >= deadline) throw new WorkerCleanupError(denied);
-    await delay(25);
-  }
+  if (!await waitForGroupExit(pid, 2000)) throw new WorkerCleanupError(denied);
 }
 
 // The receiver owns the write end of this pipe. Even a SIGKILL closes it.

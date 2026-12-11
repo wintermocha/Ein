@@ -99,7 +99,12 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
     start() {
       if (sender || signal.aborted) return;
       queue.corrections.recover();
-      queue.verification.recover(Boolean(config.taskVerification?.enabled));
+      for (const task of queue.verification.recover(Boolean(config.taskVerification?.enabled))) {
+        void queue.verification.handOverInterrupted(task, signal).then(confirmed => {
+          if (confirmed) wake();
+          else onIssue(`작업 ${task.id}의 이전 워커 프로세스 그룹 종료를 확인하지 못해 메인 세션 이관을 보류합니다. 그룹이 종료된 뒤 수신기를 다시 시작하세요.`);
+        }, () => { if (!signal.aborted) onFatal(); });
+      }
       dispatcher.cleanTurns();
       if (options.choices) {
         choiceWorker = startChoiceWorker({

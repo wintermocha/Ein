@@ -118,7 +118,7 @@ Usage: sniffer [--home DIRECTORY] COMMAND
   memory read --id MEMORY_ID [--format json|markdown] [--project app]
   memory save --input memory.md --if-revision new|BLOB --request-id ID [--project app | --global]
   memory promote --id ID --to group:work --if-revision BLOB --request-id ID --dry-run|--apply
-  memory recover --request-id ID
+  memory recover --request-id ID | --list
   memory recall --id ID [--force]     (inside a sniffer run session)
   doctor --host claude|codex|agy [--executable PATH]
   install-hooks                     (merge Codex and agy user hooks for native recall)

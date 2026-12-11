@@ -10,7 +10,7 @@ import (
 	"ein.local/sniffer/internal/model"
 )
 
-var errRecoverNeedsOperator = errors.New("memory recover requires a standalone operator session")
+var errRecoverNeedsOperator = errors.New("memory recover는 독립 운영자 세션에서만 실행할 수 있습니다")
 
 var boundSessionEnv = []string{expectedProjectEnv, delegationEnv, "EIN_SNIFFER_ROLE", "EIN_SNIFFER_RUN_ID"}
 
@@ -37,12 +37,23 @@ func (a app) recoverMemory(ctx context.Context, args []string) error {
 		return errRecoverNeedsOperator
 	}
 	f := a.flags("memory recover")
-	req := f.String("request-id", "", "transaction ID")
+	req := f.String("request-id", "", "복구할 트랜잭션 ID")
+	list := f.Bool("list", false, "미완료 트랜잭션 목록 조회")
 	if err := parse(f, args); err != nil {
 		return err
 	}
-	if err := required("--request-id", *req); err != nil {
-		return err
+	if *list {
+		if f.NFlag() != 1 {
+			return errors.New("--list와 --request-id는 함께 사용할 수 없습니다")
+		}
+		pending, err := a.st().PendingTransactions()
+		if err != nil {
+			return err
+		}
+		return a.json(pending)
+	}
+	if *req == "" {
+		return errors.New("--request-id 또는 --list를 지정하세요")
 	}
 	result, err := a.st().Recover(ctx, *req)
 	if err != nil {

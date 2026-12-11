@@ -1,9 +1,10 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../src/config";
+import { JobQueue } from "../src/orchestrator/job-queue";
 import { TaskRunner } from "../src/orchestrator/task-runner";
 import { taskSpec } from "../src/orchestrator/task-spec";
 import * as workers from "../src/orchestrator/worker-task";
@@ -106,6 +107,62 @@ test("cancelling the task during the Sniffer lookup starts no worker", async () 
   expect(runs).not.toHaveBeenCalled();
   expect(escalations).not.toHaveBeenCalled();
 });
+
+test.each(["SIGKILL", "SIGHUP"] as const)("an orchestrate worker's group dies with a %s receiver and restart hands it over only after", async signal => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ein-receiver-death-")));
+  const bin = join(root, "bin");
+  const folder = join(root, "project");
+  const pidFile = join(root, "worker.pid");
+  const dbPath = join(root, "state.sqlite");
+  for (const directory of [bin, folder]) mkdirSync(directory);
+  // The fake worker records its PID, which is also its group ID, then runs until something kills the group.
+  // The test never owns this grandchild, so it never signals the saved PGID: a failed guard leaves only a
+  // worker that ends itself well after the exit check below and the test timeout.
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile + ".tmp")}\nmv ${JSON.stringify(pidFile + ".tmp")} ${JSON.stringify(pidFile)}\nexec /bin/sleep 30\n`, { mode: 0o700 });
+  const script = join(root, "receiver.ts");
+  const source = (name: string) => JSON.stringify(join(import.meta.dir, "../src/orchestrator", name));
+  writeFileSync(script, `
+import { Database } from "bun:sqlite";
+import { JobQueue } from ${source("job-queue")};
+import { TaskRunner } from ${source("task-runner")};
+const queue = new JobQueue(new Database(${JSON.stringify(dbPath)}, { strict: true }));
+queue.enqueue({ key: "work", ts: "5.000001", text: "work", conversation: JSON.stringify(["T", "C", "1"]),
+  channel: "C", threadTs: "1", source: "mention", user: "UOWNER" });
+queue.verification.delegate(queue.ready()[0], { spec: { project: "fixture", goal: "Inspect files", mode: "read",
+  checks: [{ path: "index.html" }], criteria: [] }, cwd: ${JSON.stringify(folder)}, worker: "claude",
+  main: { runner: "claude", model: "fixture" }, bindProject: false });
+const task = queue.verification.claim(queue.ready()[0]);
+await new TaskRunner(queue.verification, ${JSON.stringify({ ...config, projects: { fixture: { path: folder, channels: [] } } })},
+  () => {}, new AbortController().signal, { runner: "claude" }).run(task);
+`);
+  const receiver = Bun.spawn([process.execPath, "--no-env-file", script], {
+    cwd: root, env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, EIN_HOME: join(root, "ein") }, stdout: "ignore", stderr: "ignore",
+  });
+  try {
+    const started = performance.now() + 5000;
+    while (!existsSync(pidFile) && receiver.exitCode === null && performance.now() < started) await Bun.sleep(20);
+    const group = Number(readFileSync(pidFile, "utf8"));
+    expect(group).toBeGreaterThan(1);
+    receiver.kill(signal);
+    await receiver.exited;
+    const deadline = performance.now() + 3000;
+    while (!await workers.groupHasExited(group) && performance.now() < deadline) await Bun.sleep(25);
+    expect(await workers.groupHasExited(group)).toBe(true);
+
+    using db = new Database(dbPath, { strict: true });
+    const queue = new JobQueue(db);
+    const interrupted = queue.verification.recover(true);
+    expect(interrupted).toEqual([expect.objectContaining({ attempt: 1, processGroup: group })]);
+    expect(queue.get(1)?.stage).toBe("verification");
+    expect(await queue.verification.handOverInterrupted(interrupted[0]!, AbortSignal.timeout(5000))).toBe(true);
+    expect(queue.get(1)?.stage).toBe("verification-review");
+  } finally {
+    // Only the receiver handle is ours. Killing it hands any live worker group to its guard.
+    receiver.kill("SIGKILL");
+    await receiver.exited;
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15_000);
 
 test("scope, out-of-scope, undecided items and the stop condition reach the worker and the verifier", async () => {
   using db = new Database(":memory:", { strict: true });

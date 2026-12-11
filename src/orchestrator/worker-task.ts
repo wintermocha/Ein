@@ -26,6 +26,8 @@ function durationMs(key: string, fallback: number): number {
 
 type WorkerRequest = {
   readonly observer?: WorkerObserver;
+  // Receives the worker group when it starts and null once its exit is confirmed, so a restart can verify it.
+  readonly processGroup?: (groupId: number | null) => void;
   readonly purpose: "task" | "verification";
   readonly runner: Runner;
   readonly model: string | undefined;
@@ -37,7 +39,6 @@ type WorkerRequest = {
   readonly signal: AbortSignal;
   // Only the interactive `ein task` command shows worker diagnostics; receiver paths discard them unread.
   readonly showStderr?: boolean;
-  readonly worktree?: boolean;
 };
 
 async function workerArgs({ purpose, runner, model, effort, cwd, signal, access, observer }: WorkerRequest, executable: string,
@@ -137,10 +138,10 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   signal.throwIfAborted();
   // Hold the worker until the independent crash guard is listening. EOF before the
   // handshake makes this shell exit, including a receiver crash during startup.
-  const guarded = Boolean(observer || request.worktree);
-  const child = spawn(guarded ? "/bin/sh" : executable, guarded ? [
+  // Every worker is guarded: its detached group must not outlive the process that owns it.
+  const child = spawn("/bin/sh", [
     "-c", 'IFS= read -r ready && exec "$@"', "ein-worker", executable, ...argv,
-  ] : argv, {
+  ], {
     cwd: realpathSync(cwd), env,
     stdio: ["pipe", "pipe", request.showStderr ? "inherit" : "ignore"], detached: true,
   });
@@ -150,7 +151,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   void closed.catch(() => {});
   // A CLI may exit before reading stdin, for example if it rejects an option.
   child.stdin.on("error", () => {});
-  const guard = guarded && child.pid ? guardWorker(child.pid) : undefined;
+  const guard = child.pid ? guardWorker(child.pid) : undefined;
   const interrupted = Promise.withResolvers<never>();
   void interrupted.promise.catch(() => {});
   const pid = child.pid;
@@ -214,6 +215,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
   if (signal.aborted) cancel();
   try {
     // Keep the group identifiable even if the guard or file watcher fails during startup.
+    if (pid) request.processGroup?.(pid);
     if (observer && pid) observer.process(workerControl(child, pid, () => {
       interrupted.reject(new WorkerCleanupError());
       void terminate().catch(interrupted.reject);
@@ -227,7 +229,7 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
       // Output remains observable if the OS loses the watch while a task is running.
       files.on("error", () => files?.close());
     }
-    child.stdin.end(guarded ? "ready\n" + task : task);
+    child.stdin.end("ready\n" + task);
     output = finalReply(runner, child.stdout, progress, observer);
     const result = Promise.all([closed, output]);
     // A cleanup failure after the leader exits rejects interrupted even without an observer,
@@ -258,24 +260,25 @@ export async function runWorker(request: WorkerRequest): Promise<string> {
     silence?.stop();
     signal.removeEventListener("abort", cancel);
     files?.close();
-    if (guarded) {
-      let confirmed = false;
+    let confirmed = false;
+    try {
+      child.stdout.destroy();
+      child.stdin.destroy();
+      await terminate();
+      confirmed = true;
+      // Finish accounting any buffered events before the scheduler releases this task.
+      if (output) await Promise.allSettled([closed, output]);
+    } catch (cause) {
+      throw cause instanceof WorkerCleanupError ? cause : new WorkerCleanupError(cause);
+    } finally {
       try {
-        child.stdout.destroy();
-        child.stdin.destroy();
-        await terminate();
-        confirmed = true;
-        // Finish accounting any buffered events before the scheduler releases this task.
-        if (output) await Promise.allSettled([closed, output]);
+        if (guard) await guard.close(confirmed);
       } catch (cause) {
-        throw cause instanceof WorkerCleanupError ? cause : new WorkerCleanupError(cause);
+        throw new WorkerCleanupError(cause);
       } finally {
-        try {
-          if (guard) await guard.close(confirmed);
-        } catch (cause) {
-          throw new WorkerCleanupError(cause);
-        } finally {
-          if (confirmed) observer?.process(undefined);
+        if (confirmed) {
+          observer?.process(undefined);
+          request.processGroup?.(null);
         }
       }
     }

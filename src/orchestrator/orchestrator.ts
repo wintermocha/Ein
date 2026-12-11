@@ -79,7 +79,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
   let choiceWorker: ReturnType<typeof startChoiceWorker> | undefined;
   queue.catchUpOwnedChoices();
   const dispatcher = new Dispatcher({
-    config, queue, runner, neutralDirectory, onFatal, onIssue,
+    config, queue, runner, neutralDirectory, turnDir, onFatal, onIssue,
     onChange: () => progress?.wake(),
     runTurn: createRunTurn(new HerdrRunner({ stateDir, installationId, workspaceLabel: config.herdrWorkspace, models: config.models }), turnDir, {
       onIssue,
@@ -105,6 +105,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
           else onIssue(`작업 ${task.id}의 이전 워커 프로세스 그룹 종료를 확인하지 못해 메인 세션 이관을 보류합니다. 그룹이 종료된 뒤 수신기를 다시 시작하세요.`);
         }, () => { if (!signal.aborted) onFatal(); });
       }
+      dispatcher.cleanTurns();
       if (options.choices) {
         choiceWorker = startChoiceWorker({
           store: options.choices, botToken: options.botToken, signal, onIssue, onFatal, onChange: wake,

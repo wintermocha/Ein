@@ -93,7 +93,8 @@ import { renameSync, writeFileSync } from "node:fs";
 const readyTmp = ${JSON.stringify(ready)} + ".tmp." + process.pid;
 writeFileSync(readyTmp, String(process.pid));
 renameSync(readyTmp, ${JSON.stringify(ready)});
-setInterval(() => {}, 1000);
+// The test never owns this grandchild; if cancel fails to reap it, it still ends on its own.
+setTimeout(() => process.exit(0), 20_000);
 `, { mode: 0o700 });
     const marker = `#!${process.execPath}
 await Bun.write(${JSON.stringify(downstream)}, "called");
@@ -110,11 +111,10 @@ console.log("녹음 확인");
       stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 8000, killSignal: "SIGKILL",
       env: { ...process.env, PATH: root + ":" + process.env.PATH, TMPDIR: scratch },
     });
-    let recorderPid = 0;
     try {
       for (let i = 0; i < 300 && !existsSync(ready) && child.exitCode === null; i++) await Bun.sleep(10);
       expect(existsSync(ready)).toBe(true);
-      recorderPid = Number(readFileSync(ready, "utf8").trim());
+      const recorderPid = Number(readFileSync(ready, "utf8").trim());
       expect(readdirSync(scratch).some(entry => entry.startsWith("ein-voice-record-"))).toBe(true);
       child.kill(name);
       expect(await child.exited).toBe(130);
@@ -124,13 +124,9 @@ console.log("녹음 확인");
       expect(existsSync(downstream)).toBe(false);
       expect(existsSync(draft)).toBe(false);
     } finally {
+      // Only the CLI handle is ours; never signal the recorder's saved PID, which the OS may have reused.
       child.kill("SIGKILL");
       await child.exited;
-      // Only the recorder this test spawned may be signalled.
-      if (recorderPid > 0) {
-        try { process.kill(recorderPid, "SIGKILL"); }
-        catch (e) { if (!(e instanceof Error && "code" in e && e.code === "ESRCH")) throw e; }
-      }
       rmSync(root, { recursive: true, force: true });
     }
   }, 12000);

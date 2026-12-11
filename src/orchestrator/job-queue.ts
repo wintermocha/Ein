@@ -9,6 +9,7 @@ import { compareSlackTs } from "../slack/thread-history";
 import { ChoiceStore, registerChoicePrompt } from "../slack/choice-store";
 import { MAX_SLACK_TEXT_LENGTH, sanitizeChoicePrompt, type ChoiceSpec } from "../slack/choice-spec";
 import { DispatchHold } from "./turn-contract";
+import type { TurnLifetime } from "./turn-files";
 import { JobQuestions } from "./job-questions";
 import { JobVerification } from "./job-verification";
 import { JobCorrections } from "./job-corrections";
@@ -105,18 +106,20 @@ export class JobQueue extends DeliveryStore {
   }
 
   /**
-   * True when this attempt's turn can never run or resume again, so its private turn files may go.
-   * A held job keeps every attempt for recovery; a missing job counts only when retention pruned it.
+   * Whether this attempt's turn can still run (`running`), can never run again (`finished`) or belongs to a
+   * job removed by retention (`pruned`). A held job keeps every attempt for recovery; a missing job counts as
+   * pruned only at or below the retention watermark.
    */
-  turnFinished(id: number, attempt: number): boolean {
+  turnLifetime(id: number, attempt: number): TurnLifetime {
     const job = this.get(id);
     if (!job) {
       const { last } = this.db.query<{ last: number }, []>(`SELECT MAX(COALESCE((SELECT MAX(id) FROM jobs), 0),
         COALESCE((SELECT id FROM pruned_job_id), 0)) AS last`).get()!;
-      return id <= last;
+      return id <= last ? "pruned" : "running";
     }
-    if (job.status === "held" || job.attempt < attempt) return false;
-    return job.attempt > attempt || !((job.status === "active" || job.status === "queued") && job.stage.startsWith("running/"));
+    if (job.status === "held" || job.attempt < attempt) return "running";
+    const live = job.attempt === attempt && (job.status === "active" || job.status === "queued") && job.stage.startsWith("running/");
+    return live ? "running" : "finished";
   }
 
   advance(id: number, attempt: number, step: Step): Job | undefined {

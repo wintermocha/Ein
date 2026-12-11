@@ -113,7 +113,9 @@ export class Dispatcher {
     const { turnDir, queue } = this.options;
     if (!turnDir) return;
     try {
-      removeFinishedTurns(turnDir, (id, attempt) => queue.turnFinished(id, attempt));
+      if (removeFinishedTurns(turnDir, (id, attempt) => queue.turnLifetime(id, attempt))) {
+        this.options.onIssue?.("예약 파일이나 결과 폴더를 확인할 수 없는 턴 파일은 정리하지 않았습니다. 턴 폴더의 권한과 심볼릭 링크를 확인하세요.");
+      }
     } catch {
       // lint-ratchet: fail-open -- leftover turn files are retried after the next committed turn or restart
       this.options.onIssue?.("완료된 턴 파일을 정리하지 못했습니다. 다음 턴이 끝나거나 다시 시작할 때 재시도합니다.");

@@ -5,6 +5,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { SetupError } from "../config";
 import { ensurePrivateDirectory } from "../private-directory";
 import type { SessionHealth } from "../herdr/runners";
 import { taskSpecTooLarge } from "./task-spec";
@@ -166,35 +167,55 @@ function unlinkIfPresent(path: string): void {
 }
 
 /**
- * Delete the reservation, receipt, result, input and transcript of every attempt `finished` reports as
- * unable to run again. The claim goes last so an interrupted sweep still finds the attempt next time.
+ * `running`: the attempt may still run or resume. `finished`: it can never run again, but its worker may
+ * still write late files. `pruned`: retention removed the job, so nothing can refer to the attempt anymore.
  */
-export function removeFinishedTurns(root: string, finished: (jobId: number, attempt: number) => boolean): void {
+export type TurnLifetime = "running" | "finished" | "pruned";
+
+/**
+ * Delete the receipt, result, input and transcript of every attempt that can no longer run. Its claim stays
+ * as a tombstone until the job is pruned: restart recovery still sees the reservation and never prompts the
+ * attempt again, and every later sweep removes a result its worker publishes late.
+ * Returns how many attempts were skipped because their claim or result directory could not be trusted.
+ */
+export function removeFinishedTurns(root: string, lifetime: (jobId: number, attempt: number) => TurnLifetime): number {
   const base = ensurePrivateDirectory(resolve(root));
   const claims = ensurePrivateDirectory(join(base, "claims"));
   const results = ensurePrivateDirectory(join(base, "results"));
+  let skipped = 0;
   for (const name of readdirSync(claims)) {
     const match = claimName.exec(name);
-    if (!match || !finished(Number(match[2]), Number(match[3]))) continue;
+    const state = match ? lifetime(Number(match[2]), Number(match[3])) : "running";
+    if (!match || state === "running") continue;
     const path = join(claims, name);
     let json: unknown;
     try { json = readJson(path, 1024); }
     catch (error) {
-      // lint-ratchet: fail-open -- an unreadable reservation is kept for the operator instead of guessing its files
-      if (error instanceof TurnError) continue;
-      throw error;
+      // lint-ratchet: fail-open -- an unreadable reservation is kept for the operator and reported by the caller
+      if (!(error instanceof TurnError)) throw error;
     }
     const parsed = claimSchema.safeParse(json);
-    if (!parsed.success) continue;
+    if (!parsed.success) {
+      skipped++;
+      continue;
+    }
     const { nonce } = parsed.data;
     const resultDir = join(results, match[1]!);
     if (lstatSync(resultDir, { throwIfNoEntry: false })) {
-      ensurePrivateDirectory(resultDir);
+      try { ensurePrivateDirectory(resultDir); }
+      catch (error) {
+        // lint-ratchet: fail-open -- never delete through a replaced directory; keep the claim and clean the rest
+        if (!(error instanceof SetupError)) throw error;
+        skipped++;
+        continue;
+      }
       const resultFile = join(resultDir, `${nonce}.json`);
       for (const file of [resultFile, resultFile + ".input", resultFile + ".thread.json"]) unlinkIfPresent(file);
     }
-    for (const file of [`${path}.${nonce}.ack`, path + ".blocked", path + ".notified", path]) unlinkIfPresent(file);
+    for (const file of [`${path}.${nonce}.ack`, path + ".blocked", path + ".notified"]) unlinkIfPresent(file);
+    if (state === "pruned") unlinkIfPresent(path);
   }
+  return skipped;
 }
 
 export function readTurnResult(path: string, request: TurnRequest): TurnResult | undefined {

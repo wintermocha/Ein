@@ -55,29 +55,39 @@ function finishedTurn(root: string, jobId: number, sessionId: string) {
   return { result, files: listFiles(root) };
 }
 
-test("removing finished turns deletes their claim, receipt, result, input and transcript but keeps other attempts", () => {
+test("a finished attempt keeps only its claim as a tombstone, so the next sweep removes a late result", () => {
   const root = join(dir, "turns");
   const live = finishedTurn(root, 8, "session");
-  finishedTurn(root, 7, "session");
+  const done = finishedTurn(root, 7, "session");
   finishedTurn(root, 9, "other session");
-  const unreadable = join(root, "claims", `${"0".repeat(64)}-7-2.json`);
-  writeFileSync(unreadable, "not json", { mode: 0o600 });
+  const lifetime = (jobId: number) => jobId === 8 ? "running" : jobId === 7 ? "finished" : "pruned";
+  const tombstone = done.files.find(file => /^claims\/[0-9a-f]{64}-7-1\.json$/u.test(file))!;
 
-  removeFinishedTurns(root, jobId => jobId !== 8);
+  expect(removeFinishedTurns(root, lifetime)).toBe(0);
+  expect(listFiles(root)).toEqual([...live.files, tombstone].sort());
 
-  expect(listFiles(root)).toEqual([...live.files, relative(root, unreadable)].sort());
+  // The worker of the finished attempt publishes after cleanup.
+  for (const path of [done.result, done.result + ".input", done.result + ".thread.json"]) writeFileSync(path, "{}", { mode: 0o600 });
+  expect(removeFinishedTurns(root, lifetime)).toBe(0);
+  expect(listFiles(root)).toEqual([...live.files, tombstone].sort());
+  // Restart recovery still sees the original reservation and never reserves the attempt again.
+  expect(turnFiles(root, { ...request, jobId: 7, session: { ...request.session, id: "session" } }).reserve(60_000).claimed).toBe(false);
 });
 
-test("removing finished turns never deletes through a result directory replaced by a symlink", () => {
+test("an untrusted claim or result directory is skipped without stopping the sweep or deleting through a symlink", () => {
   const root = join(dir, "turns");
-  const { result } = finishedTurn(root, 7, "session");
+  const broken = finishedTurn(root, 7, "session");
+  const healthy = finishedTurn(root, 9, "other session").files.filter(file => !broken.files.includes(file));
   const outside = join(dir, "outside");
-  renameSync(dirname(result), outside);
-  symlinkSync(outside, dirname(result));
+  renameSync(dirname(broken.result), outside);
+  symlinkSync(outside, dirname(broken.result));
+  writeFileSync(join(root, "claims", `${"0".repeat(64)}-7-2.json`), "not json", { mode: 0o600 });
 
-  expect(() => removeFinishedTurns(root, () => true)).toThrow();
-  expect(readdirSync(outside).length).toBe(3);
-  expect(listFiles(join(root, "claims")).length).toBe(3);
+  expect(removeFinishedTurns(root, () => "pruned")).toBe(2);
+  expect(readdirSync(outside)).toHaveLength(3);
+  expect(listFiles(join(root, "claims")).filter(file => /-7-[12]\.json/u.test(file))).toHaveLength(4);
+  expect(healthy).toHaveLength(6);
+  expect(listFiles(root).filter(file => healthy.includes(file))).toEqual([]);
 });
 
 test("a result file over the read limit is rejected before parsing with the limit named", () => {

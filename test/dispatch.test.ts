@@ -336,10 +336,12 @@ function publishResult(frame: TurnFrame, result: unknown) {
   writeFileSync(frame.resultFile, JSON.stringify({ jobId: frame.jobId, attempt: frame.attempt, result }));
 }
 
-test("committed turns leave no private turn files while a held attempt keeps its reservation", async () => {
+test("committed turns keep only a claim tombstone, remove late results and drop the tombstone once retention prunes the job", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ein-turn-cleanup-"));
   const turnDir = join(dir, "turns");
+  const frames = new Map<number, TurnFrame>();
   const h = createHarness(createRunTurn(fileRuntime((frame, prompt) => {
+    frames.set(frame.jobId, frame);
     if (prompt.includes("TOKEN-HOLD")) return;
     publishResult(frame, prompt.includes("TOKEN-ASK") ? { kind: "ask", question: "어느 쪽인가요?" } : { kind: "reply", text: "done" });
   }), turnDir, { timeoutMs: 200, pollMs: 5, readThread: async () => [] }), { turnDir });
@@ -350,23 +352,38 @@ test("committed turns leave no private turn files while a held attempt keeps its
     h.send("TOKEN-HOLD", { channel: "DCHAT" });
     await h.dispatcher.idle();
     const job = (token: string) => h.calls.find(call => call.input.includes(token))!;
+    const claimOf = (request: { jobId: number; attempt: number }) =>
+      new RegExp(`^claims/[0-9a-f]{64}-${request.jobId}-${request.attempt}\\.json$`, "u");
     const held = job("TOKEN-HOLD");
-    expect(h.state.jobs.get(held.jobId)?.status).toBe("held");
-    expect(h.state.jobs.get(job("TOKEN-ASK").jobId)?.status).toBe("waiting");
-    expect(h.state.jobs.get(job("TOKEN-LONG").jobId)?.status).toBe("done");
-    const heldFiles = turnFileList(turnDir);
-    expect(heldFiles).toHaveLength(2);
-    for (const file of heldFiles) expect(file).toMatch(new RegExp(`^claims/[0-9a-f]{64}-${held.jobId}-${held.attempt}\\.json`));
-
-    // Startup cleanup keeps the held attempt and removes leftovers of a job pruned by retention.
     const done = job("TOKEN-LONG");
+    const waiting = job("TOKEN-ASK");
+    expect(h.state.jobs.get(held.jobId)?.status).toBe("held");
+    expect(h.state.jobs.get(waiting.jobId)?.status).toBe("waiting");
+    expect(h.state.jobs.get(done.jobId)?.status).toBe("done");
+    const files = turnFileList(turnDir);
+    const heldFiles = files.filter(file => file.startsWith("claims/") && file.includes(`-${held.jobId}-${held.attempt}.json`));
+    expect(heldFiles).toHaveLength(2);
+    const tombstones = files.filter(file => !heldFiles.includes(file));
+    expect(tombstones).toHaveLength(2);
+    expect(tombstones.some(file => claimOf(done).test(file)) && tombstones.some(file => claimOf(waiting).test(file))).toBe(true);
+
+    // A worker that publishes after its attempt finished is cleaned by the next sweep.
+    const late = frames.get(done.jobId)!;
+    publishResult(late, { kind: "reply", text: "late" });
+    writeFileSync(late.resultFile + ".input", "{}", { mode: 0o600 });
+    h.dispatcher.cleanTurns();
+    expect(turnFileList(turnDir)).toEqual(files);
+
+    // Retention drops the tombstone of a pruned job but keeps a claim above the pruning watermark.
     h.settle();
     h.state.pruneHistory(Date.now() + 1);
     expect(h.state.jobs.get(done.jobId)).toBeUndefined();
-    turnFiles(turnDir, done).reserve(60_000);
     turnFiles(turnDir, { ...done, jobId: 999 }).reserve(60_000);
     h.dispatcher.cleanTurns();
-    expect(turnFileList(turnDir)).toEqual([...heldFiles, expect.stringMatching(/^claims\/[0-9a-f]{64}-999-1\.json$/u)].sort());
+    const remaining = turnFileList(turnDir);
+    expect(remaining.filter(file => claimOf(done).test(file))).toEqual([]);
+    expect(remaining.filter(file => claimOf({ jobId: 999, attempt: 1 }).test(file))).toHaveLength(1);
+    expect(remaining).toHaveLength(4);
   } finally {
     await h.close();
     rmSync(dir, { recursive: true, force: true });
@@ -400,7 +417,7 @@ test("a restart mid-turn keeps the reservation and result through startup cleanu
     await second.dispatcher.idle();
     expect(second.state.jobs.get(frame.jobId)?.status).toBe("done");
     expect(second.settle().map(delivery => delivery.text)).toEqual(["done"]);
-    expect(turnFileList(turnDir)).toEqual([]);
+    expect(turnFileList(turnDir)).toEqual(reserved.filter(file => /^claims\/[0-9a-f]{64}-\d+-\d+\.json$/u.test(file)));
   } finally {
     await second.close();
     rmSync(dir, { recursive: true, force: true });

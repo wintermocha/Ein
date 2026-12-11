@@ -45,7 +45,7 @@ export abstract class TaskControlStore extends VerificationLedger {
     this.db.transaction(() => {
       const columns = new Set(this.db.query<{name: string}, []>("PRAGMA table_info(verified_tasks)").all().map(c => c.name));
       for (const [name, type] of Object.entries({
-        pausedFrom: "TEXT", holdReason: "TEXT", processGroup: "INTEGER", processGroupBootId: "TEXT", groupCleanup: "TEXT",
+        pausedFrom: "TEXT", holdReason: "TEXT",
         activeMs: "INTEGER NOT NULL DEFAULT 0",
         tokens: "INTEGER NOT NULL DEFAULT 0", usageUnavailable: "INTEGER NOT NULL DEFAULT 0",
         usageReported: "INTEGER NOT NULL DEFAULT 0", resumeRequest: "INTEGER NOT NULL DEFAULT 0",
@@ -70,11 +70,6 @@ export abstract class TaskControlStore extends VerificationLedger {
       "SELECT processGroup FROM verified_tasks WHERE session = ? AND id = ?").get(this.session, id);
     if (!row) throw new SetupError("이 세션에서 위임한 작업을 찾을 수 없습니다.");
     return row.processGroup;
-  }
-
-  setProcessGroup(id: string, pgid: number | null): void {
-    this.db.query("UPDATE verified_tasks SET processGroup = ?, processGroupBootId = ?, groupCleanup = ? WHERE session = ? AND id = ?")
-      .run(pgid, pgid === null ? null : hostBootId(), pgid === null ? "exited" : null, this.session, id);
   }
 
   protected recoverProcessGroups(): void {

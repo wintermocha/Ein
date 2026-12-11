@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { z } from "zod";
 import { createRunTurn } from "../src/orchestrator/agent-turn";
 import type { TurnResult } from "../src/orchestrator/turn-contract";
+import { turnFiles } from "../src/orchestrator/turn-files";
+import type { SessionRef } from "../src/herdr/runners";
 import { createHarness } from "./fixtures/dispatch";
 
 test("the agent prompt follows the assigned memory scope across projects, review and neutral turns", async () => {
@@ -308,6 +310,116 @@ test("after restart the shared main finishes its interrupted turn before an olde
     }
   } finally {
     await first.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+type TurnFrame = { readonly jobId: number; readonly attempt: number; readonly resultFile: string };
+
+function turnFileList(root: string): string[] {
+  return readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter(entry => statSync(join(root, entry)).isFile()).sort();
+}
+
+function fileRuntime(onPrompt: (frame: TurnFrame, prompt: string) => void) {
+  return {
+    async ensure(ref: SessionRef) { return ref; },
+    async prompt(_ref: SessionRef, prompt: string) {
+      const header = /^EIN_TURN (.+)$/mu.exec(prompt)?.[1];
+      if (!header) throw new Error("Missing turn header");
+      onPrompt(JSON.parse(header) as TurnFrame, prompt);
+    },
+  };
+}
+
+function publishResult(frame: TurnFrame, result: unknown) {
+  writeFileSync(frame.resultFile, JSON.stringify({ jobId: frame.jobId, attempt: frame.attempt, result }));
+}
+
+test("committed turns keep only a claim tombstone, remove late results and drop the tombstone once retention prunes the job", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ein-turn-cleanup-"));
+  const turnDir = join(dir, "turns");
+  const frames = new Map<number, TurnFrame>();
+  const h = createHarness(createRunTurn(fileRuntime((frame, prompt) => {
+    frames.set(frame.jobId, frame);
+    if (prompt.includes("TOKEN-HOLD")) return;
+    publishResult(frame, prompt.includes("TOKEN-ASK") ? { kind: "ask", question: "어느 쪽인가요?" } : { kind: "reply", text: "done" });
+  }), turnDir, { timeoutMs: 200, pollMs: 5, readThread: async () => [] }), { turnDir });
+  try {
+    // An input over 16 KiB is handed to the session through a private .input file.
+    h.send("TOKEN-LONG " + "x".repeat(20 * 1024), { channel: "CWEB" });
+    h.send("TOKEN-ASK", { channel: "CAPI" });
+    h.send("TOKEN-HOLD", { channel: "DCHAT" });
+    await h.dispatcher.idle();
+    const job = (token: string) => h.calls.find(call => call.input.includes(token))!;
+    const claimOf = (request: { jobId: number; attempt: number }) =>
+      new RegExp(`^claims/[0-9a-f]{64}-${request.jobId}-${request.attempt}\\.json$`, "u");
+    const held = job("TOKEN-HOLD");
+    const done = job("TOKEN-LONG");
+    const waiting = job("TOKEN-ASK");
+    expect(h.state.jobs.get(held.jobId)?.status).toBe("held");
+    expect(h.state.jobs.get(waiting.jobId)?.status).toBe("waiting");
+    expect(h.state.jobs.get(done.jobId)?.status).toBe("done");
+    const files = turnFileList(turnDir);
+    const heldFiles = files.filter(file => file.startsWith("claims/") && file.includes(`-${held.jobId}-${held.attempt}.json`));
+    expect(heldFiles).toHaveLength(2);
+    const tombstones = files.filter(file => !heldFiles.includes(file));
+    expect(tombstones).toHaveLength(2);
+    expect(tombstones.some(file => claimOf(done).test(file)) && tombstones.some(file => claimOf(waiting).test(file))).toBe(true);
+
+    // A worker that publishes after its attempt finished is cleaned by the next sweep.
+    const late = frames.get(done.jobId)!;
+    publishResult(late, { kind: "reply", text: "late" });
+    writeFileSync(late.resultFile + ".input", "{}", { mode: 0o600 });
+    h.dispatcher.cleanTurns();
+    expect(turnFileList(turnDir)).toEqual(files);
+
+    // Retention drops the tombstone of a pruned job but keeps a claim above the pruning watermark.
+    h.settle();
+    h.state.pruneHistory(Date.now() + 1);
+    expect(h.state.jobs.get(done.jobId)).toBeUndefined();
+    turnFiles(turnDir, { ...done, jobId: 999 }).reserve(60_000);
+    h.dispatcher.cleanTurns();
+    const remaining = turnFileList(turnDir);
+    expect(remaining.filter(file => claimOf(done).test(file))).toEqual([]);
+    expect(remaining.filter(file => claimOf({ jobId: 999, attempt: 1 }).test(file))).toHaveLength(1);
+    expect(remaining).toHaveLength(4);
+  } finally {
+    await h.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a restart mid-turn keeps the reservation and result through startup cleanup and completes without a second prompt", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ein-turn-restart-"));
+  const turnDir = join(dir, "turns");
+  const file = join(dir, "state.sqlite");
+  const prompted = Promise.withResolvers<TurnFrame>();
+  const options = { timeoutMs: 60_000, pollMs: 5, readThread: async () => [] };
+  const first = createHarness(createRunTurn(fileRuntime(frame => prompted.resolve(frame)), turnDir, options), { file, turnDir });
+  let frame: TurnFrame;
+  try {
+    first.send("작업해 주세요", { channel: "CWEB" });
+    frame = await prompted.promise;
+  } finally {
+    await first.close();
+  }
+  publishResult(frame, { kind: "reply", text: "done" });
+  const reserved = turnFileList(turnDir);
+  expect(reserved).toHaveLength(3);
+
+  const second = createHarness(createRunTurn(fileRuntime(() => {
+    throw new Error("The resumed attempt must not be prompted again.");
+  }), turnDir, options), { file, turnDir });
+  try {
+    second.dispatcher.cleanTurns();
+    expect(turnFileList(turnDir)).toEqual(reserved);
+    await second.dispatcher.idle();
+    expect(second.state.jobs.get(frame.jobId)?.status).toBe("done");
+    expect(second.settle().map(delivery => delivery.text)).toEqual(["done"]);
+    expect(turnFileList(turnDir)).toEqual(reserved.filter(file => /^claims\/[0-9a-f]{64}-\d+-\d+\.json$/u.test(file)));
+  } finally {
+    await second.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

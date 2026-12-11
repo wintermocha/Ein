@@ -80,7 +80,9 @@ func (s *Store) Save(ctx context.Context, mem model.Memory, expectedRevision, re
 			if _, exists := findMemory(snap, mem.DerivedFrom.ID); !exists {
 				return p, fmt.Errorf("derived_from refers to an unknown memory ID")
 			}
-			if err := s.validateProvenance(ctx, mem); err != nil {
+			if err := validateProvenance(mem, func(revision string) ([]byte, error) {
+				return s.git(ctx, nil, nil, "cat-file", "blob", revision)
+			}); err != nil {
 				return p, err
 			}
 		}

@@ -76,7 +76,7 @@ export class VerificationStore extends TaskControlStore {
     super.escalate(id, attempt, reason, evidence ?? (saved && { revision: saved.revision, checks: saved.checks }));
   }
 
-  recover(enabled: boolean) {
+  override recover(enabled: boolean) {
     this.recoverProcessGroups();
     // A receiver interruption may lose the final usage event of an in-flight worker or verifier.
     this.db.query(`UPDATE verified_tasks SET usageUnavailable = 1 WHERE session = ?
@@ -89,10 +89,10 @@ export class VerificationStore extends TaskControlStore {
       if (control.phase === "cancelling") this.cancellationUnverified(control.id);
       else this.resumeUnverified(control.id);
     }
-    this.db.transaction(() => {
+    return this.db.transaction(() => {
       if (!enabled) this.db.query("UPDATE verified_tasks SET phase = 'pending', holdReason = NULL WHERE session = ? AND phase = 'awaiting_command'")
         .run(this.session);
-      super.recover(enabled);
+      return super.recover(enabled);
     })();
   }
 

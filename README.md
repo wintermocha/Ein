@@ -82,12 +82,12 @@ bun add -g --trust @wintermocha/ein
 Bun 명령은 npm에 `@wintermocha/ein` 설치 패키지가 게시된 뒤 사용할 수 있습니다. [설치 패키지 배포 절차](packaging/npm/README.md)를 참고하세요. `--trust`는 이 패키지의 설치 단계를 허용합니다. 이후 `ein` 명령은 Bun의 전역 bin 경로에서 잡힙니다.
 
 ```sh
-(set -o pipefail; curl --disable -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/wintermocha/Ein/main/scripts/bootstrap-install.sh | /bin/bash)
+( installer=$(mktemp "${TMPDIR:-/tmp}/ein-bootstrap.XXXXXXXX") || exit; trap 'rm -f "$installer"' EXIT; trap 'exit 1' HUP INT TERM; curl --disable -fsSL --proto '=https' --proto-redir '=https' --output "$installer" https://raw.githubusercontent.com/wintermocha/Ein/main/scripts/bootstrap-install.sh && /bin/bash "$installer" )
 ```
 
-`curl` 방식은 GitHub의 Ein `main`에서 공개 키가 내장된 부트스트랩을 실행합니다. 이 첫 스크립트 자체는 HTTPS와 소스 저장소를 신뢰하는 방식입니다. 부트스트랩은 설치기와 서명 파일을 받은 뒤 서명이 맞을 때만 설치기를 실행합니다. 부트스트랩을 실행하기 전에 독립적으로 확인한 공개 키를 쓰려면 아래 수동 절차를 선택하세요.
+`curl` 방식은 GitHub의 Ein `main`에서 공개 키가 내장된 부트스트랩을 임시 파일로 내려받고, 다운로드가 성공했을 때만 실행합니다. 이 첫 스크립트 자체는 HTTPS와 소스 저장소를 신뢰하는 방식입니다. 부트스트랩은 설치기와 서명 파일을 받은 뒤 서명이 맞을 때만 설치기를 실행합니다. 부트스트랩을 실행하기 전에 독립적으로 확인한 공개 키를 쓰려면 아래 수동 절차를 선택하세요.
 
-선택 사항을 처음부터 지정하려면 `curl` 방식의 마지막 `/bin/bash`를 `/bin/bash -s -- --with-hooks` 또는 `/bin/bash -s -- --with-cue`로 바꾸세요.
+선택 사항을 처음부터 지정하려면 `curl` 방식의 마지막 `/bin/bash "$installer"`를 `/bin/bash "$installer" --with-hooks` 또는 `/bin/bash "$installer" --with-cue`로 바꾸세요.
 
 ### 공개 키를 별도로 확인하는 수동 설치
 

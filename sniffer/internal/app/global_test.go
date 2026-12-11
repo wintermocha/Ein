@@ -60,6 +60,46 @@ func TestMemoryRecoverReturnsRecordedResultToStandaloneOperator(t *testing.T) {
 	}
 }
 
+func TestMemoryRecoverList(t *testing.T) {
+	t.Run("operator", func(t *testing.T) {
+		standaloneEnv(t)
+		p, _, _ := fixture(t)
+		reopenJournal(t, p.State, "fixture-save")
+		before := journalFingerprint(t, p.State)
+		// Listing must not recreate the writer lock, even with pending journals.
+		lock := filepath.Join(p.State, "store.lock")
+		if err := os.Remove(lock); err != nil {
+			t.Fatal(err)
+		}
+		out, err := cli(t, p.Home, "memory", "recover", "--list")
+		var got []map[string]string
+		if err != nil || json.Unmarshal([]byte(out), &got) != nil || len(got) != 1 ||
+			len(got[0]) != 2 || got[0]["request_id"] != "fixture-save" || got[0]["status"] != "ready" {
+			t.Fatalf("list should show only the pending request's ID and status: out=%q err=%v", out, err)
+		}
+		if _, err := os.Stat(lock); !errors.Is(err, os.ErrNotExist) || journalFingerprint(t, p.State) != before {
+			t.Fatalf("list mutated the store state: lock stat: %v", err)
+		}
+		t.Setenv(expectedProjectEnv, "app")
+		if out, err := cli(t, p.Home, "memory", "recover", "--list"); !errors.Is(err, errRecoverNeedsOperator) || out != "" {
+			t.Fatalf("bound session listed transactions: out=%q err=%v", out, err)
+		}
+	})
+	t.Run("uninitialized", func(t *testing.T) {
+		standaloneEnv(t)
+		home := filepath.Join(t.TempDir(), "absent")
+		if out, err := cli(t, home, "memory", "recover", "--list"); err != nil || strings.TrimSpace(out) != "[]" {
+			t.Fatalf("list on fresh home: out=%q err=%v", out, err)
+		}
+		if _, err := os.Stat(home); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("listing created the home: %v", err)
+		}
+		if out, err := cli(t, home, "memory", "recover", "--list", "--request-id", "request"); err == nil || out != "" {
+			t.Fatalf("list and recover flags were accepted together: out=%q err=%v", out, err)
+		}
+	})
+}
+
 func standaloneEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range boundSessionEnv {

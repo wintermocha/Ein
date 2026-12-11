@@ -491,10 +491,14 @@ func atomicWrite(name string, data []byte, mode os.FileMode) error {
 	if err := os.Rename(temp, name); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(name))
-	if err == nil {
-		err = dir.Sync()
-		_ = dir.Close()
+	return syncDir(filepath.Dir(name))
+}
+
+func syncDir(name string) error {
+	dir, err := os.Open(name)
+	if err != nil {
+		return err
 	}
-	return err
+	defer dir.Close()
+	return dir.Sync()
 }

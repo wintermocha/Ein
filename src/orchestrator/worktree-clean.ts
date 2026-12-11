@@ -2,11 +2,11 @@ import { Database } from "bun:sqlite";
 import { lstat, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { SetupError } from "../config";
+import { defaultStateFile, pathFrom, SetupError } from "../config";
 import { einCommand } from "../cli-invocation";
 import { git, taskWorktreeRoot } from "./git-worktree";
 import { missingFile } from "./task-files";
-import { worktreeSettings } from "./task-options";
+import { worktreeConfig, worktreeSettings } from "./task-options";
 
 const taskId = z.uuid();
 const ownerRecord = z.object({
@@ -33,22 +33,57 @@ function verificationPhase(path: string, id: string) {
   return db.query<{ phase: string }, [string]>("SELECT phase FROM verified_tasks WHERE id = ?").get(id)?.phase;
 }
 
+const endedPhases = new Set(["approved", "escalated", "cancelled"]);
+
+/**
+ * A worktree created before owner records has no pid or ledger path. Its verification task, if any, lives in the
+ * configured receiver state; a missing state file or table means no verification task was ever recorded there.
+ */
+async function legacyPhase(id: string) {
+  const path = worktreeConfig()?.stateFile ?? pathFrom(process.cwd(), defaultStateFile);
+  if (!await lstat(path).catch(error => { if (!missingFile(error)) throw error; })) return undefined;
+  using db = new Database(path, { readonly: true, strict: true });
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'verified_tasks'").get()) return undefined;
+  return verificationPhase(path, id);
+}
+
+/** Latest activity of a worktree without an owner record: its top-level entries, HEAD, index, and reflog. */
+async function lastActivity(cwd: string, signal: AbortSignal) {
+  const admin = await git(cwd, ["rev-parse", "--absolute-git-dir"], signal);
+  const times = await Promise.all([cwd, join(admin, "HEAD"), join(admin, "index"), join(admin, "logs", "HEAD")].map(path =>
+    lstat(path).then(info => info.mtimeMs, error => { if (missingFile(error)) return 0; throw error; })));
+  return Math.max(...times);
+}
+
 type Cleanup = { readonly id: string; readonly cutoff: number; readonly force: boolean; readonly signal: AbortSignal };
 
 async function cleanOne(root: string, { id, cutoff, force, signal }: Cleanup) {
   const cwd = join(root, id);
   const recordPath = cwd + ".owner";
+  const branch = "refs/heads/codex/ein-task-" + id;
   const info = await lstat(recordPath).catch(error => { if (!missingFile(error)) throw error; });
-  if (!info?.isFile()) return "소유 기록이 없습니다.";
-  if (!force && info.mtimeMs > cutoff) return "정리 유예 기간이 지나지 않았습니다.";
+  if (info && !info.isFile()) return "소유 기록이 없습니다.";
+  if (!info && force) return "소유 기록이 없는 worktree는 --force로 정리하지 않습니다.";
+  if (info && !force && info.mtimeMs > cutoff) return "정리 유예 기간이 지나지 않았습니다.";
   if (await realpath(cwd) !== cwd) return "격리 worktree 경로가 변경됐습니다.";
 
-  const owner = ownerRecord.parse(JSON.parse(await readFile(recordPath, { encoding: "utf8", signal })));
-  const phase = owner.ledger ? verificationPhase(owner.ledger, id) : undefined;
-  if (owner.ledger !== undefined) {
-    if (phase !== "approved" && phase !== "escalated" && phase !== "cancelled")
-      return "검수 작업이 끝났는지 확인할 수 없습니다.";
-  } else if (ownerRunning(owner.pid)) return "소유 프로세스가 실행 중입니다.";
+  let phase: string | undefined, owner: z.infer<typeof ownerRecord> | undefined;
+  if (info) {
+    owner = ownerRecord.parse(JSON.parse(await readFile(recordPath, { encoding: "utf8", signal })));
+    phase = owner.ledger ? verificationPhase(owner.ledger, id) : undefined;
+    if (owner.ledger !== undefined) {
+      if (!endedPhases.has(phase ?? "")) return "검수 작업이 끝났는지 확인할 수 없습니다.";
+    } else if (ownerRunning(owner.pid)) return "소유 프로세스가 실행 중입니다.";
+  } else {
+    const ledger = await legacyPhase(id).then(value => ({ value }), error => {
+      signal.throwIfAborted();
+      if (!(error instanceof Error)) throw error;
+      return undefined;
+    });
+    if (!ledger) return "검수 원장을 읽을 수 없어 작업이 끝났는지 확인할 수 없습니다.";
+    phase = ledger.value;
+    if (phase !== undefined && !endedPhases.has(phase)) return "검수 작업이 끝났는지 확인할 수 없습니다.";
+  }
   const preserved = await lstat(cwd + ".preserved").catch(error => { if (!missingFile(error)) throw error; });
   if (!force && (preserved || phase === "cancelled")) return "취소 후 보존한 작업입니다.";
 
@@ -56,14 +91,20 @@ async function cleanOne(root: string, { id, cutoff, force, signal }: Cleanup) {
   const command = ["--git-dir", common, "worktree"];
   const worktrees = await git(root, [...command, "list", "--porcelain", "-z"], signal);
   const fields = worktrees.split("\0\0").map(entry => entry.split("\0")).find(entry => entry[0] === "worktree " + cwd);
-  if (!fields?.includes("branch refs/heads/codex/ein-task-" + id) ||
+  if (!fields?.includes("branch " + branch) ||
       fields.some(field => field === "locked" || field.startsWith("locked "))) return "등록된 격리 작업 브랜치를 확인할 수 없습니다.";
+  // Without an owner record, inactivity past the grace period is the only evidence that the creator has ended.
+  if (!owner && await lastActivity(cwd, signal) > cutoff) return "정리 유예 기간이 지나지 않았습니다.";
 
   if (!force) {
     if (await git(cwd, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], signal))
       return "커밋하지 않은 변경이 있습니다.";
     const head = await git(cwd, ["rev-parse", "--verify", "HEAD"], signal);
-    if (head !== owner.base) {
+    if (!owner) {
+      // The base and source branch are unknown, so HEAD must already be reachable from another local branch.
+      const holders = await git(cwd, ["for-each-ref", "--contains", head, "--format=%(refname)", "refs/heads/"], signal);
+      if (!holders.split("\n").some(ref => ref && ref !== branch)) return "병합되지 않은 커밋이 있습니다.";
+    } else if (head !== owner.base) {
       const merged = owner.sourceRef && await git(cwd, ["merge-base", "--is-ancestor", head, owner.sourceRef], signal)
         .then(() => true, error => {
           if (error instanceof Error && "code" in error && error.code === 1) return false;
@@ -89,8 +130,9 @@ export async function cleanTaskWorktrees(args: string[], signal: AbortSignal) {
   const force = flag === "--force";
   const cutoff = Date.now() - (worktreeSettings()?.graceDays ?? 7) * 86_400_000;
   const root = await taskWorktreeRoot();
-  const candidates = id ? [id] : (await readdir(root)).filter(name => name.endsWith(".owner"))
-    .map(name => name.slice(0, -".owner".length)).filter(name => taskId.safeParse(name).success);
+  // Owner records name owned worktrees; bare task directories are legacy worktrees created before owner records.
+  const candidates = id ? [id] : [...new Set((await readdir(root))
+    .map(name => name.endsWith(".owner") ? name.slice(0, -".owner".length) : name))].filter(name => taskId.safeParse(name).success);
   let removed = 0;
   for (const candidate of candidates) {
     signal.throwIfAborted();

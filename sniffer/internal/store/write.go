@@ -487,8 +487,7 @@ func (s *Store) mutate(ctx context.Context, requestID string, input any, build f
 	if err := s.fail("after-index-published"); err != nil {
 		return result, err
 	}
-	j.Status = "complete"
-	if err := s.writeJournal(j); err != nil {
+	if err := s.finalizeJournal(j, "complete"); err != nil {
 		return result, err
 	}
 	return j.Result, nil
@@ -565,6 +564,33 @@ func (s *Store) publishIndex(j journal, index []byte) error {
 	}
 	return os.Rename(s.indexLockPath(), filepath.Join(s.root, ".git", "index"))
 }
+
+func (s *Store) finalizeJournal(j journal, status string) error {
+	// The lock may have disappeared on an earlier attempt whose directory
+	// sync failed. Always sync before publishing a terminal receipt in state.
+	if err := s.fail("before-index-release-sync"); err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Dir(s.indexLockPath())); err != nil {
+		return fmt.Errorf("Git 인덱스 잠금 해제를 디스크에 반영할 수 없습니다: %w", err)
+	}
+	j.Status = status
+	return s.writeJournal(j)
+}
+
+func (s *Store) clearTerminalIndexToken(requestID string) error {
+	lock, err := s.readIndexLock()
+	if err != nil || !bytes.Equal(lock, indexToken(requestID)) {
+		return err
+	}
+	// Older writers could leave a stale token alongside a terminal receipt.
+	// Raw index bytes, even with a matching hash, aren't proof in this case.
+	if err := os.Remove(s.indexLockPath()); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(s.indexLockPath()))
+}
+
 func (s *Store) privateIndex(ctx context.Context, commit string, changes []fileChange) (string, error) {
 	f, err := os.CreateTemp(s.state, "index-*")
 	if err != nil {
@@ -722,6 +748,11 @@ func (s *Store) recoverLocked(ctx context.Context, requestID string) (Result, er
 	if j == nil {
 		return Result{}, fmt.Errorf("no transaction journal for request %q", requestID)
 	}
+	if j.Status == "complete" || j.Status == "rolled-back" {
+		if err := s.clearTerminalIndexToken(requestID); err != nil {
+			return Result{}, err
+		}
+	}
 	if j.Status == "complete" {
 		return j.Result, nil
 	}
@@ -745,8 +776,7 @@ func (s *Store) recoverLocked(ctx context.Context, requestID string) (Result, er
 		if j.AfterCommit != "" && !owned {
 			if _, ancestorErr := s.git(ctx, nil, nil, "merge-base", "--is-ancestor", j.AfterCommit, current); ancestorErr == nil {
 				if cleanErr := s.clean(ctx); cleanErr == nil {
-					j.Status = "complete"
-					if err := s.writeJournal(*j); err != nil {
+					if err := s.finalizeJournal(*j, "complete"); err != nil {
 						return Result{}, err
 					}
 					return j.Result, nil
@@ -805,12 +835,16 @@ func (s *Store) recoverLocked(ctx context.Context, requestID string) (Result, er
 			}
 		}
 		if owned {
+			// A reservation alone is only discoverable while its lock exists.
+			// Persist the non-terminal journal before dropping that evidence.
+			if err := s.writeJournal(*j); err != nil {
+				return Result{}, err
+			}
 			if err := os.Remove(s.indexLockPath()); err != nil {
 				return Result{}, err
 			}
 		}
-		j.Status = "rolled-back"
-		if err := s.writeJournal(*j); err != nil {
+		if err := s.finalizeJournal(*j, "rolled-back"); err != nil {
 			return Result{}, err
 		}
 		return Result{Commit: j.BeforeCommit, ChangedPaths: j.Result.ChangedPaths}, nil
@@ -839,8 +873,7 @@ func (s *Store) recoverLocked(ctx context.Context, requestID string) (Result, er
 	} else if err := s.clean(ctx); err != nil {
 		return Result{}, fmt.Errorf("index lock was lost and worktree is not clean: %w", err)
 	}
-	j.Status = "complete"
-	if err := s.writeJournal(*j); err != nil {
+	if err := s.finalizeJournal(*j, "complete"); err != nil {
 		return Result{}, err
 	}
 	return j.Result, nil

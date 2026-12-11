@@ -80,7 +80,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
   let supervision: Promise<void> | undefined;
   queue.catchUpOwnedChoices();
   const dispatcher = new Dispatcher({
-    config, queue, runner, neutralDirectory, onFatal, onIssue,
+    config, queue, runner, neutralDirectory, turnDir, onFatal, onIssue,
     onChange: () => progress?.wake(),
     runTurn: createRunTurn(new HerdrRunner({ stateDir, installationId, workspaceLabel: config.herdrWorkspace, models: config.models }), turnDir, {
       onIssue,
@@ -102,6 +102,7 @@ export function prepareOrchestration(options: ServiceOptions): Orchestration {
       queue.corrections.recover();
       supervision = queue.verification.superviseInterrupted(queue.verification.recover(Boolean(config.taskVerification?.enabled)), signal,
         { changed: wake, held: onIssue, failed: () => onFatal() });
+      dispatcher.cleanTurns();
       if (options.choices) {
         choiceWorker = startChoiceWorker({
           store: options.choices, botToken: options.botToken, signal, onIssue, onFatal, onChange: wake,

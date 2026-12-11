@@ -120,6 +120,8 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 | `revision` | 해당 기억 파일의 Git blob | 수정 전제 조건, 동시 수정 충돌 감지 |
 | `content_hash` | 정규화한 `description`, 본문, `key` | 동일 내용의 반복 전달 억제 |
 
+스냅샷을 읽을 때는 `HEAD` 커밋을 한 번 확정하고, 해당 트리에 기록된 객체 ID로 blob을 조회합니다. 추적 파일과 출처 검증에 필요한 과거 blob은 단일 `git cat-file --batch` 프로세스로 읽습니다. 추적 파일은 blob당 1 MiB, 스냅샷 전체 64 MiB로 제한하며, 한도를 넘는 blob은 본문을 읽기 전에 거부합니다. 스냅샷을 읽기 위해 새 캐시나 잠금 파일을 만들지 않습니다.
+
 `content_hash`는 NFC·LF·양끝 공백 정규화를 거친 `description`, 본문, `key`의 JSON 표현을 SHA-256으로 계산한 값입니다. 따라서 ID, `scope_id`, 파일 경로, `updated_at`, `expires`, `aliases`, `tags`, `derived_from`, 전체 Git 커밋 해시는 포함되지 않습니다. 다른 기억이 커밋되거나 범위 승격으로 파일이 옮겨지더라도, `description`·본문·`key`가 그대로면 같은 내용으로 보아 다시 주입하지 않습니다.
 
 예를 들어 전체 승격을 하면 `scope_id` 필드가 바뀌므로 blob `revision`은 달라지지만, ID와 `content_hash`는 그대로 유지됩니다. 세션별 전달 기록은 워커의 전달 원장(ledger)이 따로 관리하며, 저장소의 `request_id`는 전달 중복 키와 별개로 동작합니다.

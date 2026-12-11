@@ -51,6 +51,8 @@ async function hasModel(path: string, signal?: AbortSignal, pinned?: PinnedModel
 
 // curl exits with 28 when --speed-limit/--speed-time (or --connect-timeout) trips.
 const CURL_TIMEOUT_EXIT = 28;
+// curl exits with 33 when the server refuses to resume from the existing byte offset.
+const CURL_RANGE_ERROR_EXIT = 33;
 // Abort only when the transfer stays below 1 KiB/s for a minute; slow but moving links keep going.
 const STALL_SPEED_BYTES_PER_SECOND = "1024";
 const STALL_SECONDS = "60";
@@ -76,11 +78,20 @@ export async function installWhisperModel(path: string, model: PinnedModel, sign
       console.error(`Whisper 모델을 다운로드합니다 (${Math.ceil(model.bytes / 1_000_000)} MB).`);
       const curl = Bun.which("curl") ?? Bun.which("/usr/bin/curl");
       if (!curl) throw new SetupError("Whisper 모델을 다운로드하려면 curl이 필요합니다.");
-      await runCommand([curl, "--disable", "--fail", "--silent", "--show-error", "--location",
+      const transfer = () => runCommand([curl, "--disable", "--fail", "--silent", "--show-error", "--location",
         "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20",
         "--speed-limit", STALL_SPEED_BYTES_PER_SECOND, "--speed-time", STALL_SECONDS,
         "--retry", "2", "--max-filesize", String(model.bytes), "--continue-at", "-", "--output", partial, model.url],
-        { timeoutMs: DOWNLOAD_SAFETY_NET_MS, ...(signal ? { signal } : {}) })
+        { timeoutMs: DOWNLOAD_SAFETY_NET_MS, ...(signal ? { signal } : {}) });
+      await transfer()
+        .catch(error => {
+          signal?.throwIfAborted();
+          if (existing > 0 && error instanceof CommandExitError && error.exitCode === CURL_RANGE_ERROR_EXIT) {
+            // The kept bytes can never be resumed here, so discard them and start over once.
+            return rm(partial, { force: true }).then(transfer);
+          }
+          throw error;
+        })
         .catch(error => {
           signal?.throwIfAborted();
           resumable = true;
@@ -100,7 +111,8 @@ export async function installWhisperModel(path: string, model: PinnedModel, sign
     }
   } finally {
     // Keep only a partial that a failed transfer can resume; verified, corrupt or cancelled files go away.
-    if (resumable) await rename(partial, resumeFile).catch(() => rm(partial, { force: true }));
+    // Only a transfer that made progress is worth keeping.
+    if (resumable && await stat(partial).then(info => info.size > 0, () => false)) await rename(partial, resumeFile).catch(() => rm(partial, { force: true }));
     else await rm(partial, { force: true });
     signal?.throwIfAborted();
   }

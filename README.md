@@ -12,7 +12,7 @@
 
 **Ein Slack CLI**는 Slack 대화를 로컬 코딩 에이전트에 연결합니다. 소유자가 채널에서 봇을 멘션해 `project:ein 테스트 결과를 확인해 줘`라고 보내면, 아인이 등록된 프로젝트 폴더에서 작업 세션을 열고 결과를 같은 스레드에 답합니다. 그 스레드에서 “실패한 테스트만 다시 봐 줘”라고 하면 같은 세션이 작업을 이어갑니다. [Slack CLI 운영 가이드](docs/slack-cli.md)
 
-이미 열어 둔 에이전트와 대화하려면 `ein slack connect`를 사용하세요. Slack 연결과 서브 에이전트 위임은 독립적으로 켤 수 있습니다. 기존 `ein orchestrate`로 Slack 요청을 프로젝트별 세션에 자동 배정할 때는 설정의 `runner`에서 Claude Code(`claude`)와 Codex CLI(`codex`) 중 하나를 고릅니다. Antigravity CLI는 자동 배정 실행기로 고를 수 없습니다. 등록한 폴더의 터미널에서 `ein run agy`로 시작하면 프로젝트 기억을 사용하고, 그 세션을 `ein slack connect --session`으로 Slack에 연결할 수 있습니다.
+이미 열어 둔 에이전트와 대화하려면 `ein slack connect`를 사용하세요. Slack 연결과 서브 에이전트 위임은 독립적으로 켤 수 있습니다. 기존 `ein orchestrate`로 Slack 요청을 프로젝트별 세션에 자동 배정할 때는 설정의 `runner`에서 Claude Code(`claude`)와 Codex CLI(`codex`) 중 하나를 고릅니다. Antigravity CLI는 자동 배정 실행기로 고를 수 없습니다. 등록한 폴더의 터미널에서 `ein run agy`로 시작하면 프로젝트 기억을 사용합니다. 이 세션을 Slack에 연결하려면 같은 폴더의 다른 터미널에서 `ein slack connect --session my-agent`를 실행하고, Antigravity 세션에는 같은 이름으로 `ein slack next --session my-agent`를 실행해 메시지를 기다리게 하세요.
 
 새 작업 세션의 기본 모델은 다음과 같습니다.
 

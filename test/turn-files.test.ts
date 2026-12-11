@@ -49,7 +49,7 @@ function finishedTurn(root: string, jobId: number, sessionId: string) {
   const files = turnFiles(root, { ...request, jobId, session: { ...request.session, id: sessionId } });
   const { claim } = files.reserve(60_000);
   files.acknowledge(claim.nonce);
-  files.blockedNotice("blocked", 60_000);
+  files.blockedNotice("blocked", 60_000, Date.now());
   const result = join(files.resultDir, `${claim.nonce}.json`);
   for (const path of [result, result + ".input", result + ".thread.json"]) writeFileSync(path, "{}", { mode: 0o600 });
   return { result, files: listFiles(root) };

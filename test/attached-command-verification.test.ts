@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { readTurn, sessionFixture } from "./fixtures/attached-session";
+import { readTurn, sessionFixture, sessionTestMs } from "./fixtures/attached-session";
 import { installFixtureGit } from "./fixtures/git";
 
 const checkProgram = `#!${process.execPath}
@@ -127,7 +127,7 @@ console.log(JSON.stringify({type:"turn.completed"}));
     await receiver.child.exited;
     rmSync(folder, { recursive: true, force: true });
   }
-}, 20000);
+}, sessionTestMs);
 
 commandTest("an explicit frozen install needs inventory approval and hands off missing optional packages", async () => {
   const { folder, bin, configFile, success, connect } = sessionFixture("Check the install", { FIXTURE_MANUAL_EVENTS: "2" });
@@ -182,4 +182,4 @@ console.log(JSON.stringify({type:"turn.completed"}));
     await receiver.child.exited;
     rmSync(folder, { recursive: true, force: true });
   }
-}, 20000);
+}, sessionTestMs);

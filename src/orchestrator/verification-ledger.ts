@@ -210,10 +210,12 @@ export abstract class VerificationLedger {
   /**
    * Hands an interrupted task to the main session once its saved group is gone. The guard kills the group when
    * the receiver dies, but asynchronously, so a fast restart can arrive first. The saved PGID is only probed,
-   * never signalled. False keeps the task held.
+   * never signalled. False keeps the task held. A stop rejects with the abort reason and leaves the task untouched
+   * for the next start, even when the in-flight probe observed the exit after the stop.
    */
   async handOverInterrupted(task: InterruptedWorker, signal: AbortSignal): Promise<boolean> {
     if (!await waitForGroupExit(task.processGroup, 5000, signal)) return false;
+    signal.throwIfAborted();
     this.db.transaction(() => {
       this.confirmGroupExit(task.id, task.processGroup);
       this.escalate(task.id, task.attempt, restartNotice);
@@ -221,7 +223,10 @@ export abstract class VerificationLedger {
     return true;
   }
 
-  /** Confirms every interrupted task in the background; settles once each is handed over or reported held. */
+  /**
+   * Confirms every interrupted task in the background; settles once each is handed over, reported held, or stopped.
+   * Never rejects. Receivers must await it before closing the database.
+   */
   superviseInterrupted(tasks: readonly InterruptedWorker[], signal: AbortSignal, events: InterruptedEvents): Promise<void> {
     return Promise.all(tasks.map(task => this.handOverInterrupted(task, signal).then(confirmed => {
       if (confirmed) events.changed();

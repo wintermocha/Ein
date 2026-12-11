@@ -200,20 +200,20 @@ export function removeFinishedTurns(root: string, lifetime: (jobId: number, atte
       continue;
     }
     const { nonce } = parsed.data;
-    const resultDir = join(results, match[1]!);
-    if (lstatSync(resultDir, { throwIfNoEntry: false })) {
-      try { ensurePrivateDirectory(resultDir); }
-      catch (error) {
-        // lint-ratchet: fail-open -- never delete through a replaced directory; keep the claim and clean the rest
-        if (!(error instanceof SetupError)) throw error;
-        skipped++;
-        continue;
+    try {
+      const resultDir = join(results, match[1]!);
+      if (lstatSync(resultDir, { throwIfNoEntry: false })) {
+        ensurePrivateDirectory(resultDir);
+        const resultFile = join(resultDir, `${nonce}.json`);
+        for (const file of [resultFile, resultFile + ".input", resultFile + ".thread.json"]) unlinkIfPresent(file);
       }
-      const resultFile = join(resultDir, `${nonce}.json`);
-      for (const file of [resultFile, resultFile + ".input", resultFile + ".thread.json"]) unlinkIfPresent(file);
+      for (const file of [`${path}.${nonce}.ack`, path + ".blocked", path + ".notified"]) unlinkIfPresent(file);
+      if (state === "pruned") unlinkIfPresent(path);
+    } catch (error) {
+      // lint-ratchet: fail-open -- a replaced directory or an undeletable file keeps this attempt's claim; the rest are still cleaned
+      if (!(error instanceof SetupError || (error instanceof Error && typeof (error as { code?: unknown }).code === "string"))) throw error;
+      skipped++;
     }
-    for (const file of [`${path}.${nonce}.ack`, path + ".blocked", path + ".notified"]) unlinkIfPresent(file);
-    if (state === "pruned") unlinkIfPresent(path);
   }
   return skipped;
 }

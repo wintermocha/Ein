@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"ein.local/sniffer/internal/config"
 )
 
 type evalTestReply struct {
@@ -32,7 +34,21 @@ func evalTestCall(t *testing.T, home, root, operations string) evalTestReply {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return evalTestServe(t, evalTestRunner(t, executable, root, home), operations)
+}
+
+func evalTestRunner(t *testing.T, executable, root, home string) evalRunner {
+	t.Helper()
 	runner := defaultEvalRunner(executable, root, home)
+	if err := runner.pinWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { runner.rootHandle.Close() })
+	return runner
+}
+
+func evalTestServe(t *testing.T, runner evalRunner, operations string) evalTestReply {
+	t.Helper()
 	// Race-instrumented workers have a slower lifecycle than the shipped binary.
 	// These tests exercise framing, lookups and output caps, not execution time.
 	runner.total, runner.idle = time.Minute, time.Minute
@@ -65,6 +81,88 @@ func evalTestCall(t *testing.T, home, root, operations string) evalTestReply {
 		t.Fatalf("unexpected MCP inventory: %s", out.String())
 	}
 	return replies[2]
+}
+
+func TestEvalRefusesReplacedProject(t *testing.T) {
+	t.Setenv("EIN_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
+	t.Setenv("TEST_EIN_SNIFFER_APP_HELPER", "1")
+	p, project, _ := fixture(t)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := evalTestRunner(t, executable, project, p.Home)
+	if err := os.Rename(project, project+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	evalTestWrite(t, project, "sample", "replacement", 0600)
+	for name, op := range map[string]string{
+		"file":   `[{"op":"read","path":"sample"}]`,
+		"memory": `[{"op":"memory_read","id":"m-port"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			reply := evalTestServe(t, runner, op)
+			blocks := reply.Result.Content
+			if !reply.Result.IsError || len(blocks) != 1 || !strings.Contains(blocks[0].Text, "서버를 다시 연결") {
+				t.Fatalf("expected reconnect error, got %+v", reply.Result)
+			}
+		})
+	}
+}
+
+func TestEvalRefusesWorkerInDifferentDirectory(t *testing.T) {
+	base := t.TempDir()
+	approved, replacement := filepath.Join(base, "approved"), filepath.Join(base, "replacement")
+	for _, dir := range []string{approved, replacement} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evalTestWrite(t, replacement, "sample", "replacement", 0600)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_EIN_SNIFFER_APP_HELPER", "1")
+	t.Setenv("EIN_CONFIG", filepath.Join(base, "absent.json"))
+	t.Setenv("TEST_EVAL_EXECUTABLE", executable)
+	t.Setenv("TEST_EVAL_REPLACEMENT", replacement)
+	// Simulate cmd.Dir landing in the replacement while both parent pathname checks pass.
+	evalTestWrite(t, base, "worker", "#!/bin/sh\ncd \"$TEST_EVAL_REPLACEMENT\" || exit 1\nexec \"$TEST_EVAL_EXECUTABLE\" \"$@\"\n", 0700)
+	runner := evalTestRunner(t, filepath.Join(base, "worker"), approved, filepath.Join(base, "home"))
+	reply := evalTestServe(t, runner, `[{"op":"read","path":"sample"}]`)
+	blocks := reply.Result.Content
+	if !reply.Result.IsError || len(blocks) != 1 || !strings.Contains(blocks[0].Text, "서버를 다시 연결") {
+		t.Fatalf("expected worker to refuse the unchecked directory, got %+v", reply.Result)
+	}
+}
+
+func TestEvalRelativeConfigUsesServerStartDirectory(t *testing.T) {
+	start := t.TempDir()
+	root := filepath.Join(start, "project")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	evalTestWrite(t, start, "ein.json", `{"projects":{"app":{"path":"project"}}}`, 0600)
+	evalTestWrite(t, root, "ein.json", `{"projects":{"decoy":{"path":"."}}}`, 0600)
+	evalTestWrite(t, start, "note.md", "---\nschema_version: 1\nid: m-port\nscope_id: project:app\ndescription: Development port\n---\nUse port 4317.\n", 0600)
+	t.Chdir(start)
+	t.Setenv("EIN_CONFIG", "ein.json")
+	p, err := config.Locate(filepath.Join(start, "sniffer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli(t, p.Home, "memory", "save", "--project", "app", "--input", "note.md", "--if-revision", "new", "--request-id", "eval-config"); err != nil {
+		t.Fatal(err)
+	}
+	reply := evalTestCall(t, p.Home, root, `[{"op":"memory_read","id":"m-port"}]`)
+	blocks := reply.Result.Content
+	if reply.Result.IsError || len(blocks) != 1 || !strings.Contains(blocks[0].Text, "Use port 4317.") {
+		t.Fatalf("expected memory from the server's config, got %+v", reply.Result)
+	}
 }
 
 func TestEvalProductionLimits(t *testing.T) {
@@ -179,7 +277,7 @@ func evalBlockedRunner(t *testing.T, ready string) evalRunner {
 	}
 	// The worker waits in the kernel for a FIFO writer, with no busy loop.
 	evalTestWrite(t, dir, "block", "#!/bin/sh\n"+ready+"exec /bin/cat wait\n", 0700)
-	runner := defaultEvalRunner(filepath.Join(dir, "block"), dir, dir)
+	runner := evalTestRunner(t, filepath.Join(dir, "block"), dir, dir)
 	runner.total, runner.idle = time.Minute, time.Minute
 	return runner
 }

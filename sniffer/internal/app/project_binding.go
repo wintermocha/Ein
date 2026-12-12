@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"ein.local/sniffer/internal/config"
@@ -18,6 +19,7 @@ type projectBinding struct {
 	workspace  string
 	processDir string
 	folder     string
+	pinnedDir  string
 }
 
 func validBindingID(id string) bool {
@@ -25,7 +27,11 @@ func validBindingID(id string) bool {
 }
 
 func (a app) bindProject(explicit, workspace string, privateRuntime bool) (projectBinding, error) {
-	b := projectBinding{id: strings.TrimPrefix(explicit, "project:"), workspace: workspace, folder: os.Getenv(expectedFolderEnv)}
+	return a.bindProjectAt(explicit, workspace, privateRuntime, "")
+}
+
+func (a app) bindProjectAt(explicit, workspace string, privateRuntime bool, pinnedDir string) (projectBinding, error) {
+	b := projectBinding{id: strings.TrimPrefix(explicit, "project:"), workspace: workspace, folder: os.Getenv(expectedFolderEnv), pinnedDir: pinnedDir}
 	if explicit != "" && !validBindingID(b.id) {
 		return b, errors.New("invalid explicit project ID")
 	}
@@ -36,9 +42,13 @@ func (a app) bindProject(explicit, workspace string, privateRuntime bool) (proje
 		}
 		b.id = expected
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return b, err
+	cwd := pinnedDir
+	if cwd == "" {
+		var err error
+		cwd, err = os.Getwd()
+		if err != nil {
+			return b, err
+		}
 	}
 	if expected != "" && !privateRuntime {
 		b.processDir = cwd
@@ -46,7 +56,7 @@ func (a app) bindProject(explicit, workspace string, privateRuntime bool) (proje
 	if b.workspace == "" && (explicit == "" || expected != "" || strings.HasPrefix(b.id, "folder:")) {
 		b.workspace = cwd
 	}
-	c, err := config.Load(a.paths)
+	c, err := b.loadConfig(a.paths)
 	if err != nil {
 		return b, err
 	}
@@ -76,7 +86,7 @@ func (a app) bindProject(explicit, workspace string, privateRuntime bool) (proje
 	}
 	b.id, err = b.resolve(c)
 	if err == nil && b.workspace != "" {
-		f, e := c.Folder(b.workspace)
+		f, e := b.resolveFolder(c, b.workspace)
 		if e != nil {
 			return b, e
 		}
@@ -90,6 +100,35 @@ func (a app) bindProject(explicit, workspace string, privateRuntime bool) (proje
 	return b, err
 }
 
+func (b projectBinding) resolveFolder(c config.Config, path string) (config.Folder, error) {
+	if b.pinnedDir != "" && path == b.pinnedDir {
+		return c.FolderAtCanonicalPath(path), nil
+	}
+	return c.Folder(path)
+}
+
+func (b projectBinding) loadConfig(paths config.Paths) (config.Config, error) {
+	if b.pinnedDir == "" {
+		return config.Load(paths)
+	}
+	return config.LoadWithEinConfigReader(paths, func(path string) ([]byte, error) {
+		if !config.Within(b.pinnedDir, path) {
+			return os.ReadFile(path)
+		}
+		rel, err := filepath.Rel(b.pinnedDir, path)
+		if err != nil {
+			return nil, err
+		}
+		// This worker's cwd has already been matched against the approved handle.
+		root, err := os.OpenRoot(".")
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		return root.ReadFile(rel)
+	})
+}
+
 func (b projectBinding) resolve(c config.Config) (string, error) {
 	id := b.id
 	root := ""
@@ -97,7 +136,7 @@ func (b projectBinding) resolve(c config.Config) (string, error) {
 		if path == "" {
 			continue
 		}
-		f, err := c.Folder(path)
+		f, err := b.resolveFolder(c, path)
 		if err != nil {
 			return "", err
 		}
@@ -123,7 +162,7 @@ func (b projectBinding) resolve(c config.Config) (string, error) {
 // writes register an Ein project's scope (initializing the store if needed); reads view
 // an unregistered project directly under global.
 func (a app) projectSnapshot(ctx context.Context, b projectBinding, register bool) (model.Snapshot, error) {
-	c, err := config.Load(a.paths)
+	c, err := b.loadConfig(a.paths)
 	if err != nil {
 		return model.Snapshot{}, err
 	}

@@ -3,8 +3,8 @@
 install_ein() (
   set -euo pipefail
   case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64|Darwin-x86_64) ;;
-    *) echo 'Ein 설치는 Apple Silicon 및 Intel Mac을 지원합니다.' >&2; exit 1 ;;
+    Darwin-arm64|Darwin-x86_64|Linux-x86_64|Linux-aarch64|Linux-arm64) ;;
+    *) echo 'Ein 설치는 Apple Silicon·Intel Mac과 x86_64·arm64 Linux를 지원합니다.' >&2; exit 1 ;;
   esac
 
   umask 077

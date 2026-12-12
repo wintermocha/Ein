@@ -1,12 +1,14 @@
 #!/bin/sh
-# Run after bun run package on the host Mac.
+# Run after bun run package on the same host.
 set -eu
 cd "$(dirname "$0")/.."
 root=$(pwd)
 bun_bin=$(command -v bun)
-case "$(uname -m)" in
-  arm64) archive=ein-darwin-arm64 ;;
-  x86_64) archive=ein-darwin-amd64 ;;
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) archive=ein-darwin-arm64 sha256='shasum -a 256' ;;
+  Darwin-x86_64) archive=ein-darwin-amd64 sha256='shasum -a 256' ;;
+  Linux-aarch64|Linux-arm64) archive=ein-linux-arm64 sha256=sha256sum ;;
+  Linux-x86_64) archive=ein-linux-x64 sha256=sha256sum ;;
   *) exit 1 ;;
 esac
 scratch=$(mktemp -d)
@@ -133,6 +135,17 @@ ein voice text --text-file dictated.txt --write-draft legacy-draft.txt
 cmp received.txt legacy-draft.txt
 if EIN_UPDATE_FROM=unversioned sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$EIN_HOME/.install.lock"
+# A second installer must stop while another one holds the lock.
+lock="$EIN_HOME/.install.lock"
+case "$archive" in
+  ein-darwin-*)
+    printf '%s\n' "$$" > "$lock"
+    if sh "$archive/install.sh" > locked-output 2>&1; then exit 1; fi ;;
+  *)
+    if flock "$lock" sh "$archive/install.sh" > locked-output 2>&1; then exit 1; fi ;;
+esac
+grep -Fq 'Another Ein installation is running.' locked-output
+rm "$lock"
 test -f "$EIN_HOME/memory/store/.ein-store.json"
 test -f "$EIN_HOME/adapters/claude-mod/.claude-plugin/plugin.json"
 test -f "$EIN_HOME/adapters/antigravity/sniffer-memory-agent.md"
@@ -200,9 +213,9 @@ ruby -rjson -rshellwords -e '
     end
   end
 ' "$codex_hooks" "$agy_hooks"
-shasum -a 256 "$codex_hooks" "$agy_hooks" > installed-hooks.sha256
+$sha256 "$codex_hooks" "$agy_hooks" > installed-hooks.sha256
 sh "$archive/install.sh" --with-hooks
-shasum -a 256 -c installed-hooks.sha256
+$sha256 -c installed-hooks.sha256
 test "$(ls "$HOME/.agents/skills" | tr '\n' ' ')" = 'codemode ein-install ein-setup '
 test "$(ls "$HOME/.claude/skills" | tr '\n' ' ')" = 'ein-install ein-setup '
 for name in codemode ein-install ein-setup; do
@@ -300,4 +313,4 @@ test ! -e "$EIN_HOME/.install.lock"
 printf 'tamper test\n' >> "$archive/release-tag"
 if EIN_HOME="$scratch/rejected" sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$scratch/rejected"
-printf '%s\n' 'PASS: install, legacy voice upgrade with pending/declined decisions, optional voice failure recovery, voice plugin and examples, standalone voice preview, personal voice config preservation, memory initialization, compiled setup, optional idempotent host hooks, project visibility, reinstall, backup, failed-upgrade rollback and integrity check.'
+printf '%s\n' 'PASS: install, concurrent install lock, legacy voice upgrade with pending/declined decisions, optional voice failure recovery, voice plugin and examples, standalone voice preview, personal voice config preservation, memory initialization, compiled setup, optional idempotent host hooks, project visibility, reinstall, backup, failed-upgrade rollback and integrity check.'

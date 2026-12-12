@@ -101,6 +101,38 @@ test("a rejected acknowledgment does not dispatch the event a second time", asyn
   expect(f.end).toHaveBeenCalledTimes(1);
 });
 
+test("an acknowledgment is reported only after the SDK has sent it", async () => {
+  const acknowledged: string[] = [];
+  const f = fixture({ onEvent: (body, team) => {
+    f.activity.push(["message", team, body]);
+    return () => { acknowledged.push("acknowledged"); };
+  } });
+  f.connect();
+  const sent = Promise.withResolvers<void>();
+  const pending = f.session.envelope({ body: event, type: "events_api", envelope_id: "a", ack: () => sent.promise });
+  expect(f.activity).toEqual(["ready", "healthy", ["message", "T123", message]]);
+  expect(acknowledged).toEqual([]);
+  sent.resolve();
+  await pending;
+  expect(acknowledged).toEqual(["acknowledged"]);
+  await f.session.envelope({ body: event, type: "events_api", envelope_id: "b", ack: async () => { throw Error("socket closed"); } });
+  expect(acknowledged).toEqual(["acknowledged"]);
+});
+
+test("an unrelated envelope cannot complete an event with its own acknowledgment pending", async () => {
+  const complete = jest.fn();
+  const f = fixture({ onEvent: () => complete });
+  f.connect();
+  const sent = Promise.withResolvers<void>();
+  const pending = f.session.envelope({ body: event, type: "events_api", envelope_id: "match", ack: () => sent.promise });
+  await f.session.envelope({ body: limited, type: "events_api", envelope_id: "other", ack: f.ack });
+  expect(f.ack).toHaveBeenCalledTimes(1);
+  expect(complete).not.toHaveBeenCalled();
+  sent.resolve();
+  await pending;
+  expect(complete).toHaveBeenCalledTimes(1);
+});
+
 test("one accepted hello opens one recovery window; duplicate close calls end it once", () => {
   const f = fixture();
   f.connect();

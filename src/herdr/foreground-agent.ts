@@ -12,7 +12,11 @@ export function foregroundAgent(group: z.infer<typeof processGroup>, paneId: str
   if (group.pane_id !== paneId || group.foreground_process_group_id === group.shell_pid) return;
   const matches = (name: string) => runner === "claude" ? basename(name) === "claude" :
     /^(?:codex|codex-(?:aarch64|x86_64)-(?:apple-darwin|unknown-linux-(?:musl|gnu)))$/.test(basename(name));
-  const candidates = group.foreground_processes.filter(p => matches(p.name) ||
+  // Claude's native install runs ~/.local/share/claude/versions/<version>: the process
+  // is named by that version while argv0 stays "claude".
+  const nativeClaude = (p: z.infer<typeof processGroup>["foreground_processes"][number]) =>
+    runner === "claude" && /^\d+\.\d+\.\d+$/.test(p.name) && !!p.argv0 && basename(p.argv0) === "claude";
+  const candidates = group.foreground_processes.filter(p => matches(p.name) || nativeClaude(p) ||
     (p.argv0 && p.name.length === 15 && basename(p.argv0).startsWith(p.name) && matches(p.argv0)));
   if (candidates.length === 1) return candidates[0];
 }

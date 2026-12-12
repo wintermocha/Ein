@@ -264,7 +264,8 @@ export class HerdrRunner {
         const model = sessionModel(ref.runner, this.models);
         if (model) native.push("--model", model);
       }
-      if (ref.resultDir) native.push("--add-dir", ref.resultDir);
+      if (ref.resultDir && ref.runner === "claude") native.push("--settings", this.claudeSettings(label, ref.resultDir));
+      else if (ref.resultDir) native.push("--add-dir", ref.resultDir);
       await this.call(native.length ? [...args, "--", ...native] : args, signal, this.namespaceFor(ref.id));
     }
     const resumeDeadline = Date.now() + 2_500;
@@ -316,6 +317,15 @@ export class HerdrRunner {
       await this.verifyForeground(ref, signal);
       await delay(250, undefined, { signal });
     }
+  }
+
+  /** Claude asks a person to trust an --add-dir folder; a settings grant opens none. */
+  private claudeSettings(label: string, resultDir: string) {
+    const file = join(this.stateDir, label + ".claude-settings.json");
+    mkdirSync(this.stateDir, { recursive: true, mode: 0o700 });
+    rmSync(file, { force: true });
+    writeFileSync(file, JSON.stringify({ permissions: { additionalDirectories: [resultDir] } }), { mode: 0o600, flag: "wx" });
+    return file;
   }
 
   private namedInPane(file: string, paneId: string) {

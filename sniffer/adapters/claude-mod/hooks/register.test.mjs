@@ -19,6 +19,17 @@ const revision = '0123456789abcdef0123456789abcdef01234567';
 const picked = { decision: 'inject', references: [{ id: 'fictional-rule', revision }], reason: 'Relevant deployment rule' };
 const none = { decision: 'none', references: [], reason: 'No useful memory' };
 const canonical = 'Ein / Sniffer memory references. Fictional canonical memory body.';
+// Host rules the fake enforces, from the declarations Claude Code 2.1.346 generates
+// for the installed plugin (.claude-plugin/types):
+// - claude-code-tools/index.d.ts, BuiltinToolInputs.Agent.model: the Agent tool takes only these aliases.
+const MODEL_ALIASES = ['sonnet', 'opus', 'haiku', 'fable'];
+// - claude-code/index.d.ts, ToolCallResult.result: core validates a hook's answer against the tool's
+//   output schema; a plugin tool's result must be a string or an array (live: "received object").
+const hostShaped = (result) => result.result === undefined || typeof result.result === 'string' || Array.isArray(result.result);
+// - claude-code-tools/index.d.ts, AgentOutput.handback: a subagent's report reaches its parent only
+//   through its SubagentHandback tool; a run that ends without it reports no decision.
+const HANDBACK = 'SubagentHandback';
+const noReport = 'The agent ended without the report it owed.';
 
 test('Bash denial stops the mod chain and guard failure delegates to normal permissions', async () => {
   const h = harness();
@@ -40,6 +51,7 @@ function harness(options = {}) {
     afterToolRun: undefined, denyPermission: false, autoReport: options.autoReport, spawnModel: MODEL,
     beginGate: undefined, completeStatus: undefined, failBridge: false, throwReview: false,
     processOverride: undefined, permissionChecks: 0, env: options.env || { EIN_SNIFFER_BIN: '/fictional/sniffer' },
+    spawnedModels: [], listGate: undefined, raceFirstTurn: false, racedTurn: undefined,
     usage: { context: { window: 200000 }, rateLimits: [] }, logs: [] };
   register((name, match, fn) => {
     if (typeof match === 'function') { fn = match; match = undefined; }
@@ -69,7 +81,10 @@ function harness(options = {}) {
 
   h.$ = {
     env: { get: async (name) => h.env[name] },
-    ui: { log: (text) => { h.logs.push(text); } },
+    ui: {
+      log: (text) => { h.logs.push(text); },
+      resolve: () => ({ Text: (props) => ({ type: 'Text', props }) }),
+    },
     fs: { exists: async (path) => options.exists?.includes(path) || false },
     clock: {
       sleep: async (ms) => { h.sleeps.push(ms); await tick(); },
@@ -81,14 +96,24 @@ function harness(options = {}) {
     },
     agent: {
       register: async (spec) => { specs.push(spec); return { agent: AGENT, dispose: async () => {} }; },
-      list: async () => [...agents.values()],
+      list: async () => { if (h.listGate) await h.listGate; return [...agents.values()]; },
       spawn: async (args) => {
         h.spawns.push(args);
+        if (args.model !== undefined && !MODEL_ALIASES.includes(args.model)) return { deny: 'Agent tool input error: issues=invalid_value' };
         return h.emit('agent.spawn', { ...args, parentModel: 'claude-opus-main', background: true, fork: false,
           provider: { plugin: PLUGIN, tier: 'user' }, tool_use_id: '' }, async (event) => {
           const id = `child-${++child}`;
+          h.spawnedModels.push(event.model);
           agents.set(id, { id, type: AGENT, spawnedBy: PLUGIN, name: event.name, status: 'running', kind: 'local_agent',
             cwd: event.cwd, model: h.spawnModel, effort: 'medium' });
+          if (h.raceFirstTurn) {
+            // The child's first turn reads the agent list while this spawn resolves.
+            let release;
+            h.listGate = new Promise((resolve) => { release = resolve; });
+            h.releaseList = () => { h.listGate = undefined; release(); };
+            h.racedTurn = h.emit('turn.start', { agentId: id, turnId: `child-turn-${child}`, text: event.prompt });
+            return { agentId: id, model: h.spawnModel };
+          }
           // Deliberately exercise first-child-turn-before-spawn-return ordering.
           await h.emit('turn.start', { agentId: id, turnId: `child-turn-${child}`, text: event.prompt });
           if (h.autoReport) await h.report(id, h.autoReport);
@@ -100,16 +125,7 @@ function harness(options = {}) {
       id: async () => h.session, cwd: async () => h.cwd, messages: async () => h.messages, usage: async () => h.usage,
       send: async ({ to, text }) => {
         h.sends.push({ to, text });
-        const info = agents.get(to.agentId);
-        const response = await h.emit('agent.spawn', { subagentType: AGENT, resume: { agentId: to.agentId },
-          prompt: text, parentModel: 'claude-opus-main', provider: { plugin: PLUGIN, tier: 'user' }, background: true,
-          fork: false, tool_use_id: '' }, async () => {
-          info.status = 'running';
-          await h.emit('turn.start', { agentId: info.id, turnId: `resume-${++turn}`, text });
-          if (h.autoReport) await h.report(info.id, h.autoReport);
-          return { agentId: info.id, model: info.model };
-        }, PLUGIN);
-        return response.deny ? { isDelivered: false, reason: response.deny } : { isDelivered: true };
+        return { isDelivered: false };
       },
     },
     process: { run: async (argv, processOptions) => {
@@ -139,8 +155,8 @@ function harness(options = {}) {
     } },
   };
 
-  h.call = async (event, origin = 'engine', fixture = { result: { content: 'real result' }, text: 'real result', ref: 42 }) =>
-    h.emit('tool.call', event, async (input) => {
+  h.call = async (event, origin = 'engine', fixture = { result: { content: 'real result' }, text: 'real result', ref: 42 }) => {
+    const result = await h.emit('tool.call', event, async (input) => {
       h.permissionChecks++;
       if (h.denyPermission) return { deny: 'host permission denied' };
       const result = await h.emit('tool.run', input, async (executed) => {
@@ -150,8 +166,21 @@ function harness(options = {}) {
       trace.push('tool-result-returned');
       return h.afterToolRun ? h.afterToolRun(result) : result;
     }, origin);
+    if (event.tool.startsWith(`mcp__${PLUGIN}__`) && !hostShaped(result)) {
+      return { deny: `${event.tool} result does not match its output shape: expected string/array/undefined` };
+    }
+    return result;
+  };
   h.report = async (id, value = picked, status = 'completed') => {
-    const event = { agentId: id, subagentType: AGENT, status, provider: { plugin: PLUGIN, tier: 'user' }, text: typeof value === 'string' ? value : JSON.stringify(value) };
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+    if (status !== 'completed') return raiseReport(id, text, status);
+    const sent = await h.emit('tool.call', { tool: HANDBACK, agentId: id, report: text, tool_use_id: `handback-${id}` },
+      async (input) => h.emit('tool.run', input, async (executed) =>
+        ({ result: 'Report sent', report: await raiseReport(executed.agentId, executed.report, 'completed') })));
+    return sent.deny === undefined ? sent.report : raiseReport(id, noReport, 'completed');
+  };
+  const raiseReport = async (id, text, status) => {
+    const event = { agentId: id, subagentType: AGENT, status, provider: { plugin: PLUGIN, tier: 'user' }, text };
     const result = await h.emit('agent.report', event, async (input) => {
       if (h.throwReview) throw new Error('review interrupted');
       trace.push('review'); return { text: input.text, review: h.review };
@@ -169,11 +198,11 @@ function harness(options = {}) {
   };
   h.start = async (id = `main-turn-${++turn}`) => { await h.emit('turn.start', { turnId: id, text: 'main prompt' }); return id; };
   h.op = (op) => calls.filter((call) => call.op === op);
-  h.step = async (agentId, model = MODEL, effort = 'medium') => {
+  h.step = async (agentId, model = MODEL, effort = 'medium', { turnId = 'step-turn', toolUses = [], stopReason = 'end_turn' } = {}) => {
     const row = handlers.get('turn.step')[0];
     let reachedModel = false;
-    const next = async function* (event) { reachedModel = true; return { ...event, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }; };
-    const iterator = row.fn(h.$, { agentId, model, effort, turnId: 'step-turn', index: 0 }, next);
+    const next = async function* (event) { reachedModel = true; return { ...event, answer: 'ok', toolUses, stopReason, usage: null }; };
+    const iterator = row.fn(h.$, { agentId, model, effort, turnId, index: 0 }, next);
     let result = await iterator.next();
     while (!result.done) result = await iterator.next();
     return { reachedModel, value: result.value };
@@ -193,6 +222,7 @@ test('native setup fixes Haiku/medium, three reader tools, and no CLI LLM subpro
   assert.ok(h.calls.every((call) => call.argv[0] === '/fictional/sniffer' && call.argv[1] === 'bridge'));
   assert.equal(h.op('tool').length, 0, 'Go does not preselect a fixed candidate set');
   assert.deepEqual(await h.emit('agent.offer', { agent: AGENT }), { isOffered: false });
+  assert.equal(h.spawns[0].model, 'haiku'); assert.deepEqual(h.spawnedModels, [MODEL]);
   const reloaded = harness(); await reloaded.prompt();
   assert.notEqual(h.op('begin')[0].input.event_id, reloaded.op('begin')[0].input.event_id,
     'a reloaded mod must not reuse a previous begin idempotency key');
@@ -211,26 +241,31 @@ test('fast native report is consumed, canonical context enters prompt, ACK follo
   assert.equal(JSON.stringify(value).includes('Relevant deployment rule'), false);
 });
 
-test('settled native child is resumed with send across main turns', async () => {
+test('next prompt spawns a fresh child without stopping the settled child', async () => {
   const h = harness(); await h.prompt(); const first = h.spawns[0];
   const turnId = await h.start();
   await h.report('child-1', none);
   await h.emit('turn.complete', { turnId, reason: 'answer' });
   await h.prompt('다음 관련 질문');
-  assert.equal(h.spawns.length, 1); assert.equal(h.sends.length, 1);
-  assert.equal(h.sends[0].to.agentId, 'child-1');
-  assert.notEqual(JSON.parse(first.prompt).request_id, JSON.parse(h.sends[0].text).request_id);
-  assert.equal(h.stops.includes('child-1'), false);
+  assert.equal(h.sends.length, 0);
+  assert.equal(h.spawns.length, 2);
+  assert.notEqual(JSON.parse(first.prompt).request_id, JSON.parse(h.spawns[1].prompt).request_id);
+  assert.deepEqual(h.stops, []);
+  assert.equal((await h.call({ tool: tool('memory_context'), agentId: 'child-2' })).deny, undefined);
+  assert.ok((await h.call({ tool: tool('memory_context'), agentId: 'child-1' })).deny);
+  await h.prompt('while the second child is busy');
+  assert.deepEqual(h.stops, ['child-2']);
+  assert.equal(h.spawns.length, 3);
 });
 
 test('child chooses multiple Korean/English searches and pages full memory through bound Go tools', async () => {
   const h = harness(); await h.prompt();
   for (const query of ['배포 승인', 'deployment approval', 'rollback']) {
     const result = await h.call({ tool: tool('memory_search'), query, limit: 7, agentId: 'child-1', tool_use_id: query });
-    assert.equal(result.result.memories[0].description, query);
+    assert.equal(JSON.parse(result.result).memories[0].description, query);
   }
   const page = await h.call({ tool: tool('memory_read'), id: 'fictional-rule', offset: 1200, limit: 6000, agentId: 'child-1' });
-  assert.equal(page.result.offset, 1200);
+  assert.equal(JSON.parse(page.result).offset, 1200);
   await h.call({ tool: tool('memory_context'), agentId: 'child-1' });
   assert.equal(h.op('tool').length, 5);
   assert.ok(h.op('tool').every((call) => call.input.request_id === h.active.request_id && call.input.conversation_id === h.session));
@@ -258,12 +293,12 @@ test('main save and promote run only after host permission and keep exact writer
   h.denyPermission = true;
   assert.ok((await h.call(input)).deny); assert.equal(h.op('write').length, 0);
   h.denyPermission = false;
-  assert.equal((await h.call(input)).result.status, 'saved');
+  assert.equal(JSON.parse((await h.call(input)).result).status, 'saved');
   const saved = h.op('write')[0].input;
   assert.equal(saved.role, 'main'); assert.equal('agent_id' in saved, false);
   assert.deepEqual(saved.arguments, { markdown: input.markdown, if_revision: 'new', request_id: 'save-1' });
   const promote = await h.call({ tool: tool('memory_promote'), id: 'fictional-rule', to: 'global', if_revision: revision, request_id: 'promote-1', apply: false });
-  assert.equal(promote.result.status, 'preview');
+  assert.equal(JSON.parse(promote.result).status, 'preview');
   assert.equal(h.permissionChecks, 3);
 });
 
@@ -278,8 +313,10 @@ test('report only queues a decision; safe main tool handoff preserves result and
   assert.equal(h.op('ack')[0].input.outcome, 'emitted');
   assert.ok(h.trace.indexOf('ack') > h.trace.indexOf('tool-result-returned'));
   await h.flush();
-  assert.equal(h.sends.length, 1, 'latest tool observation reuses the same child');
-  assert.match(JSON.parse(h.sends[0].text).context, /README\.md/);
+  assert.equal(h.sends.length, 0);
+  assert.equal(h.spawns.length, 2);
+  assert.deepEqual(h.stops, []);
+  assert.match(JSON.parse(h.spawns[1].prompt).context, /README\.md/);
 });
 
 test('a removed or throwing context handoff is ACKed uncertain, never emitted', async () => {
@@ -299,6 +336,8 @@ test('new prompt retires a busy child; late report and all old tools stay blocke
   assert.ok((await h.report('child-1')).consumed);
   assert.ok((await h.call({ tool: tool('memory_search'), query: 'late', agentId: 'child-1' })).deny);
   assert.ok((await h.call({ tool: 'Bash', agentId: 'child-1' })).deny);
+  assert.ok((await h.call({ tool: HANDBACK, agentId: 'child-1' })).deny);
+  assert.ok((await h.emit('tool.run', { tool: HANDBACK, agentId: 'child-1' }, async () => ({ result: 'sent' }))).deny);
   await h.emit('turn.complete', { turnId: 'old-turn', reason: 'aborted' });
   assert.equal((await h.call({ tool: tool('memory_context'), agentId: 'child-2' })).deny, undefined, 'old turn completion must not cancel the queued new prompt');
   assert.equal(h.op('complete').length, 0);
@@ -309,8 +348,10 @@ test('a ready old decision is discarded at a new prompt and stale Go completion 
   await h.prompt('new');
   await h.start();
   assert.equal(h.op('complete').length, 0);
-  await h.report('child-1'); h.completeStatus = 'stale_memory';
+  assert.equal(h.sends.length, 0);
+  await h.report('child-2'); h.completeStatus = 'stale_memory';
   const result = await h.call({ tool: 'Read', tool_use_id: 'read-stale' });
+  assert.equal(h.op('complete').length, 1);
   assert.equal(result.context, undefined); assert.equal(h.op('ack').length, 0);
 });
 
@@ -337,6 +378,26 @@ test('only successful main compaction resets epoch and all old child state', asy
   assert.ok((await h.call({ tool: tool('memory_read'), id: 'fictional-rule', agentId: 'child-1' })).deny);
   assert.ok((await h.report('child-1')).consumed);
   await h.prompt('after compact'); assert.equal(h.spawns.length, 2);
+});
+
+test('only the owning main turn’s final model step stops the busy child before turn completion', async () => {
+  const h = harness(); await h.prompt();
+  const turnId = await h.start();
+  const toolUses = [{ name: 'Read', input: { file_path: '/fictional/project/README.md' } }];
+  await h.step(undefined, undefined, undefined, { turnId, toolUses });
+  await h.step(undefined, undefined, undefined, { turnId, stopReason: 'max_tokens' });
+  await h.step(undefined, undefined, undefined, { turnId: 'other-turn' });
+  await h.step('unrelated-child', undefined, undefined, { turnId });
+  assert.deepEqual(h.stops, []);
+
+  const { value } = await h.step(undefined, undefined, undefined, { turnId });
+  assert.equal(value.stopReason, 'end_turn');
+  assert.deepEqual(value.toolUses, []);
+  assert.deepEqual(h.stops, ['child-1']);
+
+  await h.emit('turn.complete', { turnId, reason: 'answer' });
+  await h.emit('session.stop');
+  assert.deepEqual(h.stops, ['child-1']);
 });
 
 test('main completion, stop and clear retire busy children without stopping unrelated agents', async () => {
@@ -468,4 +529,68 @@ test('Go-decided handoff suggestion is shown to the person once per main session
   h.session = 'failing-session'; h.failBridge = true;
   await complete();
   assert.equal(h.logs.length, 2, 'a bridge failure stays silent');
+});
+
+test('private agent spawn denies even an owned resume from the mod', async () => {
+  const h = harness(); await h.prompt();
+  const result = await h.emit('agent.spawn', { subagentType: AGENT, resume: { agentId: 'child-1' },
+    background: true, fork: false }, undefined, PLUGIN);
+  assert.ok(result.deny);
+});
+
+test('private agent offer hides the type even for its current child', async () => {
+  const h = harness(); await h.prompt();
+  assert.deepEqual(await h.emit('agent.offer', { agent: AGENT, agentId: 'child-1' }), { isOffered: false });
+});
+
+test('TurnDuration redraws only when the line waits exclusively for owned memory agents', async () => {
+  const h = harness(); await h.prompt();
+  await h.prompt('next request');
+  const agents = ['child-1', 'child-2'].map((id) => ({ id, agentType: AGENT }));
+  const render = (props, next) => h.emit('ui.render', { component: 'TurnDuration', surface: 'terminal', props }, next);
+  const word = 'Baked';
+  for (const waitingFor of [
+    undefined,
+    { agents, workflows: 1 },
+    { agents: [], workflows: 0 },
+    { agents: [...agents, { id: 'unknown', agentType: AGENT }], workflows: 0 },
+    { agents: [agents[0], { id: 'child-2', agentType: 'Explore' }], workflows: 0 },
+  ]) {
+    const props = { word, durationMs: 3000, waitingFor };
+    const rendered = { type: 'host-line' };
+    assert.equal(await render(props, (event) => {
+      assert.equal(event.props, props);
+      return rendered;
+    }), rendered);
+  }
+  for (const [durationMs, duration] of [[3000, '3s'], [64000, '1m 4s']]) {
+    const result = await render({ word, durationMs, waitingFor: { agents, workflows: 0 } },
+      () => ({ type: 'host-line' }));
+    assert.equal(result.type, 'Text');
+    assert.equal(result.props.dimColor, true);
+    assert.ok(result.props.children.startsWith(`\u273b ${word} `));
+    assert.ok(result.props.children.endsWith(` ${duration}`));
+    assert.doesNotMatch(result.props.children, /waiting/i);
+  }
+});
+
+test('a first child turn that reads the agent list while its spawn resolves keeps the fresh child', async () => {
+  const h = harness(); h.raceFirstTurn = true;
+  await h.prompt();
+  h.releaseList(); await h.racedTurn;
+  assert.equal((await h.step('child-1')).reachedModel, true);
+  assert.equal((await h.call({ tool: tool('memory_context'), agentId: 'child-1' })).deny, undefined);
+});
+
+test('a writer validation reason reaches main while other write failures stay opaque', async () => {
+  const h = harness(); await h.emit('session.start');
+  const input = { tool: tool('memory_save'), markdown: '---\ndescription: fictional\n---\nText', if_revision: 'new', request_id: 'save-invalid' };
+  const reason = 'schema_version must be 1';
+  const reply = (value) => ({ exitCode: 0, stdout: JSON.stringify(value), stderr: '', isStdoutTruncated: false, isStderrTruncated: false });
+  h.processOverride = ({ op }) => op === 'write' ? reply({ status: 'invalid', reason }) : undefined;
+  assert.ok((await h.call(input)).deny.includes(reason));
+  h.processOverride = ({ op }) => op === 'write' ? { exitCode: 1, stdout: '', stderr: 'sniffer: open /private/fictional/store: denied',
+    isStdoutTruncated: false, isStderrTruncated: false } : undefined;
+  const failed = await h.call(input);
+  assert.ok(failed.deny); assert.equal(failed.deny.includes('/private/fictional'), false);
 });

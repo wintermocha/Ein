@@ -17,7 +17,7 @@ Ein / Sniffer v0.4.0의 Claude Code 연동은 **Claude Code가 직접 관리하�
 | `$.process.run`, `$.session.messages`, `$.clock`, `$.env`, `$.fs.exists` | JSON bridge 호출, 대화 관찰, 시간 제한, 실행 파일 탐색 |
 | `$.session.usage`, `$.ui.log` | 현재 컨텍스트 창 점유·예상 비용이 임계치를 넘으면 세션당 한 번 `ein handoff` 안내 표시([설정](OPERATIONS.md#설정과-예산)) |
 
-mod API는 early access 단계라 특정 최소 Claude 버전을 고정해 두지 않았습니다. 실제 연결 전에는 아래 `claude plugin validate` 검사와 설치본이 생성하는 TypeScript 타입 정의 확인이 필요합니다. 자동 테스트 환경에서는 실제 Claude 로그인 세션을 띄워 보지 못했으므로, 네이티브 호스트 실동작은 로그인된 Mac 환경에서 직접 확인해야 합니다.
+mod API는 early access 단계라 특정 최소 Claude 버전을 고정해 두지 않았습니다. 대신 `sniffer doctor --host claude`와 `sniffer run claude`(`ein run claude`)가 설치된 Claude Code로 `claude plugin validate <mod>`를 실행해 hooks 모듈을 불러올 수 있는지 확인합니다. 검사에 실패하면 `doctor`는 `mod_loadable` 검사를 실패로 보고하고(`ein doctor`에서는 Sniffer 경고), `run`은 Claude를 그대로 띄우되 stderr에 기억 기능이 동작하지 않는다는 경고를 한 줄 출력합니다. 2026-12-11 확인 기준으로 Claude Code 2.1.328 이하는 `tool.offer`, `agent.report` 같은 이벤트를 거부해 hooks 모듈을 불러오지 못했고, 2.1.329부터 통과했습니다. `run`의 검사는 최대 5초로 제한하며, 통과한 결과는 Claude Code 실행 파일이나 mod 파일이 바뀔 때까지 재사용합니다. 시간이 초과되면 판정 없이 실행합니다. 실제 연결 전에는 설치본이 생성하는 TypeScript 타입 정의도 확인하세요. 자동 테스트 환경에서는 실제 Claude 로그인 세션을 띄워 보지 못했으므로, 네이티브 호스트 실동작은 로그인된 Mac 환경에서 직접 확인해야 합니다.
 
 ## 설치와 실행
 

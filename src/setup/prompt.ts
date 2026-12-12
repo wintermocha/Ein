@@ -17,8 +17,9 @@ export async function askSetup(question: string, signal: AbortSignal, hidden = f
   prompt.once("SIGINT", interrupt);
   prompt.once("close", interrupt);
   try {
-    process.stderr.write(question + " ");
-    return (await prompt.question("", { signal: AbortSignal.any([signal, closed.signal]) })).trim();
+    // readline redraws its prompt line, so a visible question must be the prompt itself to stay on screen.
+    if (hidden) process.stderr.write(question + " ");
+    return (await prompt.question(hidden ? "" : question + " ", { signal: AbortSignal.any([signal, closed.signal]) })).trim();
   } finally {
     prompt.close();
     if (hidden) process.stderr.write("\n");

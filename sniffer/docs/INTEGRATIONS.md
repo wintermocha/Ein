@@ -48,7 +48,7 @@ sniffer doctor --host codex --executable /absolute/path/to/codex
 sniffer doctor --host codex --executable /absolute/path/to/codex --configure
 ```
 
-`--configure`를 붙이면 로컬 기능 점검을 통과한 실행 파일 경로를 Sniffer 설정 파일에 저장합니다. `doctor` 명령은 `--version`/`--help`와 필요한 하위 명령·플래그 지원 여부(Claude의 경우 mod 설치 여부 포함)를 확인합니다. 다만 **로그인 상태, 모델 사용 권한, 실제 검색 품질, 네이티브 프로토콜 전체 호환성, hook 승인 여부까지 검증하는 것은 아닙니다.** 따라서 출력의 `live_model_tested` 항목은 `false`로 나오며, 실제 네이티브 대화를 시작할 때 정책과 프로토콜 검사가 추가로 수행됩니다(이전 버전의 `--verify-judge`나 fingerprint 승인 절차는 없어졌습니다).
+`--configure`를 붙이면 로컬 기능 점검을 통과한 실행 파일 경로를 Sniffer 설정 파일에 저장합니다. `doctor` 명령은 `--version`/`--help`와 필요한 하위 명령·플래그 지원 여부(Claude의 경우 mod 설치 여부와 `claude plugin validate`로 확인한 hooks 모듈 로드 가능 여부 포함)를 확인합니다. 다만 **로그인 상태, 모델 사용 권한, 실제 검색 품질, 네이티브 프로토콜 전체 호환성, hook 승인 여부까지 검증하는 것은 아닙니다.** 따라서 출력의 `live_model_tested` 항목은 `false`로 나오며, 실제 네이티브 대화를 시작할 때 정책과 프로토콜 검사가 추가로 수행됩니다(이전 버전의 `--verify-judge`나 fingerprint 승인 절차는 없어졌습니다).
 
 ## 3. Claude Code: 네이티브 mod
 
@@ -68,7 +68,7 @@ export PATH="$HOME/.ein/bin:$PATH"
 claude --plugin-dir "$HOME/.ein/adapters/claude-mod"
 ```
 
-정확한 최소 CLI 버전을 추측해 매니페스트에 박아 두지는 않았습니다. 대신 설치된 Claude Code의 mod API에 `agent.report`와 `consumed`, 네이티브 `agent.register/spawn`, `tool.run`, `ui.render`의 `TurnDuration`이 있어야 동작합니다. 설치본이 만들어 주는 `.claude-plugin/types/` 선언과 `claude plugin validate` 결과를 기준으로 확인하세요. 일반 shell hook만 지원하는 버전에서는 이 어댑터가 동작하지 않습니다. [C1][C2][C3]
+정확한 최소 CLI 버전을 추측해 매니페스트에 박아 두지는 않았습니다. 대신 설치된 Claude Code의 mod API에 `agent.report`와 `consumed`, 네이티브 `agent.register/spawn`, `tool.run`, `ui.render`의 `TurnDuration`이 있어야 동작합니다. 설치본이 만들어 주는 `.claude-plugin/types/` 선언과 `claude plugin validate` 결과를 기준으로 확인하세요. `sniffer doctor --host claude`는 이 검사를 `mod_loadable` 항목으로 보고하고, `sniffer run claude`는 검사에 실패하면 Claude를 띄우기 전에 stderr로 경고합니다(검사는 최대 5초, 통과 결과는 Claude Code 실행 파일이나 mod가 바뀔 때까지 재사용). 2026-12-11 확인 기준으로 Claude Code 2.1.328 이하는 hooks 모듈을 불러오지 못했고 2.1.329부터 통과했습니다. 일반 shell hook만 지원하는 버전에서는 이 어댑터가 동작하지 않습니다. [C1][C2][C3]
 
 ### 네이티브 대화와 주입
 

@@ -15,6 +15,12 @@ import { processSlackVoice } from "./voice-worker";
 
 const dayMs = 24 * 60 * 60 * 1000;
 
+/** The one stderr line each receiver mode prints when its first Slack connection is ready. */
+export const receiverReady = {
+  listen: "Ein: Slack에 연결했습니다. 새 메시지를 기다립니다.",
+  orchestrate: "Ein: Slack에 연결했습니다. 요청을 받아 에이전트에 전달합니다.",
+} as const;
+
 // One operator diagnostic per sustained outage. stdout belongs to the lead.
 class Outage {
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -108,6 +114,8 @@ export async function listen(config: Config, controller: AbortController, mode: 
   let attached: Awaited<ReturnType<typeof import("./session").serveAttached>> | undefined;
   let failure: SetupError | undefined;
   let nextPrune = 0;
+  // Attached mode announces itself in serveAttached; reconnects stay quiet and sustained outages go through Outage.
+  let ready = typeof mode === "string" ? receiverReady[mode] : undefined;
   function maintainHistory() {
     const now = Date.now();
     if (now < nextPrune) return;
@@ -230,6 +238,8 @@ export async function listen(config: Config, controller: AbortController, mode: 
         checkpoints.ready();
         orchestration?.start();
         deliverReady();
+        if (ready) console.error(ready);
+        ready = undefined;
       },
       onDisconnected: () => checkpoints.disconnected(),
       onHealthy: () => { connection.clear(); checkpoints.tick(); maintainHistory(); },

@@ -101,6 +101,21 @@ test("a rejected acknowledgment does not dispatch the event a second time", asyn
   expect(f.end).toHaveBeenCalledTimes(1);
 });
 
+test("an acknowledgment is reported only after the SDK has sent it", async () => {
+  const acknowledged: string[] = [];
+  const f = fixture({ onAcknowledged: () => { acknowledged.push("acknowledged"); } });
+  f.connect();
+  const sent = Promise.withResolvers<void>();
+  const pending = f.session.envelope({ body: event, type: "events_api", envelope_id: "a", ack: () => sent.promise });
+  expect(f.activity).toEqual(["ready", "healthy", ["message", "T123", message]]);
+  expect(acknowledged).toEqual([]);
+  sent.resolve();
+  await pending;
+  expect(acknowledged).toEqual(["acknowledged"]);
+  await f.session.envelope({ body: event, type: "events_api", envelope_id: "b", ack: async () => { throw Error("socket closed"); } });
+  expect(acknowledged).toEqual(["acknowledged"]);
+});
+
 test("one accepted hello opens one recovery window; duplicate close calls end it once", () => {
   const f = fixture();
   f.connect();

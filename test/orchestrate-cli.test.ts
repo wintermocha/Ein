@@ -4,7 +4,7 @@ import { ReceiverState } from "../src/state";
 import { receiverReady } from "../src/slack/live";
 import { waitFor } from "./fixtures/sdk-peer";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,13 +35,20 @@ function orchestrateFixture() {
     team: "TTEST", herdrWorkspace: "Ein-AEIN", appId: "AEIN", botUser: "UBOT", ownerUser: "UOWNER", watchChannels: ["CPROJECT"],
     stateFile: "state.sqlite", projects: { ein: { path: "project", channels: ["CPROJECT"] } },
   };
+  let exited = false;
+  // A line is complete only once its newline is written, so a poll that races the child's append skips the partial tail.
   const rows = (filename: string) => {
     const file = join(dir, filename);
-    return existsSync(file) ? readFileSync(file, "utf8").trimEnd().split("\n").map(line => JSON.parse(line)) : [];
+    if (!existsSync(file)) return [];
+    const lines = readFileSync(file, "utf8").split("\n");
+    const tail = lines.pop();
+    if (tail && exited) throw Error(`${filename} ends with an incomplete line after the child exited`);
+    return lines.filter(Boolean).map(line => JSON.parse(line));
   };
   const run = async (phase: string, runner: string, taskVerification?: Config["taskVerification"], channelMention?: string) => {
     const models = { codex: phase === "followup" ? "changed-model" : "configured-model" };
     writeFileSync(configFile, JSON.stringify({ ...config, runner, models, taskVerification }));
+    exited = false;
     const child = Bun.spawn([
       process.execPath, "--no-env-file", "--preload", "./test/fixtures/orchestrate-slack.ts", "src/cli.ts", "orchestrate",
     ], {
@@ -52,6 +59,7 @@ function orchestrateFixture() {
     const [out, err, code] = await Promise.all([
       new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
     ]);
+    exited = true;
     return { out, err, code };
   };
   installRunner(bin);
@@ -303,6 +311,18 @@ test("a fresh project-channel mention can get a conversational reply without sta
     rmSync(dir, { recursive: true, force: true });
   }
 }, 12_000);
+
+test("fixture rows skip a line that is still being appended", () => {
+  const { dir, rows } = orchestrateFixture();
+  try {
+    writeFileSync(join(dir, "calls"), '{"runner":"codex"}\n{"runner":"co');
+    expect(rows("calls")).toEqual([{ runner: "codex" }]);
+    appendFileSync(join(dir, "calls"), 'dex","reviewer":true}\n');
+    expect(rows("calls")).toEqual([{ runner: "codex" }, { runner: "codex", reviewer: true }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("a fresh project-channel work request waits for verification before posting to its thread", async () => {
   const { dir, run, rows, assign } = orchestrateFixture();

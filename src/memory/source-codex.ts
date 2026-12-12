@@ -1,4 +1,4 @@
-import { Database, SQLiteError } from "bun:sqlite";
+import { Database, SQLiteError, constants } from "bun:sqlite";
 import { pathToFileURL } from "node:url";
 import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod";
@@ -8,6 +8,8 @@ import {
   absoluteFolder, codexHome, memoryItem, sourceEntries, sourceFiles, sourceJson, sourceRows, sourceText, type SourceItem,
 } from "./sources";
 
+// Linux Bun bundles SQLite without default URI filename support.
+const immutableReadOnly = constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI;
 const payloadType = z.record(z.string(), z.unknown());
 const inputParts = z.array(z.object({ type: z.string(), text: z.string().optional() }));
 const scope = (folder?: string) => folder ? { folder, suggestedScope: "project" as const } : {};
@@ -98,7 +100,7 @@ async function indexedSessions(home: string, roots: Set<string>) {
   const database = names[0];
   if (!database) return sessions;
   try {
-    using db = new Database(pathToFileURL(join(home, database)).href + "?immutable=1", { readonly: true });
+    using db = new Database(pathToFileURL(join(home, database)).href + "?immutable=1", immutableReadOnly);
     if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_roots'").get()) {
       for (const row of db.query<{ path: unknown }, []>("SELECT path FROM project_roots").iterate()) {
         const path = absoluteFolder(row.path);
@@ -127,7 +129,7 @@ async function indexedTurns(home: string, sessions: SessionFolders, matches: (bo
   const path = join(home, "thread_history_1.sqlite");
   if (!(await sourceEntries(home)).some(entry => entry.isFile() && entry.name === basename(path))) return output;
   try {
-    using db = new Database(pathToFileURL(path).href + "?immutable=1", { readonly: true });
+    using db = new Database(pathToFileURL(path).href + "?immutable=1", immutableReadOnly);
     const turns = db.query<{ thread_id: string; turn_id: string; item_json: string }, []>(`
       SELECT t.thread_id, t.turn_id, i.item_json FROM thread_turns t JOIN thread_items i
         ON i.thread_id = t.thread_id AND i.item_id = t.first_user_item_id AND i.turn_id = t.turn_id`);

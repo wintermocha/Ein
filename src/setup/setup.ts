@@ -88,6 +88,7 @@ async function pair(store: SetupStore, appId: string, signal: AbortSignal): Prom
       console.log(`3/3 워크스페이스 ${identity.team} · 아래 링크에서 Ein에게 이 코드를 DM으로 보내세요.\nhttps://slack.com/app_redirect?app=${appId}&team=${identity.team}\n${code}`);
     },
   });
+  console.log(`DM을 받았습니다 · 워크스페이스 ${identity.team} · 보낸 사용자 ${match.ownerUser}`);
   store.save({ appId, owner: { ...identity, ...match },
     appTokenHash: createHash("sha256").update(appToken).digest("hex") });
 }
@@ -135,6 +136,7 @@ async function wizard(store: SetupStore, signal: AbortSignal, slackOnly: boolean
     } else if (choice === "2") {
       console.log(`기존 앱의 App Manifest에서 ${command} --manifest와 비교해 필요한 권한과 이벤트만 추가하세요. 권한 변경 후 앱을 재설치하세요.`);
     } else throw new SetupError("새 앱은 Enter, 기존 앱은 2를 입력하세요.");
+    console.log("앱을 준비했으면 Basic Information의 App ID(A로 시작)를 복사해 아래 줄에 입력하고 Enter를 누르세요.");
     appId = await askSetup("Basic Information → App ID", signal);
     selectApp(store, appId);
   }
@@ -144,6 +146,7 @@ async function wizard(store: SetupStore, signal: AbortSignal, slackOnly: boolean
   if (!owner) throw new SetupError("등록할 DM을 먼저 확인하세요.");
   await chooseVerification(store, signal);
   if (reply && !reply.retryAt) return confirm(store, owner.ownerUser, signal, slackOnly);
+  console.log("본인 계정이면 y를 입력하고 Enter를 누르세요. Enter만 누르면 확정을 보류합니다.");
   const answer = await askSetup(`워크스페이스 ${owner.team}의 ${owner.ownerUser} 계정을 소유자로 등록하고 DM으로 답장할까요? [y/N]`, signal);
   if (["y", "yes", "예"].includes(answer.toLowerCase())) await confirm(store, owner.ownerUser, signal, slackOnly);
   else console.log(`확정을 보류했습니다. 이어서 진행하려면 ${command}${slackOnly ? " --slack" : ""}, 다른 계정으로 연결하려면 ${command} --pair를 실행하세요.`);

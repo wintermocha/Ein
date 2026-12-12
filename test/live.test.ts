@@ -4,6 +4,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ReceiverState } from "../src/state";
+import { receiverReady } from "../src/slack/live";
+
+const ready = receiverReady.listen + "\n";
 
 async function listen(config: string, delivery: "crash" | "resume" | "redeliver") {
   const child = Bun.spawn([
@@ -30,10 +33,10 @@ test("listen durably accepts an event before ACK and delivers it once across res
   }));
   try {
     // The peer exits the first process inside its ACK handler, before stdout can drain.
-    expect(await listen(config, "crash")).toEqual({ code: 42, out: "", err: "" });
+    expect(await listen(config, "crash")).toEqual({ code: 42, out: "", err: ready });
     const line = 'INBOUND dm DTEST 1000000000.000001 1000000000.000001 UOWNER "hello"\n';
-    expect(await listen(config, "resume")).toEqual({ code: 0, out: line, err: "" });
-    expect(await listen(config, "redeliver")).toEqual({ code: 0, out: "", err: "" });
+    expect(await listen(config, "resume")).toEqual({ code: 0, out: line, err: ready });
+    expect(await listen(config, "redeliver")).toEqual({ code: 0, out: "", err: ready });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -54,12 +57,12 @@ test("receiver startup honors configured retention rather than the default cutof
     const base = { team: "TTEST", appId: "AEIN", botUser: "UBOT", ownerUser: "UOWNER",
       watchChannels: [], stateFile: "state.sqlite" };
     writeFileSync(config, JSON.stringify(base));
-    expect(await listen(config, "resume")).toEqual({ code: 0, out: "", err: "" });
+    expect(await listen(config, "resume")).toEqual({ code: 0, out: "", err: ready });
     using db = new Database(path, { strict: true });
     expect(db.query("SELECT channel FROM threads ORDER BY channel").values()).toEqual([["CFRESH"], ["COLD"]]);
 
     writeFileSync(config, JSON.stringify({ ...base, retentionDays: 2 }));
-    expect(await listen(config, "resume")).toEqual({ code: 0, out: "", err: "" });
+    expect(await listen(config, "resume")).toEqual({ code: 0, out: "", err: ready });
     expect(db.query("SELECT channel FROM threads ORDER BY channel").values()).toEqual([["CFRESH"]]);
   } finally {
     rmSync(dir, { recursive: true, force: true });

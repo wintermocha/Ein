@@ -92,6 +92,10 @@ func Run(args []string, in io.Reader, out, errout io.Writer) error {
 		return a.doctor(args[1:])
 	case "mcp":
 		return a.mcp(args[1:])
+	case "eval-mcp":
+		return a.evalMCP(args[1:])
+	case evalWorkerCommand:
+		return a.evalWorker(args[1:])
 	case "bridge":
 		return a.bridge(args[1:])
 	case "agent-guard":
@@ -129,6 +133,7 @@ Usage: sniffer [--home DIRECTORY] COMMAND
   hook claude|codex|agy [--event NAME] (adapter only)
   bridge begin|tool|complete|ack|cancel|reset|write (Claude mod JSON bridge)
   mcp --role reader|writer --project app (main-session explicit tools)
+  eval-mcp --root ABSOLUTE_DIRECTORY (프로젝트 조회 일괄 실행, stdio)
 
 Default memory Git repository: ~/.ein/memory/store/
 Search/read are local and read-only. Save/promote are separate explicit writes.

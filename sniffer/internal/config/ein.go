@@ -43,6 +43,12 @@ func (c Config) EinProject(id string) bool { return c.einProjects[id] }
 // Load overlays the current Ein registrations in memory. Update reads the
 // local file separately so a removed Slack mapping never becomes a local alias.
 func Load(p Paths) (Config, error) {
+	return LoadWithEinConfigReader(p, os.ReadFile)
+}
+
+// LoadWithEinConfigReader lets a caller anchor the Ein config read while
+// keeping the configured path as the base for relative project registrations.
+func LoadWithEinConfigReader(p Paths, readFile func(string) ([]byte, error)) (Config, error) {
 	c, err := loadLocal(p)
 	if err != nil {
 		return c, err
@@ -59,7 +65,7 @@ func Load(p Paths) (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	data, err := os.ReadFile(file)
+	data, err := readFile(file)
 	if os.IsNotExist(err) {
 		return c, nil
 	}

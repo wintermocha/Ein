@@ -69,7 +69,7 @@ export async function taskWorkspace(task: VerificationTask, signal: AbortSignal,
       .catch(error => { if (error instanceof Error && "code" in error && error.code === 1) return ""; throw error; });
     if (head && !await hasCommittedPrivateInputs(root, head, excluded, signal)) {
       await addTaskWorktree(root, { directory: cwd, branch: "codex/ein-task-" + task.id, base: head,
-        ledger: config?.stateFile ?? null });
+        ledger: config?.stateFile ?? null }, signal);
       if (orchestrated) await cloneWorktreeDependencies(root, cwd, { settings: config?.taskWorktrees, config, signal });
       if (!orchestrated) {
         let startingHead = head;

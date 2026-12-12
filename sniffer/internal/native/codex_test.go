@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -114,8 +115,16 @@ func TestCodexPersistentThreadAndCustomSearch(t *testing.T) {
 	}
 }
 
+func TestCodexPriorityTierUsesNamespacedReaders(t *testing.T) {
+	s, _ := codexFakeSession(t, "priority")
+	decision, err := s.Run(context.Background(), codexRequest("deployment"), codexTestHandler)
+	if err != nil || decision.Decision != "inject" || len(decision.References) != 1 || decision.References[0].ID != "m-example" {
+		t.Fatalf("expected a selected memory from the priority thread, got %+v, err=%v", decision, err)
+	}
+}
+
 func TestCodexRejectsWriterAndNativeTools(t *testing.T) {
-	for _, mode := range []string{"writer", "namespace", "native-write", "approval"} {
+	for _, mode := range []string{"writer", "namespace", "unqualified", "foreign-item", "native-write", "approval"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _ := codexFakeSession(t, mode)
 			var called atomic.Int32
@@ -131,7 +140,7 @@ func TestCodexRejectsWriterAndNativeTools(t *testing.T) {
 }
 
 func TestCodexRefusesDriftBeforeModelTurn(t *testing.T) {
-	for _, mode := range []string{"model-drift", "tier-drift", "sandbox-drift", "effort-missing"} {
+	for _, mode := range []string{"model-drift", "tier-drift", "tier-missing", "sandbox-drift", "effort-missing", "cwd-drift", "approval-drift", "network-drift"} {
 		t.Run(mode, func(t *testing.T) {
 			s, log := codexFakeSession(t, mode)
 			_, err := s.Run(context.Background(), codexRequest("first"), codexTestHandler)
@@ -273,26 +282,48 @@ func TestCodexProtocolHelper(t *testing.T) {
 		case "thread/start":
 			threadCount++
 			var params struct {
-				Model        string           `json:"model"`
-				Instructions string           `json:"developerInstructions"`
-				DynamicTools []map[string]any `json:"dynamicTools"`
-				Fallback     bool             `json:"allowProviderModelFallback"`
-				Cwd          string           `json:"cwd"`
-				Environments []any            `json:"environments"`
+				Model        string `json:"model"`
+				Instructions string `json:"developerInstructions"`
+				DynamicTools []struct {
+					Type  string `json:"type"`
+					Name  string `json:"name"`
+					Tools []struct {
+						Type string `json:"type"`
+						Name string `json:"name"`
+					} `json:"tools"`
+				} `json:"dynamicTools"`
+				Fallback     bool   `json:"allowProviderModelFallback"`
+				Cwd          string `json:"cwd"`
+				Environments []any  `json:"environments"`
 				Config       struct {
+					CodeMode struct {
+						Enabled *bool    `json:"enabled"`
+						Direct  []string `json:"direct_only_tool_namespaces"`
+					} `json:"features.code_mode"`
 					MCPServers map[string]struct {
 						Enabled *bool `json:"enabled"`
 					} `json:"mcp_servers"`
 				} `json:"config"`
 			}
 			_ = json.Unmarshal(rpc.Params, &params)
-			if !ready || threadCount != 1 || params.Model != Model("codex") || params.Instructions != SystemPrompt || params.Fallback || params.Cwd != cwd || params.Environments == nil || len(params.Environments) != 0 || len(params.DynamicTools) != 3 {
+			if !ready || threadCount != 1 || params.Model != Model("codex") || params.Instructions != SystemPrompt || params.Fallback || params.Cwd != cwd || params.Environments == nil || len(params.Environments) != 0 || len(params.DynamicTools) != 1 {
 				os.Exit(65)
 			}
-			for _, tool := range params.DynamicTools {
-				if tool["type"] != "function" || !codexAllowedTool(fmt.Sprint(tool["name"])) {
+			group, codeMode := params.DynamicTools[0], params.Config.CodeMode
+			if group.Type != "namespace" || group.Name != "ein_sniffer" || codeMode.Enabled == nil || *codeMode.Enabled ||
+				!slices.Equal(codeMode.Direct, []string{group.Name}) {
+				os.Exit(66)
+			}
+			var readers []string
+			for _, tool := range group.Tools {
+				if tool.Type != "function" {
 					os.Exit(66)
 				}
+				readers = append(readers, tool.Name)
+			}
+			slices.Sort(readers)
+			if !slices.Equal(readers, []string{"memory_context", "memory_read", "memory_search"}) {
+				os.Exit(66)
 			}
 			for _, name := range []string{"writer", "writer.connection"} {
 				server, ok := params.Config.MCPServers[name]
@@ -302,6 +333,16 @@ func TestCodexProtocolHelper(t *testing.T) {
 			}
 			result := map[string]any{"thread": map[string]any{"id": "memory-thread"}, "cwd": cwd, "model": Model("codex"), "modelProvider": "openai", "reasoningEffort": "low", "serviceTier": "fast", "approvalPolicy": "never", "sandbox": map[string]any{"type": "readOnly", "networkAccess": false}}
 			switch mode {
+			case "priority":
+				result["serviceTier"] = "priority"
+			case "tier-missing":
+				delete(result, "serviceTier")
+			case "cwd-drift":
+				result["cwd"] = filepath.Dir(cwd)
+			case "approval-drift":
+				result["approvalPolicy"] = "on-request"
+			case "network-drift":
+				result["sandbox"] = map[string]any{"type": "readOnly", "networkAccess": true}
 			case "model-drift":
 				result["model"] = "other-model"
 			case "tier-drift":
@@ -342,7 +383,18 @@ func TestCodexProtocolHelper(t *testing.T) {
 				continue
 			}
 			tool := "memory_search"
-			namespace := ""
+			namespace := "ein_sniffer"
+			if mode == "priority" || mode == "foreign-item" {
+				source := namespace
+				if mode == "foreign-item" {
+					source = "untrusted"
+				}
+				emit(map[string]any{"method": "item/started", "params": map[string]any{"threadId": "memory-thread", "turnId": turn,
+					"item": map[string]any{"type": "dynamicToolCall", "tool": tool, "namespace": source}}})
+			}
+			if mode == "unqualified" {
+				namespace = ""
+			}
 			if mode == "writer" {
 				tool = "memory_save"
 			}

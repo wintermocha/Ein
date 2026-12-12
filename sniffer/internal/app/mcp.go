@@ -231,6 +231,13 @@ func mcpTools(role string) []map[string]any {
 		mcpTool("memory_promote", "Explicitly preview or apply an entire memory's move to an ancestor. apply=false previews. Partial promotion uses the CLI.", map[string]any{"id": strSchema(), "to": strSchema(), "if_revision": strSchema(), "request_id": strSchema(), "apply": map[string]any{"type": "boolean"}}, []string{"id", "to", "if_revision", "request_id", "apply"}, false),
 	}
 }
+// writeInputError marks a writer failure caused only by the caller's own
+// arguments, so its text can go back to the model that sent them. It never
+// wraps store, snapshot or permission failures, which may name local paths.
+type writeInputError struct{ error }
+
+func (e writeInputError) Unwrap() error { return e.error }
+
 func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (any, error) {
 	ctx := context.Background()
 	pid := binding.id
@@ -287,14 +294,14 @@ func (a app) mcpCall(binding projectBinding, name string, b json.RawMessage) (an
 			RequestID string `json:"request_id"`
 		}
 		if err = decodeStrict(b, &p); err != nil {
-			return nil, err
+			return nil, writeInputError{err}
 		}
 		if err = required("markdown", p.Markdown, "if_revision", p.Revision, "request_id", p.RequestID); err != nil {
-			return nil, err
+			return nil, writeInputError{err}
 		}
 		m, err := store.Parse([]byte(p.Markdown))
 		if err != nil {
-			return nil, err
+			return nil, writeInputError{err}
 		}
 		if snap, err = a.projectSnapshot(ctx, binding, true); err != nil {
 			return nil, err

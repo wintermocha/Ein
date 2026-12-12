@@ -30,6 +30,8 @@ bun build --compile --define EIN_STANDALONE=true --compile-exec-argv=--use-syste
 cp -R sniffer/adapters "$bundle/"
 cp scripts/install.sh "$bundle/"
 cp README.md "$bundle/"
+mkdir "$bundle/desktop"
+cp desktop/README.md "$bundle/desktop/"
 mkdir -p "$bundle/sniffer" "$bundle/.agents/skills" "$bundle/docs/assets" "$bundle/docs/task-verification" "$bundle/examples"
 cp docs/*.md docs/*.html "$bundle/docs/"
 cp docs/task-verification/README.md "$bundle/docs/task-verification/"

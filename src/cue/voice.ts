@@ -60,7 +60,7 @@ export function pluginTarget(context: string | undefined): string {
   return pane;
 }
 
-async function checkDependencies(config: VoiceConfig, mode: "doctor" | "record"): Promise<void> {
+async function checkDependencies(config: VoiceConfig, mode: "doctor" | "record", desktop: boolean): Promise<void> {
   const failures: string[] = [];
   function report(ok: boolean, message: string) {
     if (mode === "doctor") console.log(`${ok ? "✓" : "✗"} ${message}`);
@@ -85,7 +85,7 @@ async function checkDependencies(config: VoiceConfig, mode: "doctor" | "record")
   }
   if (config.cleanup.kind === "claude" || config.cleanup.kind === "codex" || config.cleanup.kind === "agy") commands.push(["문장 정리", config.cleanup.binary ?? config.cleanup.kind]);
   if (config.cleanup.kind === "command") commands.push(["문장 정리", config.cleanup.argv[0]!]);
-  if (mode === "doctor") commands.push(["Herdr TUI", config.herdr.binary ?? process.env.HERDR_BIN_PATH ?? "herdr"]);
+  if (mode === "doctor" && !desktop) commands.push(["Herdr TUI", config.herdr.binary ?? process.env.HERDR_BIN_PATH ?? "herdr"]);
   for (const [name, binary] of commands) {
     report(Boolean(Bun.which(binary)), `${name}: ${binary}`);
   }
@@ -94,7 +94,8 @@ async function checkDependencies(config: VoiceConfig, mode: "doctor" | "record")
     return;
   }
   if (failures.length) process.exitCode = 1;
-  console.log(`녹음 상한: ${config.recording.maxSeconds}초 / 전송: ${config.herdr.delivery} / 검토: ${config.herdr.review ? "켜짐" : "꺼짐"}`);
+  if (desktop) console.log(`최대 ${config.recording.maxSeconds}초 녹음 · 전사 ${config.stt.kind} · 문장 정리 ${config.cleanup.kind} · 초안 검토 후 직접 복사`);
+  else console.log(`녹음 상한: ${config.recording.maxSeconds}초 / 전송: ${config.herdr.delivery} / 검토: ${config.herdr.review ? "켜짐" : "꺼짐"}`);
   if ("model" in config.cleanup) console.log(`정리 프로필: ${config.cleanup.model} / effort=${config.cleanup.effort ?? "모델 기본값"} / tier=${config.cleanup.serviceTier ?? "제품 기본값"}`);
   console.log("이 점검은 실행 파일/설정만 확인합니다. 로그인, 모델 권한, 실제 마이크 동작은 호출하지 않습니다.");
 }
@@ -107,7 +108,10 @@ async function localPreviewModel(stt: SttConfig): Promise<Extract<SttConfig, { k
   }
 }
 
-export async function main(argv = process.argv.slice(2), einInvocation?: string): Promise<void> {
+export type CopyDraft = (draft: string, signal: AbortSignal) => Promise<void>;
+export type DesktopPreview = { copyDraft: CopyDraft | undefined };
+
+export async function main(argv = process.argv.slice(2), einInvocation?: string, desktop?: DesktopPreview): Promise<void> {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, strict: true, options: {
     config: { type: "string" }, audio: { type: "string" }, "text-file": { type: "string" },
     target: { type: "string" }, submit: { type: "boolean", default: false }, seconds: { type: "string" },
@@ -175,7 +179,8 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
     };
     const target = values.pick ? await pickHerdrTarget(routing) :
       requestedTarget ? await captureHerdrTarget({ ...routing, target: requestedTarget }) : undefined;
-    if (config.inferCleanup) {
+    // A standalone Desktop draft has no agent whose provider the user chose.
+    if (config.inferCleanup && !desktop) {
       if (target?.agent === "opencode") throw new Error("OpenCode의 정리 제공업체를 cleanup.kind로 지정하세요.");
       config.cleanup = resolveCleanupConfig({ kind: target?.agent ?? "claude" });
     }
@@ -184,7 +189,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
         ["claude", "codex", "agy"].includes(config.cleanup.kind) && config.cleanup.kind !== target.agent) {
       throw new Error(`대상 pane은 ${target.agent}입니다. 같은 제공업체로 정리하려면 cleanup.kind를 ${target.agent}로 선택하세요.`);
     }
-    if (command === "doctor" || command === "record") await checkDependencies(config, command);
+    if (command === "doctor" || command === "record") await checkDependencies(config, command, Boolean(desktop));
     if (command === "doctor") return;
     const { project, hints } = await projectVocabulary(target ? target.cwd : process.cwd(), config.hints, reviewEnabled, signal);
     if (paneRecording && target) paneEditor = await createHerdrPaneEditor(target, signal);
@@ -263,6 +268,7 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
       if (values["write-draft"]) await saveDraft(values["write-draft"], draft);
       if (!target) {
         if (pipedPreview) console.log(draft);
+        else if (desktop) console.log("\n미리보기를 마쳤습니다.");
         else console.log("\n미리보기 완료. pane 삽입은 --target PANE_ID를 지정해 실행하세요.");
         return;
       }
@@ -274,9 +280,11 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
     };
     if (!reviewEnabled || (!target && !einInvocation)) { await finish(); return; }
     const review = createPrompt(process.stdin, process.stdout, signal, interrupt);
+    const copyDraft = desktop?.copyDraft;
+    const primary = !target ? (copyDraft ? "c 클립보드에 복사" : "s 미리보기 확정") : mode === "submit" ? "s 제출·실행" : "p 초안 삽입";
     try {
       while (true) {
-        const action = (await review.question(`\n[${!target ? "s 미리보기 확정" : mode === "submit" ? "s 제출·실행" : "p 초안 삽입"}] [e 수정]${project ? " [t 프로젝트 용어 저장]" : ""} [q 취소] > `)).trim().toLowerCase();
+        const action = (await review.question(`\n[${primary}] [e 수정]${project ? " [t 프로젝트 용어 저장]" : ""} [q 취소] > `)).trim().toLowerCase();
         if (action === "q" || !action) { console.log("취소했습니다."); return; }
         if (action === "t" && project) {
           await reviewTerm(review, project, draft);
@@ -297,6 +305,18 @@ export async function main(argv = process.argv.slice(2), einInvocation?: string)
           }
           show();
           continue;
+        }
+        if (!target && copyDraft) {
+          if (action !== "c") { console.log("표시된 선택지를 입력하세요."); continue; }
+          try {
+            await copyDraft(draft, signal);
+          } catch {
+            signal.throwIfAborted();
+            console.log("복사할 수 없습니다. 다시 시도하거나 초안을 직접 선택해 복사하세요.");
+            continue;
+          }
+          console.log("초안을 복사했습니다. 원하는 입력창에서 붙여넣으세요.");
+          return;
         }
         if (action !== (!target || mode === "submit" ? "s" : "p")) { console.log("표시된 선택지를 입력하세요."); continue; }
         await finish();

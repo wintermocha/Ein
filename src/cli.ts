@@ -9,6 +9,8 @@ import { runSniffer } from "./memory/sniffer";
 
 const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기억
   ${einCommand} update
+  ${einCommand} desktop install|update|status|uninstall
+  ${einCommand} desktop cue [setup|status]
   ${cueInvocation} setup | enable | disable | status
   ${cueInvocation} demo | doctor | record | file | text [--help]
   ${einCommand} setup [--help]
@@ -93,6 +95,10 @@ async function main(args: string[], debug: boolean) {
   if (command === "update") {
     const { update } = await import("./update");
     return update(args.slice(1));
+  }
+  if (command === "desktop") {
+    const { desktopCommand } = await import("../desktop/command");
+    return desktopCommand(args.slice(1));
   }
   if (command === "service") {
     const { serviceCommand } = await import("./service");

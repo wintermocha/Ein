@@ -170,6 +170,41 @@ func TestExplicitKeyOverridesAreSpecificAndRelevant(t *testing.T) {
 	}
 }
 
+func TestProtectedInheritedKeyOutranksAnUnprotectedOverride(t *testing.T) {
+	s := fixture()
+	rule := func(id, scope string) model.Memory {
+		return model.Memory{SchemaVersion: 1, ID: id, ScopeID: scope, Description: "server port", Key: "dev.port", Body: "Use " + id + "."}
+	}
+	cases := []struct {
+		name   string
+		global func(*model.Memory)
+		local  func(*model.Memory)
+		want   string
+	}{
+		{"plain override", func(*model.Memory) {}, func(*model.Memory) {}, "m-local"},
+		{"human rule", func(m *model.Memory) { m.By = model.ByHuman }, func(*model.Memory) {}, "m-global-rule"},
+		{"needs-human rule", func(m *model.Memory) { m.Status = model.StatusNeedsHuman }, func(*model.Memory) {}, "m-global-rule"},
+		{"corrected rule", func(m *model.Memory) { m.N = 2 }, func(*model.Memory) {}, "m-global-rule"},
+		{"both human", func(m *model.Memory) { m.By = model.ByHuman }, func(m *model.Memory) { m.By = model.ByHuman }, "m-local"},
+		{"both corrected", func(m *model.Memory) { m.N = 2 }, func(m *model.Memory) { m.N = 1 }, "m-local"},
+		{"human rule over a corrected override", func(m *model.Memory) { m.By = model.ByHuman }, func(m *model.Memory) { m.N = 3 }, "m-global-rule"},
+		{"human rule over a needs-human override", func(m *model.Memory) { m.By = model.ByHuman }, func(m *model.Memory) { m.Status = model.StatusNeedsHuman }, "m-global-rule"},
+		{"human override over a corrected rule", func(m *model.Memory) { m.N = 3 }, func(m *model.Memory) { m.By = model.ByHuman }, "m-local"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			global, local := rule("m-global-rule", "global"), rule("m-local", "project:folder-1")
+			tc.global(&global)
+			tc.local(&local)
+			s.Memories = []model.Memory{global, local}
+			hits, err := Find(s, "folder-1", "server port", 20)
+			if err != nil || !reflect.DeepEqual(hitIDs(hits), []string{tc.want}) {
+				t.Fatalf("selected %v, %v; want %s", hitIDs(hits), err, tc.want)
+			}
+		})
+	}
+}
+
 func TestStoredKeyConflictOnlyFailsSearchesThatReachIt(t *testing.T) {
 	s := fixture()
 	s.Memories = append(s.Memories,

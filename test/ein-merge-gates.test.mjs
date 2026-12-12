@@ -53,6 +53,34 @@ test('approvals require exact identities and same head; fresh decisive state win
     review(2, { id: carol.id, login: carol.login, type: 'User' })], head), false);
 });
 
+test('a later bodied COMMENTED review on the head voids that bot approval; thread replies do not', () => {
+  const at = (n, r) => ({ ...r, submitted_at: `2026-12-07T12:00:0${n}Z` });
+  const comment = (id, user, body, commit = head) => ({ ...review(id, user, 'COMMENTED', commit), body });
+  // Approve -> correcting comment: the approval no longer counts, so alice + carol fail.
+  assert.equal(hasApprovals([at(1, review(1, alice)), at(2, review(2, carol)),
+    at(3, comment(3, alice, 'Do not merge before the P1 is fixed'))], head), false);
+  // The same sequence delivered out of order is ordered by submitted_at, not array position.
+  assert.equal(hasApprovals([at(3, comment(3, alice, 'Do not merge')), at(2, review(2, carol)),
+    at(1, review(1, alice))], head), false);
+  // Without a later comment the 2-of-3 path still passes, also with an earlier comment.
+  assert.equal(hasApprovals([at(1, review(1, alice)), at(2, review(2, carol))], head), true);
+  assert.equal(hasApprovals([at(1, comment(1, alice, 'Looks risky')), at(2, review(2, alice)),
+    at(3, review(3, carol))], head), true);
+  // Approve -> comment -> re-approve: the last approval counts.
+  assert.equal(hasApprovals([at(1, review(1, alice)), at(2, comment(2, alice, 'Do not merge')),
+    at(3, review(3, alice)), at(4, review(4, carol))], head), true);
+  // Empty-body COMMENTED reviews (review-thread replies) and comments on other commits do not void.
+  assert.equal(hasApprovals([at(1, review(1, alice)), at(2, review(2, carol)),
+    at(3, comment(3, alice, ''))], head), true);
+  assert.equal(hasApprovals([at(1, review(1, alice)), at(2, review(2, carol)),
+    at(3, comment(3, alice, '  \n'))], head), true);
+  assert.equal(hasApprovals([at(1, review(1, alice)), at(2, review(2, carol)),
+    at(3, comment(3, alice, 'Do not merge', old))], head), true);
+  // A comment from one bot never voids another bot's approval.
+  assert.equal(hasApprovals([at(1, review(1, alice)), at(2, review(2, carol)),
+    at(3, comment(3, bob, 'Do not merge'))], head), true);
+});
+
 test('grouping rejects shared head SHA on same base and instability', () => {
   const main = observation(pr());
   const dev = observation(pr('dev'), good);

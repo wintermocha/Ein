@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSyn
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { agentEinCommand } from "../cli-invocation";
-import { modelId, runnerSchema, sessionModel, sessionModels, SetupError, type Runner } from "../config";
+import { defaultStateFile, modelId, pathFrom, runnerSchema, sessionModel, sessionModels, SetupError, taskWorktreesSchema, type Runner } from "../config";
 import { snifferEnvironment } from "../memory/sniffer";
 
 const usage = "Usage: ein orchestration enable [codex|claude|omo] | disable | status";
@@ -77,10 +77,39 @@ function workerModel(runner: Runner) {
   }
 }
 
+const worktreeConfigSchema = z.object({
+  taskWorktrees: taskWorktreesSchema.optional(), stateFile: z.string().min(1).optional(),
+  botTokenFile: z.string().min(1).optional(), appTokenFile: z.string().min(1).optional(),
+});
+
+/**
+ * Worktree settings and the receiver's private paths, resolved like the receiver config but without
+ * requiring Slack settings; undefined when EIN_CONFIG does not exist.
+ */
+export function worktreeConfig() {
+  const file = pathFrom(process.cwd(), snifferEnvironment().EIN_CONFIG);
+  try {
+    const input = worktreeConfigSchema.parse(JSON.parse(readFileSync(file, "utf8")));
+    const relative = (path: string) => pathFrom(dirname(file), path);
+    return { taskWorktrees: input.taskWorktrees, stateFile: relative(input.stateFile ?? defaultStateFile),
+      ...(input.botTokenFile && { botTokenFile: relative(input.botTokenFile) }),
+      ...(input.appTokenFile && { appTokenFile: relative(input.appTokenFile) }) };
+  } catch (error) {
+    // lint-ratchet: fail-open -- A missing config file means no worktree settings; defaults apply.
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    if (!(error instanceof Error)) throw error;
+    throw new SetupError("EIN_CONFIG에서 taskWorktrees 설정을 읽을 수 없습니다.", { cause: error });
+  }
+}
+
+export function worktreeSettings() {
+  return worktreeConfig()?.taskWorktrees;
+}
+
 export const taskUsage = "Usage: ein task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT] (or pipe text to stdin)";
 
 export function taskGuide(command: string): string {
-  return `To delegate in this folder, run ${command} task 'TASK' or pass the task on stdin. Translate the user's worker choices into one-shot options. For example, “Codex Astra ultra” means --runner codex --model gpt-6.2-astra --effort ultra. Omit unspecified options. Tell the user which settings you requested and report the worker's stdout or the error from stderr.`;
+  return `To delegate in this folder, run ${command} task 'TASK' or pass the task on stdin. The worker sees only this text, so write it as a self-contained instruction that states the goal, the deliverable, the scope with anything out of scope and any undecided decision the worker must leave to the owner, how to verify the result, when to stop, and the context it needs. Translate the user's worker choices into one-shot options. For example, “Codex Astra ultra” means --runner codex --model gpt-6.2-astra --effort ultra. Omit unspecified options. Tell the user which settings you requested and report the worker's stdout or the error from stderr.`;
 }
 
 const codexEffort = z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);

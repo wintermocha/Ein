@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { safeSourceText } from "../src/memory/sources";
 
 function fixture() {
   const home = mkdtempSync("/tmp/ein-sources-");
@@ -24,6 +25,20 @@ function fixture() {
     [Symbol.dispose]() { rmSync(home, { recursive: true, force: true }); },
   };
 }
+
+test("memory import rejects every credential shape and keeps ordinary prose", () => {
+  const fake = (prefix: string, length: number) => prefix + "a1B2".repeat(Math.ceil(length / 4)).slice(0, length);
+  const rejected = [
+    fake("sk-", 24), fake("sk-ant-api03-", 30), fake("ghp_", 20), fake("gho_", 20), fake("github_pat_", 30),
+    fake("AKIA", 16).toUpperCase(), fake("AIza", 35), fake("xoxb-", 24), `Bearer ${fake("", 24)}`,
+    "password=hunter2fake", "api_key: hunter2fake", "password: string", "const token = readToken();", "access token = hunter2fake", "secret=hunter2fake",
+    "password is hunter2fake", "비밀번호는 hunter2fake", "-----BEGIN RSA PRIVATE KEY-----", "value [REDACTED]",
+    "Basic dXNlcjpwYXNzd29yZA==", "postgres://user:hunter2fake@host/db",
+  ];
+  for (const text of rejected) expect([text, safeSourceText(text)]).toEqual([text, false]);
+  const accepted = ["Reset your password from the settings page.", "the task-runner skips the sketch step", "sk-1 is a short word"];
+  for (const text of accepted) expect([text, safeSourceText(text)]).toEqual([text, true]);
+});
 
 const items = z.array(z.object({ body: z.string(), folder: z.string().optional(), title: z.string().optional(), source: z.string(), kind: z.string(), suggestedScope: z.string().optional() }));
 const jsonl = (...rows: unknown[]) => rows.map(row => JSON.stringify(row)).join("\n");

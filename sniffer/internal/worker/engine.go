@@ -46,6 +46,7 @@ type Engine struct {
 	Host, Project, Owner string
 	Paths                config.Paths
 	Limits               config.Recall
+	Handoff              config.Handoff
 	Core                 *recall.Service
 	Factory              SessionFactory
 	ctx                  context.Context
@@ -53,6 +54,7 @@ type Engine struct {
 	mu                   sync.Mutex
 	wg                   sync.WaitGroup
 	sessions             map[string]*conversation
+	handoff              map[string]*handoffState
 	latest               string
 }
 
@@ -60,7 +62,7 @@ func New(ctx context.Context, p config.Paths, c config.Config, h, project, owner
 	ctx, cancel := context.WithCancel(ctx)
 	core := recall.New(p, c, snapshot)
 	core.ExpectedProject = project
-	return &Engine{Host: h, Project: project, Owner: owner, Paths: p, Limits: c.Recall, Core: core, Factory: factory, ctx: ctx, cancel: cancel, sessions: map[string]*conversation{}}
+	return &Engine{Host: h, Project: project, Owner: owner, Paths: p, Limits: c.Recall, Handoff: c.Handoff, Core: core, Factory: factory, ctx: ctx, cancel: cancel, sessions: map[string]*conversation{}, handoff: map[string]*handoffState{}}
 }
 func RandomID() string { return recall.ID() }
 func (e *Engine) Close() {
@@ -156,7 +158,22 @@ func clipTail(s string, n int) string {
 	}
 	return "[older observations omitted]\n" + s
 }
+
+// Handle answers one hook event. A model-request report only records context
+// occupancy; it never enters recall, since its output cannot reach the model.
 func (e *Engine) Handle(ctx context.Context, v host.Event) (Response, error) {
+	if v.Name == "PostModelRequest" {
+		e.observeHandoff(v)
+		return Response{Status: "observed", ConversationID: v.ConversationID}, nil
+	}
+	out, err := e.handleWithinBudget(ctx, v)
+	if err == nil {
+		out.Notice = e.observeHandoff(v)
+	}
+	return out, err
+}
+
+func (e *Engine) handleWithinBudget(ctx context.Context, v host.Event) (Response, error) {
 	// Read the limit once here: the handling goroutine may outlive this call.
 	waitMillis := e.Limits.WaitMillis
 	wait, cancel := context.WithTimeout(ctx, EventBudget(e.Host, v, waitMillis))

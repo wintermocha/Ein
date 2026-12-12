@@ -441,9 +441,10 @@ test("recovery blocks orphan groups independently of task phase and session", ()
   other.tasks.recover(true);
   expect(inbox.tasks.cleanupBlockers()).toEqual([]);
   const restored = new AttachedInbox(db, deliveries, "lead");
-  restored.tasks.recover(true);
+  // A running task waits for its recorded group's exit before it is handed over.
+  expect(restored.tasks.recover(true)).toEqual([{ id: running, attempt: 1, processGroup: 20202 }]);
   expect(restored.tasks.controlPhase(paused)).toBe("paused");
-  expect(restored.tasks.controlPhase(running)).toBe("escalated");
+  expect(restored.tasks.controlPhase(running)).toBe("running");
   expect(other.tasks.cleanupBlockers()).toEqual([]);
   const groups = restored.tasks.cleanupBlockers();
   expect(groups).toHaveLength(2);

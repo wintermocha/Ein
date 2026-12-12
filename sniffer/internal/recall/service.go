@@ -51,6 +51,7 @@ type Response struct {
 	Context        string `json:"context,omitempty"`
 	DeliveryID     string `json:"delivery_id,omitempty"`
 	Snapshot       string `json:"snapshot,omitempty"`
+	Notice         string `json:"notice,omitempty"`
 }
 
 type active struct {
@@ -329,10 +330,11 @@ func (s *Service) Complete(ctx context.Context, b Binding, d native.Decision) (R
 			continue
 		}
 		// Scope precedence is deterministic storage policy, not relevance ranking.
-		// A newly added project override invalidates an older inherited selection.
+		// A newly added project override invalidates an older inherited selection,
+		// and a memory that became protected invalidates an unprotected override.
 		if m.Key != "" {
 			for _, other := range active.Memories {
-				if n, allowed := distance[other.ScopeID]; allowed && other.Key == m.Key && n < distance[m.ScopeID] {
+				if n, allowed := distance[other.ScopeID]; allowed && other.ID != m.ID && other.Key == m.Key && model.Overrides(other, n, m, distance[m.ScopeID]) {
 					result.Status = "stale_memory"
 					return finish(result)
 				}

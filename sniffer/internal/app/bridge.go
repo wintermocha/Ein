@@ -12,6 +12,7 @@ import (
 	"ein.local/sniffer/internal/model"
 	"ein.local/sniffer/internal/native"
 	"ein.local/sniffer/internal/recall"
+	"ein.local/sniffer/internal/worker"
 )
 
 type bridgeInput struct {
@@ -26,11 +27,15 @@ type bridgeInput struct {
 	Outcome    string          `json:"outcome,omitempty"`
 	Role       string          `json:"role,omitempty"`
 	AgentID    string          `json:"agent_id,omitempty"`
+	// Claude's live context window figures for the handoff suggestion.
+	ContextTokens  int64    `json:"context_tokens,omitempty"`
+	ContextPercent int      `json:"context_percent,omitempty"`
+	CostUSD        *float64 `json:"cost_usd,omitempty"`
 }
 
 func (a app) bridge(args []string) error {
 	if len(args) != 1 {
-		return errors.New("bridge requires begin, tool, complete, ack, cancel, reset, or write")
+		return errors.New("bridge requires begin, tool, complete, ack, cancel, reset, write, or handoff")
 	}
 	b, err := io.ReadAll(io.LimitReader(a.in, 128*1024+1))
 	if err != nil {
@@ -87,6 +92,8 @@ func (a app) bridge(args []string) error {
 			return errors.New("writer requires the current main Claude session binding")
 		}
 		value, err = a.mcpCall(binding, in.Name, in.Arguments)
+	case "handoff":
+		value = map[string]string{"notice": worker.HandoffNotice(c.Handoff, worker.ContextUsage{Tokens: in.ContextTokens, Percent: in.ContextPercent, CostUSD: in.CostUSD})}
 	default:
 		return errors.New("unsupported bridge operation")
 	}

@@ -21,7 +21,11 @@ const jobReceiptPrefix = "job:";
 
 export class JobVerification extends VerificationLedger {
   constructor(db: Database, private readonly queue: JobQueue, progress: () => ProgressStore | undefined) {
-    super(db, "orchestrate", (receipt, change) => progress()?.transition(receipt, change));
+    super(db, "orchestrate", (receipt, change) => {
+      progress()?.transition(receipt, change);
+      // Every other job transition is reported by the queue itself.
+      if (change.phase === "verifying") queue.reportVerifying(receipt.slice(jobReceiptPrefix.length), change.attempt ?? 1);
+    });
   }
 
   delegate(job: Job, { spec, cwd, worker, main, bindProject }: Assignment) {
@@ -54,6 +58,12 @@ export class JobVerification extends VerificationLedger {
     ).get(receipt.slice(jobReceiptPrefix.length));
     if (!job) throw new StateError("검수할 오케스트레이션 작업을 찾을 수 없습니다.");
     return job;
+  }
+
+  /** Releases groups of an earlier boot before deferring the rest; see `VerificationLedger.recover`. */
+  override recover(enabled: boolean) {
+    this.recoverProcessGroups();
+    return super.recover(enabled);
   }
 
   protected deliver(task: VerificationTask, answer: string) {

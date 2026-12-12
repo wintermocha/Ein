@@ -1,9 +1,13 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JobQueue, threadCutoff, type JobInput } from "../src/orchestrator/job-queue";
+import { prepareOrchestration } from "../src/orchestrator/orchestrator";
+import { exitObservedAtStop, supervisionOf } from "./fixtures/interrupted-handover";
 import type { VerificationEvidence } from "../src/orchestrator/verification-ledger";
 import { installLessonRecorder, isolateLessonEnvironment } from "./fixtures/lesson-recorder";
 
@@ -175,9 +179,11 @@ test("agent reply and clarification text are redacted before persisting or forwa
   queue.settleDelivery(ask.id, { kind: "sent", ts: "5.000002" });
   queue.enqueue(input("yes", "1", "owner", "6.000001"));
   const resumed = queue.ready()[0]!;
-  queue.answer(resumed.id, resumed.attempt, "Bearer example");
-  expect(queue.claimDelivery(Date.now())!.text).toBe("Bearer [REDACTED]");
-  expect(queue.history(first.conversation, 100)[0]?.answer).toBe("Bearer [REDACTED]");
+  queue.answer(resumed.id, resumed.attempt, "Bearer example password=hunterfake\npassword: string\nconst token = readToken();\nconst secret: string = \"hunter2\";\nconst password: string;");
+  // An explicit assignment wins over a code-looking value; only code shown by its context stays.
+  const stored = "Bearer [REDACTED] password=[REDACTED]\npassword: [REDACTED]\nconst token = readToken();\nconst secret: string = \"[REDACTED]\";\nconst password: string;";
+  expect(queue.claimDelivery(Date.now())!.text).toBe(stored);
+  expect(queue.history(first.conversation, 100)[0]?.answer).toBe(stored);
 });
 
 const verificationSpec = { project: "web", goal: "Publish index", mode: "write" as const,
@@ -247,6 +253,65 @@ test.each(["structured evidence", "feedback fallback"] as const)("verification r
     kind: "rework", source: { session: "orchestrate", message: "1", task: task.id },
     reasons: evidence ? [{ path: "index.html" }, { command }, { criterion: "Heading explains the purpose" }] : [{ feedback }],
   });
+});
+
+test("restart hands an interrupted task over only after its recorded worker group is gone", async () => {
+  queue.enqueue(input("interrupted"));
+  const [job] = queue.ready();
+  queue.verification.delegate(job!, { spec: verificationSpec, cwd: directory, worker: "codex", main: mainSession, bindProject: false });
+  const task = queue.verification.claim(queue.get(job!.id)!)!;
+  const worker = spawn("/bin/sleep", ["600"], { detached: true, stdio: "ignore" });
+  await once(worker, "spawn");
+  const group = worker.pid!;
+  try {
+    queue.verification.setProcessGroup(task.id, group);
+    database.close();
+    open();
+    const interrupted = queue.verification.recover(true);
+    expect(interrupted).toEqual([{ id: task.id, attempt: 1, processGroup: group }]);
+    expect(queue.get(job!.id)?.stage).toBe("verification");
+    const handover = queue.verification.handOverInterrupted(interrupted[0]!, AbortSignal.timeout(5000));
+    // The sleep is the group's only member, and this handle cannot signal it once it has been reaped.
+    worker.kill("SIGKILL");
+    expect(await handover).toBe(true);
+    const review = queue.get(job!.id)!;
+    expect(review.stage).toBe("verification-review");
+    expect(review.context).toContain("수신기가 재시작됐습니다.");
+  } finally {
+    worker.kill("SIGKILL");
+  }
+});
+
+test("stopping orchestrate during a restart handover waits for it and leaves the task for the next start", async () => {
+  queue.enqueue(input("interrupted"));
+  const [job] = queue.ready();
+  queue.verification.delegate(job!, { spec: verificationSpec, cwd: directory, worker: "codex", main: mainSession, bindProject: false });
+  const task = queue.verification.claim(queue.get(job!.id)!)!;
+  const worker = spawn("/bin/sleep", ["600"], { detached: true, stdio: "ignore" });
+  await once(worker, "spawn");
+  try {
+    queue.verification.setProcessGroup(task.id, worker.pid!);
+    database.close();
+    open();
+    using probe = exitObservedAtStop();
+    using supervision = supervisionOf(queue.verification);
+    let fatal = 0;
+    const orchestration = prepareOrchestration({
+      config: { team: "T", appId: "A", botUser: "UBOT", ownerUser: "owner", blockedUsers: [], watchChannels: [],
+        otherUserReplyRate: {}, projects: {}, stateFile: join(directory, "test.db"), taskVerification: { enabled: true } },
+      runner: "codex", queue, botToken: "xoxb-test", signal: new AbortController().signal, onFatal: () => { fatal++; },
+    });
+    orchestration.start();
+    await probe.probing;
+    await orchestration.stop();
+    expect(supervision.settled).toBe(true);
+    expect(fatal).toBe(0);
+    expect(queue.get(job!.id)?.stage).toBe("verification");
+    expect(database.query("SELECT phase, processGroup FROM verified_tasks WHERE id = ?").get(task.id))
+      .toEqual({ phase: "running", processGroup: worker.pid! });
+  } finally {
+    worker.kill("SIGKILL");
+  }
 });
 
 test("restart escalates interrupted verification and disabling it returns pending jobs for main review", () => {

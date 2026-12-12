@@ -4,7 +4,7 @@ import { SessionRouting, nonOwnerReply, role, type Target } from "./session-rout
 import { AmbiguousWorkspaceError, DeliveryAmbiguousError, RunnerError, type SessionRef } from "../herdr/runners";
 import { DispatchHold, turnResultSchema, type RunTurn } from "./turn-contract";
 import { TaskRunner } from "./task-runner";
-import { SessionLostError, TurnError, TurnLimitError } from "./turn-files";
+import { removeFinishedTurns, SessionLostError, TurnError, TurnLimitError } from "./turn-files";
 
 function holdReason(error: unknown, runner: Runner): string {
   if (error instanceof DeliveryAmbiguousError) return error.message;
@@ -38,12 +38,25 @@ function holdReason(error: unknown, runner: Runner): string {
   return "Agent turn requires review.";
 }
 
+// A RunnerError outside a resend means the runner accepted no input; keep in sync with holdReason.
+const runnerHolds = [/^Missing executable on PATH: /u, /^Check that the Ein herdr server is running/u,
+  /^Verify the saved \S+ session identity/u, /^Check the \S+ session's readiness/u,
+  /^예약한 pane의 OMO 브리지에서 세션을/u, /^OMO 브리지가 .+ 입력을 거부했습니다\.$/u, /입력하지 않았습니다\.$/u];
+
+/** True when a held job never reached its agent, so a new attempt cannot repeat delivered work. */
+export function heldBeforeInput(job: Pick<Job, "stage" | "reason">): boolean {
+  const { reason } = job;
+  return !job.stage.startsWith("running/") || (reason !== null && runnerHolds.some(hold => hold.test(reason)));
+}
+
 type DispatchOptions = {
   readonly queue: JobQueue;
   readonly config: Config;
   readonly runner: Runner;
   readonly neutralDirectory: string;
   readonly runTurn: RunTurn;
+  /** The private turn root given to `runTurn`; finished attempts' files there are removed. */
+  readonly turnDir?: string;
   readonly onChange?: () => void;
   readonly onIssue?: (message: string) => void;
   readonly onFatal?: (error: Error) => void;
@@ -95,14 +108,28 @@ export class Dispatcher {
     this.options.onFatal?.(this.failure);
   }
 
+  /** Remove private files of turns that can no longer run. Never interrupts dispatching. */
+  cleanTurns(): void {
+    const { turnDir, queue } = this.options;
+    if (!turnDir) return;
+    try {
+      if (removeFinishedTurns(turnDir, (id, attempt) => queue.turnLifetime(id, attempt))) {
+        this.options.onIssue?.("예약 파일이나 결과 폴더를 확인할 수 없는 턴 파일은 정리하지 않았습니다. 턴 폴더의 권한과 심볼릭 링크를 확인하세요.");
+      }
+    } catch {
+      // lint-ratchet: fail-open -- leftover turn files are retried after the next committed turn or restart
+      this.options.onIssue?.("완료된 턴 파일을 정리하지 못했습니다. 다음 턴이 끝나거나 다시 시작할 때 재시도합니다.");
+    }
+  }
+
   private changed(): void {
     this.options.onChange?.();
     this.wake();
   }
 
-  private hold(job: Job, reason: string, detail?: string): void {
-    this.options.queue.hold(job.id, job.attempt, reason);
-    this.options.onIssue?.(`Job ${job.id} is held. ${reason}${detail ? `: ${detail}` : ""}`);
+  private hold(job: Job, reason: string, options: { readonly lost?: boolean; readonly detail?: string } = {}): void {
+    this.options.queue.hold(job.id, job.attempt, options.lost ? { lost: reason } : reason);
+    this.options.onIssue?.(`Job ${job.id} is held. ${reason}${options.detail ? `: ${options.detail}` : ""}`);
     this.changed();
   }
 
@@ -197,8 +224,8 @@ export class Dispatcher {
     } catch (error) {
       if (!signal.aborted) {
         const reason = holdReason(error, session.runner);
-        if (session.requireLiveSession && error instanceof RunnerError) this.hold(job, "DELIVERY-AMBIGUOUS", reason);
-        else this.hold(job, reason);
+        if (session.requireLiveSession && error instanceof RunnerError) this.hold(job, "DELIVERY-AMBIGUOUS", { detail: reason });
+        else this.hold(job, reason, { lost: error instanceof SessionLostError });
       }
       return;
     }
@@ -217,6 +244,7 @@ export class Dispatcher {
       } else {
         apply();
       }
+      this.cleanTurns();
       this.changed();
     } catch (error) {
       if (!(error instanceof DispatchHold)) throw error;

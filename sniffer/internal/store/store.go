@@ -24,8 +24,9 @@ const markerName = ".ein-store.json"
 const markerBody = "{\"format\":\"sniffer-memory\",\"schema_version\":1}\n"
 
 type Store struct {
-	root  string
-	state string
+	root   string
+	state  string
+	writer Writer
 	// fault is an internal test seam for deterministic crash-boundary tests.
 	fault func(string) error
 }
@@ -38,6 +39,8 @@ type Result struct {
 	Preview              bool     `json:"preview,omitempty"`
 	TargetScope          string   `json:"target_scope,omitempty"`
 	NewlyVisibleProjects []string `json:"newly_visible_projects,omitempty"`
+	NeedsHuman           bool     `json:"needs_human,omitempty"`
+	Notice               string   `json:"notice,omitempty"`
 }
 
 type Partial struct {
@@ -160,13 +163,20 @@ func gitEnv(extra []string) []string {
 	return append(env, extra...)
 }
 
-func (s *Store) git(ctx context.Context, input []byte, extra []string, args ...string) ([]byte, error) {
+func (s *Store) gitCommand(ctx context.Context, extra []string, args ...string) *exec.Cmd {
 	base := []string{"-c", "user.name=Sniffer", "-c", "user.email=sniffer@localhost", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "core.autocrlf=false", "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null", "-C", s.root}
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Env = gitEnv(extra)
+	return cmd
+}
+
+const maxGitOutput = 16 << 20
+
+func (s *Store) git(ctx context.Context, input []byte, extra []string, args ...string) ([]byte, error) {
+	cmd := s.gitCommand(ctx, extra, args...)
 	cmd.Stdin = bytes.NewReader(input)
 	var out, stderr limitedBuffer
-	out.limit, stderr.limit = 16<<20, 65536
+	out.limit, stderr.limit = maxGitOutput, 65536
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
@@ -253,8 +263,7 @@ func (s *Store) ensureRepo(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) Snapshot(ctx context.Context) (model.Snapshot, error) {
-	var snap model.Snapshot
+func (s *Store) Snapshot(ctx context.Context) (snap model.Snapshot, err error) {
 	if err := s.ensureRepo(ctx); err != nil {
 		return snap, err
 	}
@@ -271,9 +280,14 @@ func (s *Store) Snapshot(ctx context.Context) (model.Snapshot, error) {
 	if len(entries) > 10003 {
 		return snap, fmt.Errorf("store has too many tracked files")
 	}
+	batch, err := s.startBlobBatch(ctx)
+	if err != nil {
+		return snap, err
+	}
+	defer func() { err = batch.finish(err) }()
 	metadata := map[string][]byte{}
 	ids := map[string]bool{}
-	total := 0
+	remaining := 64 << 20
 	for _, entry := range entries {
 		fields, name, ok := strings.Cut(string(entry), "\t")
 		parts := strings.Fields(fields)
@@ -283,14 +297,11 @@ func (s *Store) Snapshot(ctx context.Context) (model.Snapshot, error) {
 		if !safeRelative(name) {
 			return snap, fmt.Errorf("unsafe tracked path %q", name)
 		}
-		data, err := s.git(ctx, nil, nil, "cat-file", "blob", parts[2])
+		data, err := batch.read(parts[2], min(1<<20, remaining))
 		if err != nil {
 			return snap, err
 		}
-		total += len(data)
-		if len(data) > 1<<20 || total > 64<<20 {
-			return snap, fmt.Errorf("snapshot exceeds size limit")
-		}
+		remaining -= len(data)
 		switch name {
 		case markerName, "scopes.json", "glossary.json":
 			metadata[name] = data
@@ -348,7 +359,9 @@ func (s *Store) Snapshot(ctx context.Context) (model.Snapshot, error) {
 			if !ids[m.DerivedFrom.ID] {
 				return snap, fmt.Errorf("memory %q refers to unknown provenance ID", m.ID)
 			}
-			if err := s.validateProvenance(ctx, m); err != nil {
+			if err := validateProvenance(m, func(revision string) ([]byte, error) {
+				return batch.read(revision, maxGitOutput)
+			}); err != nil {
 				return snap, err
 			}
 		}
@@ -357,14 +370,14 @@ func (s *Store) Snapshot(ctx context.Context) (model.Snapshot, error) {
 	return snap, nil
 }
 
-func (s *Store) validateProvenance(ctx context.Context, m model.Memory) error {
+func validateProvenance(m model.Memory, readBlob func(string) ([]byte, error)) error {
 	if m.DerivedFrom == nil {
 		return nil
 	}
 	if err := model.ValidateMemory(m); err != nil {
 		return err
 	}
-	b, err := s.git(ctx, nil, nil, "cat-file", "blob", m.DerivedFrom.Revision)
+	b, err := readBlob(m.DerivedFrom.Revision)
 	if err != nil {
 		return fmt.Errorf("invalid provenance revision for %s: %w", m.ID, err)
 	}
@@ -488,10 +501,14 @@ func atomicWrite(name string, data []byte, mode os.FileMode) error {
 	if err := os.Rename(temp, name); err != nil {
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(name))
-	if err == nil {
-		err = dir.Sync()
-		_ = dir.Close()
+	return syncDir(filepath.Dir(name))
+}
+
+func syncDir(name string) error {
+	dir, err := os.Open(name)
+	if err != nil {
+		return err
 	}
-	return err
+	defer dir.Close()
+	return dir.Sync()
 }

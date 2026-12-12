@@ -107,9 +107,13 @@ func checkFields(n *yaml.Node) error {
 			if v.Kind != yaml.ScalarNode || v.Tag != "!!int" || v.Value != "1" {
 				return fmt.Errorf("schema_version must be the integer 1")
 			}
-		case "id", "scope_id", "description", "key", "updated_at":
+		case "id", "scope_id", "description", "key", "updated_at", "by", "status", "read_only":
 			if v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
 				return fmt.Errorf("%s must be a YAML string", k)
+			}
+		case "n":
+			if v.Kind != yaml.ScalarNode || v.Tag != "!!int" {
+				return fmt.Errorf("n must be a YAML integer")
 			}
 		case "expires":
 			if v.Kind != yaml.ScalarNode || v.Tag != "!!str" || v.Value == "" {

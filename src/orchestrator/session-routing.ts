@@ -83,6 +83,13 @@ export class SessionRouting {
   }
 
   initial(job: Job): Target {
+    if (job.source === "schedule" && job.project !== null) {
+      // The schedule store validated this project at claim time; the prompt text is data and never routes.
+      if (this.config.taskVerification?.enabled && this.registered(job.project)) {
+        return { stage: "verification-plan", project: job.project };
+      }
+      return this.forProject(job, job.project);
+    }
     const tags = Array.from(job.text.matchAll(/(?:^|[\s(`])project:([^\s)`]*)/giu),
       match => (match[1] ?? "").replace(/[.,;!?]+$/u, ""));
     const ids = [...new Set(tags)];
@@ -224,8 +231,10 @@ export class SessionRouting {
           next({ stage: target.stage === "review-project" ? "resolved-project" : "resolved-conversation",
             project: target.project, context: JSON.stringify({ review: job.context, decision: result.text }) });
         } else if (request.role === "project") {
-          next({ stage: "summary", project: this.queue.projectFor(job.conversation) ?? null,
-            context: JSON.stringify({ project: target.project, result: result.text }) });
+          this.queue.advance(job.id, job.attempt, { stage: "summary",
+            project: this.queue.projectFor(job.conversation) ?? null, sessionId: null,
+            context: JSON.stringify({ project: target.project, result: result.text }),
+            report: { project: target.project, text: result.text } });
         } else {
           if (target.stage === "main" && target.project === null && !this.primary(job) && !this.queue.projectFor(job.conversation)) {
             this.reserve(job, { stage: "conversation", project: null });

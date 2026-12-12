@@ -41,12 +41,21 @@ func budgetReply(t *testing.T, reply <-chan Response) Response {
 func TestHookBudgetIncludesSnapshots(t *testing.T) {
 	for _, phase := range []string{"begin", "complete"} {
 		t.Run(phase, func(t *testing.T) {
-			f := newEngineFixture(t, "codex", func(_ context.Context, _ native.Request, _ native.ToolHandler) (native.Decision, error) {
+			started, proceed := make(chan struct{}), make(chan struct{})
+			var runs atomic.Int32
+			f := newEngineFixture(t, "codex", func(ctx context.Context, _ native.Request, _ native.ToolHandler) (native.Decision, error) {
+				if phase == "complete" && runs.Add(1) == 1 {
+					close(started)
+					select {
+					case <-proceed:
+					case <-ctx.Done():
+						return native.Decision{}, ctx.Err()
+					}
+				}
 				return native.Decision{Decision: "inject", References: []native.Reference{
 					{ID: "m-project", Revision: workerSnapshot().Memories[0].Revision},
 				}}, nil
 			})
-			f.e.Limits.WaitMillis = 200
 			blockAt := int32(1)
 			if phase == "complete" {
 				blockAt = 2
@@ -61,7 +70,17 @@ func TestHookBudgetIncludesSnapshots(t *testing.T) {
 				}
 				return f.box.read(ctx)
 			}
-			reply := startBudgetHook(f.e, f.event("blocked", "retry"))
+			v := f.event("blocked", "retry")
+			if phase == "complete" {
+				// Finish the run outside the budget; the redelivered hook then
+				// only revalidates the result.
+				startRecall(t, f.e, v, started)
+				done := currentJobDone(t, f.e, v.ConversationID)
+				close(proceed)
+				waitSignal(t, done)
+			}
+			f.e.Limits.WaitMillis = 200
+			reply := startBudgetHook(f.e, v)
 			var snapshotCtx context.Context
 			select {
 			case snapshotCtx = <-blocked:
@@ -76,11 +95,11 @@ func TestHookBudgetIncludesSnapshots(t *testing.T) {
 			}
 			assertUnclaimed(t, f)
 
-			// Only blocking is under test here, so leave the full recall room on slow runners.
-			f.e.Limits.WaitMillis = 1500
+			// Only blocking is under test here, so wait for the full recall.
+			f.e.Limits.WaitMillis = completionHookWaitMillis
 			other := f.event("other", "retry")
 			other.ConversationID = "independent"
-			if r := budgetReply(t, startBudgetHook(f.e, other)); r.Status != "claimed" {
+			if r := handleOK(t, f.e, other); r.Status != "claimed" {
 				t.Fatalf("independent conversation blocked by snapshot: %+v", r)
 			}
 		})
@@ -128,18 +147,24 @@ func TestHookBudgetStopSkipsUnrelatedLedger(t *testing.T) {
 	}
 	next := f.event("next", "another conversation")
 	next.ConversationID = "independent"
-	if r := budgetReply(t, startBudgetHook(f.e, next)); r.Status != "none_selected" || r.Context != "" {
+	if r := handleOK(t, f.e, next); r.Status != "none_selected" || r.Context != "" {
 		t.Fatalf("unexpected independent prompt response: %+v", r)
 	}
 }
 
 func TestHookBudgetRetriesCompletionCutOffByDeadline(t *testing.T) {
-	f := newEngineFixture(t, "codex", func(_ context.Context, _ native.Request, _ native.ToolHandler) (native.Decision, error) {
+	started, proceed := make(chan struct{}), make(chan struct{})
+	f := newEngineFixture(t, "codex", func(ctx context.Context, _ native.Request, _ native.ToolHandler) (native.Decision, error) {
+		close(started)
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+			return native.Decision{}, ctx.Err()
+		}
 		return native.Decision{Decision: "inject", References: []native.Reference{
 			{ID: "m-project", Revision: workerSnapshot().Memories[0].Revision},
 		}}, nil
 	})
-	f.e.Limits.WaitMillis = pendingHookWaitMillis
 	var calls atomic.Int32
 	cutOff := make(chan struct{})
 	f.e.Core.Snapshot = func(ctx context.Context) (model.Snapshot, error) {
@@ -151,7 +176,14 @@ func TestHookBudgetRetriesCompletionCutOffByDeadline(t *testing.T) {
 		}
 		return f.box.read(ctx)
 	}
-	if r := budgetReply(t, startBudgetHook(f.e, f.event("prompt", "retry"))); r.Status != "pending" || r.Context != "" {
+	// Finish the run outside the budget; the redelivered prompt then only revalidates.
+	prompt := f.event("prompt", "retry")
+	startRecall(t, f.e, prompt, started)
+	done := currentJobDone(t, f.e, prompt.ConversationID)
+	close(proceed)
+	waitSignal(t, done)
+	f.e.Limits.WaitMillis = pendingHookWaitMillis
+	if r := budgetReply(t, startBudgetHook(f.e, prompt)); r.Status != "pending" || r.Context != "" {
 		t.Fatalf("cut-off completion did not fail open: %+v", r)
 	}
 	select {
@@ -161,10 +193,11 @@ func TestHookBudgetRetriesCompletionCutOffByDeadline(t *testing.T) {
 	}
 	assertUnclaimed(t, f)
 	// The same observation without new history: only the earlier result can answer it.
+	f.e.Limits.WaitMillis = completionHookWaitMillis
 	unchanged := func(id string) Response {
 		v := f.event(id, "retry")
 		v.Name = "PreToolUse"
-		return budgetReply(t, startBudgetHook(f.e, v))
+		return handleOK(t, f.e, v)
 	}
 	if r := unchanged("tool-1"); r.Status != "claimed" || r.Context == "" {
 		t.Fatalf("next hook dropped the finished result: %+v", r)

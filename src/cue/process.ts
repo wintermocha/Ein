@@ -9,6 +9,11 @@ export type CommandOptions = {
   signal?: AbortSignal;
 };
 
+/** A command that ran and exited unsuccessfully; callers can branch on the exit code. */
+export class CommandExitError extends Error {
+  constructor(message: string, readonly exitCode: number | null) { super(message); }
+}
+
 /** Keep product authentication, but never inherit a live Ein memory session. */
 export function childEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -95,7 +100,7 @@ export async function runCommand(argv: string[], options: CommandOptions = {}): 
       finish(new Error(`${basename(executable)} 실행 불가${code ? ` (${code})` : ""}. 설치 경로를 확인하세요.`));
     });
     child.once("close", (code, signal) => finish(failure ?? (code === 0 ? undefined :
-      new Error(`${basename(executable)} 실행 실패 (${signal ?? code ?? "unknown"}). 전송을 중단했습니다.`))));
+      new CommandExitError(`${basename(executable)} 실행 실패 (${signal ?? code ?? "unknown"}). 전송을 중단했습니다.`, code))));
     if (options.signal?.aborted) abort();
     child.stdin.end(options.input ?? "");
   });

@@ -109,9 +109,9 @@ sniffer run codex -- --model YOUR_MAIN_MODEL
 
 Go 코디네이터는 필요할 때 `codex app-server --stdio --no-daemon`을 실행합니다. `initialize` 단계에서 experimental API를 켜고, `thread/start`로 비공개 기억 스레드를 하나 연 뒤 관찰 내용이 생길 때마다 같은 스레드로 `turn/start`를 보냅니다(매번 `codex exec`를 새로 띄우지 않습니다). [X2]
 
-스레드와 턴 요청에는 `gpt-6-luna`, `low`, `serviceTier:fast`를 고정합니다. Fast 설정의 실제 프로토콜 값은 `priority`가 아니라 `fast`입니다. 어댑터는 호스트가 보고하는 유효 모델/프로바이더, reasoning effort, service tier, sandbox, cwd, approval 설정을 검사해 예상과 다르면 받아들이지 않습니다.
+스레드와 턴 요청에는 `gpt-6-luna`, `low`, `serviceTier:fast`를 고정합니다. Codex 0.174.0은 Fast를 `priority`로 응답합니다. 유효 등급은 `fast`와 `priority` 두 값만 허용합니다. 어댑터는 호스트가 보고하는 유효 모델/프로바이더, reasoning effort, service tier, sandbox, cwd, approval 설정을 검사해 예상과 다르면 받아들이지 않습니다.
 
-기억 스레드에는 `memory_search`, `memory_read`, `memory_context` 세 개의 동적 도구를 제공합니다. 각 도구 호출은 현재 요청에 묶여 Go reader로 처리되며, 에이전트가 검색어를 바꿔 다시 찾거나 본문을 페이지 단위로 나눠 읽을 수 있습니다. 프로바이더가 돌려준 도구 결과와 대화 맥락은 정상적인 다음 관찰 요청에서도 같은 스레드 안에 유지됩니다.
+기억 스레드에는 `ein_sniffer` 네임스페이스로 `memory_search`, `memory_read`, `memory_context` 세 개의 읽기 전용 도구를 제공합니다. Luna가 Code Mode를 통해서만 도구를 노출하는 경우에도 이 세 도구를 직접 호출할 수 있도록 `direct_only_tool_namespaces`에 등록합니다. 다른 네임스페이스의 호출은 거부합니다. 각 도구 호출은 현재 요청에 묶여 Go reader로 처리되며, 에이전트가 검색어를 바꿔 다시 찾거나 본문을 페이지 단위로 나눠 읽을 수 있습니다. 프로바이더가 돌려준 도구 결과와 대화 맥락은 정상적인 다음 관찰 요청에서도 같은 스레드 안에 유지됩니다.
 
 ### 권한과 관찰 범위
 
@@ -120,6 +120,8 @@ Go 코디네이터는 필요할 때 `codex app-server --stdio --no-daemon`을 �
 메인의 `UserPromptSubmit`은 사용자 질문을, `PreToolUse`와 `PostToolUse`는 도구 관찰 내용을 보냅니다. 관찰에는 도구 이름, 허용된 경로·검색 메타데이터, 완료된 도구의 제한된 텍스트 결과만 담으며, 임의 셸 명령 본문이나 파일 쓰기 전체 본문은 복사하지 않습니다. 텍스트 발췌에서는 알려진 자격 증명 패턴을 가려 주지만 자유 텍스트 안의 모든 비밀을 탐지한다고 보장할 수는 없습니다.
 
 주입 출력은 `hookSpecificOutput.additionalContext`를 사용합니다. 예제 설정에서는 이 컨텍스트를 돌려주는 핸들러에 `additionalContextLimit:0`을 넣어 두었는데, Go 엔진이 먼저 기본 12 KiB(설정상 최대 32 KiB)로 출력을 제한하므로 제품 측 기본 잘라내기가 reference JSON 중간을 끊어 버리지 않게 하기 위해서입니다(이 설정은 Sniffer 핸들러에만 적용합니다). [X1] `PreModelRequest`와 `PostModelRequest`는 주입 지점으로 쓰지 않으며, `SessionStart`의 `source:compact` 이벤트에서만 문맥 epoch를 바꿉니다. hook 페이로드에 이벤트 ID가 없으면 실행마다 새 ID를 만들어, 사용자가 같은 문장을 다시 입력했더라도 이전 이벤트와 같은 것으로 오인하지 않게 처리합니다.
+
+초기 대기 시간(기본 1초) 안에 기억을 찾지 못하면 다음 도구 호출 전후에 결과를 전달합니다. 그 전에 답변이 끝나면 해당 턴에는 기억이 반영되지 않을 수 있습니다.
 
 ### 취소와 재연결
 

@@ -24,18 +24,35 @@ if [ ! -f SHA256SUMS ]; then
   echo 'Run install.sh from an extracted Ein release. To build one from source, run bun run package.' >&2
   exit 1
 fi
-shasum -a 256 -c SHA256SUMS >/dev/null
+case "$(uname -s)" in
+  Darwin) shasum -a 256 -c SHA256SUMS >/dev/null ;;
+  *) sha256sum -c SHA256SUMS >/dev/null ;;
+esac
 if [ "${EIN_UPDATE_TO+x}" = x ] && ! printf '%s\n' "$EIN_UPDATE_TO" | cmp -s - "$bundle/release-tag"; then
   echo 'The package release tag does not match the requested update.' >&2
   exit 1
 fi
 case "$(uname -s)-$(uname -m)-$(cat platform)" in
-  Darwin-arm64-darwin-arm64|Darwin-x86_64-darwin-amd64) ;;
-  *) echo "This release targets $(cat platform). Choose a release for this Mac." >&2; exit 1 ;;
+  Darwin-arm64-darwin-arm64|Darwin-x86_64-darwin-amd64) os=darwin ;;
+  Linux-aarch64-linux-arm64|Linux-arm64-linux-arm64|Linux-x86_64-linux-x64) os=linux ;;
+  *) echo "This release targets $(cat platform). Choose a release for this computer's OS and CPU." >&2; exit 1 ;;
 esac
+if [ "$os" = linux ] && ! command -v flock >/dev/null 2>&1; then
+  echo 'Install flock (util-linux) to run the Ein installer on Linux.' >&2
+  exit 1
+fi
 
 mkdir -p "$target/bin" "$target/adapters" "$target/skills" "$target/share"
-if ! shlock -p "$$" -f "$target/.install.lock"; then
+lock="$target/.install.lock"
+acquire_lock() {
+  if [ "$os" = darwin ]; then
+    shlock -p "$$" -f "$lock"
+    return
+  fi
+  # The lock file is removed on exit, so also require that the locked file is still the current one.
+  exec 9>>"$lock" && flock -n 9 && [ "$lock" -ef "/proc/$$/fd/9" ]
+}
+if ! acquire_lock; then
   echo 'Another Ein installation is running.' >&2
   exit 1
 fi

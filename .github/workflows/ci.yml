@@ -106,8 +106,16 @@ jobs:
       - run: bun run test:voice
 
   sniffer:
-    name: Sniffer (Go & Claude adapter)
-    runs-on: ubuntu-latest
+    name: Sniffer (Go & Claude adapter)${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            suffix: ''
+          - runner: ubuntu-24.04-arm
+            suffix: ' - Linux arm64'
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     defaults:
       run:

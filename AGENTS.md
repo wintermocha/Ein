@@ -62,7 +62,7 @@ Ein/
 ├── scripts/        # `package.sh` 릴리스 번들, `install-release.sh`(`src/update.ts`가 내려받음)
 ├── patches/        # `@slack/socket-mode` 3.2.0 패치 (`package.json` `patchedDependencies`)
 ├── examples/       # `config`·`manifest`·`events.jsonl` 샘플, `herdr-voice/` Cue 설정
-└── .agents/skills/ # 프로젝트 스킬 (`codemode`, `ein-setup`)
+└── .agents/skills/ # 프로젝트 스킬 (`codemode`, `ein-install`, `ein-setup`)
 ```
 
 ### 하위 지식 베이스

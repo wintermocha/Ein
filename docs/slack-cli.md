@@ -384,6 +384,10 @@ Slack에 **반영 대기**가 표시되면 실행기가 다음 입력을 받을 
 
 `ein orchestrate`는 결과 파일을 기다리는 동안 60초마다 담당 세션을 확인합니다. 세션이 사라지거나 교체됐고 해당 요청의 결과도 없으면 작업을 즉시 보류하고 표준 오류에 이유를 남깁니다. 세션이 입력 대기나 오류 상태로 10분간 관찰되면 같은 상태가 이어지는 동안 한 번 알리고, 상태 조회에 실패하면 다음 점검에서 재확인합니다. 점검 중에 도착한 결과는 정상 처리하며, 결과 대기 기한은 원래 예약 시각부터 30분입니다.
 
-OMO 5.1.59와 Codex 0.140.0은 기존 pane을 닫은 뒤 같은 세션 ID로 다시 여는 재개 동작까지 테스트했고, 두 실행기 모두 로컬 모델 대역과 실제 파일 도구로 Ein 결과 파일을 작성·회수하는 검증을 마쳤습니다. Claude 실기동과 실제 운영 Slack·외부 모델 왕복 테스트는 아직 진행하지 않았습니다. [실행기별 검증 범위](components.html#verification)
+Codex는 연결할 프로젝트에서 한 번 직접 실행해 로그인과 폴더 신뢰 확인을 마치고, 기억 검색을 쓴다면 Sniffer hook도 확인하세요. Herdr가 세션 ID를 제공하지 않는 경우에도 별도 Herdr 통합 hook 없이 Codex 0.174.0의 로컬 인덱스에서 세션 이름·ID와 작업 폴더를 대조합니다. 창을 닫은 뒤에는 저장한 ID로 `codex --no-daemon resume <ID>`를 실행합니다.
+
+이때 `Native session identity could not be verified`로 보류되면 Ein과 Codex의 `CODEX_HOME`, 프로젝트 경로, 현재 전경 프로세스를 확인하세요. 아인은 전경 Codex가 연 `thread-writer-locks/<ID>.lock` 파일을 macOS에서는 `/usr/sbin/lsof`, Linux에서는 `/proc/<PID>/fd`로 확인합니다. ID를 하나로 특정할 수 없거나 현재 대화가 바뀌면 입력을 중단합니다.
+
+Codex 0.174.0은 실제 모델로 네 번 대화하며 창을 닫은 뒤 같은 세션으로 재개하는 동작을 검증했습니다. OMO 5.1.59와 Codex 0.140.0은 로컬 모델 대역으로 재개와 결과 파일 회수를 확인했습니다. 실제 Slack 워크스페이스에서 모델까지 연결하는 왕복은 별도 검증이 필요합니다. [실행기별 검증 범위](components.html#verification)
 
 `herdr`는 별도의 Apache-2.0 라이선스 프로젝트입니다. [herdr v0.9.5](https://github.com/herdrdev/herdr/tree/v0.9.5) · [라이선스](https://github.com/herdrdev/herdr/blob/v0.9.5/LICENSE)

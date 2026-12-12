@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeliveryAmbiguousError, HerdrRunner, RunnerError, type SessionRef } from "../src/herdr/runners";
@@ -94,7 +94,9 @@ switch (command) {
       const pane = data.panes.find(pane => pane.pane_id === target.pane_id);
       const title = args[1].slice("/rename ".length);
       const db = new Database(join(process.env.CODEX_HOME, "state_5.sqlite"), { readwrite: true });
-      db.query("INSERT INTO threads(id,title,cwd) VALUES(?,?,?)").run(data.renameNativeId, title, pane.cwd);
+      if (data.paginated) db.query("INSERT INTO threads(id,name,title,cwd) VALUES(?,?,?,?)")
+        .run(data.renameNativeId, title, "EIN_TURN first request", pane.cwd);
+      else db.query("INSERT INTO threads(id,title,cwd) VALUES(?,?,?)").run(data.renameNativeId, title, pane.cwd);
       db.close();
       appendFileSync(join(process.env.CODEX_HOME, "session_index.jsonl"),
         JSON.stringify({ id: data.renameNativeId, thread_name: title, updated_at: new Date().toISOString() }) + "\n");
@@ -102,9 +104,15 @@ switch (command) {
     break;
   }
   case "pane process-info": {
-    const kind = data.shell ? null : data.agents.find(a => a.pane_id === option("--pane"))?.agent;
-    result = { process_info: { pane_id: option("--pane"), shell_pid: 7, foreground_process_group_id: kind ? 8 : 7,
-      foreground_processes: [{ pid: kind ? 8 : 7, name: kind ?? "zsh" }] } };
+    const agent = data.agents.find(a => a.pane_id === option("--pane"));
+    const kind = data.shell || data.launchShell ? null : agent?.agent;
+    if (agent) data.launchShell = false;
+    const pid = kind ? data.foregroundPid ?? 8 : 7;
+    if (data.replaceWriter) data.foregroundPid = pid + 1;
+    const pane = data.panes.find(p => p.pane_id === option("--pane"));
+    result = { process_info: { pane_id: option("--pane"), shell_pid: 7, foreground_process_group_id: pid,
+      foreground_processes: [{ pid, name: kind ?? "zsh", cwd: data.foregroundCwd ?? pane?.cwd,
+        argv: data.foregroundArgv ?? [kind ?? "zsh", ...(data.launches.at(-1)?.nativeArgs ?? [])] }] } };
     break;
   }
   case "pane run":
@@ -125,7 +133,7 @@ type Data = {
     interactive_ready?: boolean; reportsNativeId?: boolean; agent_session?: {agent: string; kind: string; value: string}}[];
   launches: {kind: string; target: string; nativeArgs: string[]}[];
   replaceAfterGet?: boolean; sessionAfterGet?: string; renameNativeId?: string; suppressResumeReport?: boolean; shell?: boolean; disconnect?: boolean;
-  promptBarrier?: string;
+  promptBarrier?: string; paginated?: boolean; launchShell?: boolean; replaceWriter?: boolean; foregroundPid?: number; foregroundCwd?: string; foregroundArgv?: string[];
   workspaces: { workspace_id: string; label: string }[];
   memory?: string[];
   nativeId: string | null; busyReads: number; status: string; messages: string[][]; paneRuns: string[];
@@ -237,7 +245,7 @@ test("an exact persisted legacy ID resolves its prior namespace and label", asyn
   await expect(client.ensure({ ...reservation(), id, nativeId }, signal, nop)).rejects.toThrow("outside");
   await expect(client.ensure({ ...reservation(), id, paneId: "p-old" }, signal, nop)).rejects.toThrow("outside");
   expect(await client.ensure(ref, signal, nop)).toEqual(ref);
-  expect(load().launches).toEqual([{ kind: "codex", target: "p-old", nativeArgs: ["resume", nativeId, "--add-dir", ref.resultDir] }]);
+  expect(load().launches).toEqual([{ kind: "codex", target: "p-old", nativeArgs: ["--no-daemon", "resume", nativeId, "--add-dir", ref.resultDir] }]);
 });
 
 test.each([
@@ -280,9 +288,10 @@ test.each(["codex", "claude"] as const)("%s resumes the exact saved native conve
   const resumed = await adapter().ensure(first, signal, nop);
   expect(resumed.paneId).toBe("p2");
   expect(load().panes.map(pane => pane.cwd)).toEqual([ref.cwd]);
+  const prefix = kind === "codex" ? ["--no-daemon"] : [];
   expect(load().launches).toEqual([
-    { kind, target: "p1", nativeArgs: ["--model", kind === "codex" ? "gpt-6.2-astra" : "claude-opus-5-5", "--add-dir", ref.resultDir] },
-    { kind, target: "p2", nativeArgs: [kind === "codex" ? "resume" : "--resume", nativeId, "--add-dir", ref.resultDir] },
+    { kind, target: "p1", nativeArgs: [...prefix, "--model", kind === "codex" ? "gpt-6.2-astra" : "claude-opus-5-5", "--add-dir", ref.resultDir] },
+    { kind, target: "p2", nativeArgs: [...prefix, kind === "codex" ? "resume" : "--resume", nativeId, "--add-dir", ref.resultDir] },
   ]);
 });
 
@@ -310,9 +319,61 @@ test("Codex recovers the named conversation from its profile and resumes by exac
   patch({ tabs: [], panes: [], agents: [], nativeId });
   const resumed = await adapter().ensure(first, signal, nop);
   await adapter().prompt(resumed, "same conversation", signal);
-  expect(load().launches.at(-1)?.nativeArgs).toEqual(["resume", nativeId, "--add-dir", ref.resultDir]);
+  expect(load().launches.at(-1)?.nativeArgs).toEqual(["--no-daemon", "resume", nativeId, "--add-dir", ref.resultDir]);
   expect(load().messages).toEqual([["p1", "/rename " + name], ["p2", "same conversation"]]);
 });
+
+test("a dedicated Codex can resume a paginated thread without a herdr session report", async () => {
+  const ref = reservation();
+  enableNamedCodex(ref.cwd);
+  const profile = join(dir, "codex-profile");
+  const locks = join(profile, "thread-writer-locks");
+  mkdirSync(locks);
+  using db = new Database(join(profile, "state_5.sqlite"));
+  db.exec("ALTER TABLE threads ADD COLUMN name TEXT");
+  patch({ paginated: true, foregroundPid: process.pid });
+  let saved: SessionRef = ref;
+  const first = await adapter().ensure(ref, signal, update => { saved = update; });
+  expect(first.nativeId).toBe(nativeId);
+  expect(saved).toEqual(first);
+  const other = openSync(join(locks, crypto.randomUUID() + ".lock"), "wx", 0o600);
+  try { await expect(adapter().prompt(first, "wrong conversation", signal)).rejects.toThrow("identity"); }
+  finally { closeSync(other); }
+
+  // The test process supplies the open writer descriptor of the fixture's foreground PID.
+  const writer = openSync(join(locks, nativeId + ".lock"), "wx", 0o600);
+  try {
+    const client = adapter();
+    await client.prompt(first, "first turn", signal);
+    patch({ tabs: [], panes: [], agents: [], launchShell: true });
+    const resumed = await client.ensure(saved, signal, nop);
+    expect(load().launchShell).toBe(false);
+    expect(resumed).toMatchObject({ paneId: "p2", nativeId });
+    await client.prompt(resumed, "same conversation", signal);
+    expect(load().launches.at(-1)?.nativeArgs).toEqual(["--no-daemon", "resume", nativeId, "--add-dir", ref.resultDir]);
+    expect(load().messages.slice(1)).toEqual([["p1", "first turn"], ["p2", "same conversation"]]);
+    const denied = (session = resumed) => expect(client.prompt(session, "must not reach a pane", signal)).rejects.toThrow("identity");
+    await denied({ ...resumed, requireLiveSession: true });
+    patch({ replaceWriter: true });
+    await denied();
+    patch({ replaceWriter: false, foregroundPid: process.pid, foregroundArgv: ["codex", "resume", nativeId] });
+    await denied();
+    patch({ foregroundArgv: ["codex", "--no-daemon", "resume", crypto.randomUUID()] });
+    await denied();
+    patch({ foregroundArgv: ["codex", "--no-daemon", "resume", nativeId], foregroundCwd: dir });
+    await denied();
+    patch({ foregroundCwd: ref.cwd });
+    const second = openSync(join(locks, crypto.randomUUID() + ".lock"), "wx", 0o600);
+    try { await denied(); }
+    finally { closeSync(second); }
+    db.query("UPDATE threads SET cwd=? WHERE id=?").run(dir, nativeId);
+    await denied();
+    db.query("UPDATE threads SET cwd=? WHERE id=?").run(ref.cwd, nativeId);
+    expect(load().messages).toHaveLength(3);
+  } finally { closeSync(writer); }
+  await expect(adapter().prompt({ ...first, paneId: "p2" }, "no live writer", signal)).rejects.toThrow("identity");
+  expect(load().messages).toHaveLength(3);
+}, 10_000);
 
 test("a rejected Codex identification rename leaves the live pane usable for a turn", async () => {
   const ref = reservation();

@@ -11,12 +11,15 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"ein.local/sniffer/internal/config"
 )
 
 const (
 	evalName          = "ein_eval"
 	evalWorkerCommand = "__ein-eval-op"
 	evalMaxOps        = 16
+	evalRootFD        = 3 // First exec.Cmd.ExtraFiles entry.
 )
 
 var (
@@ -24,12 +27,35 @@ var (
 	errEvalIdle  = errors.New("조회 완료를 기다리는 유휴 시간 한도를 초과했습니다")
 	errEvalBytes = errors.New("결과 바이트 한도를 초과했습니다")
 	errEvalLines = errors.New("결과 줄 수 한도를 초과했습니다")
+	errEvalRoot  = errors.New("프로젝트 디렉터리가 변경됐습니다. ein_eval 서버를 다시 연결하세요")
 )
 
 type evalRunner struct {
 	executable, root, home string
 	total, idle            time.Duration
 	maxBytes, maxLines     int
+	rootHandle             *os.File
+	rootInfo               os.FileInfo
+	einConfig              string
+}
+
+func (r *evalRunner) pinWorkspace() error {
+	handle, err := os.Open(r.root)
+	if err != nil {
+		return errEvalRoot
+	}
+	info, err := handle.Stat()
+	if err != nil || !info.IsDir() {
+		handle.Close()
+		return errEvalRoot
+	}
+	einConfig, err := config.EinConfigPath()
+	if err != nil {
+		handle.Close()
+		return errors.New("서버 시작 위치에서 EIN_CONFIG 경로를 확인할 수 없습니다")
+	}
+	r.rootHandle, r.rootInfo, r.einConfig = handle, info, einConfig
+	return nil
 }
 
 func defaultEvalRunner(executable, root, home string) evalRunner {
@@ -51,14 +77,16 @@ func (a app) evalMCP(args []string) error {
 	if err != nil || dir == string(filepath.Separator) {
 		return badRoot
 	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return badRoot
-	}
 	executable, err := os.Executable()
 	if err != nil {
 		return errors.New("조회 작업 프로세스를 시작할 수 없습니다")
 	}
-	return a.serveEvalMCP(defaultEvalRunner(executable, dir, a.paths.Home))
+	runner := defaultEvalRunner(executable, dir, a.paths.Home)
+	if err := runner.pinWorkspace(); err != nil {
+		return err
+	}
+	defer runner.rootHandle.Close()
+	return a.serveEvalMCP(runner)
 }
 
 func (a app) serveEvalMCP(runner evalRunner) error {
@@ -108,6 +136,18 @@ func (r evalRunner) runOp(ctx context.Context, op evalOperation, maxBytes, maxLi
 	output := &evalOutput{maxBytes: maxBytes, maxLines: maxLines, kill: kill}
 	cmd := exec.CommandContext(ctx, r.executable, "--home", r.home, evalWorkerCommand)
 	cmd.Dir, cmd.Stdin, cmd.Stdout = r.root, bytes.NewReader(raw), output
+	if !r.matchesRoot() {
+		return nil, errEvalRoot
+	}
+	// The memory store is addressed by absolute paths, not the verified cwd.
+	if (op.Op == evalMemoryRead || op.Op == evalMemorySearch) && config.Within(r.root, r.home) {
+		return nil, errors.New("기억을 조회하려면 EIN_HOME을 프로젝트 디렉터리 밖에 두고 서버를 다시 연결하세요")
+	}
+	var status evalWorkerStatus
+	cmd.Args = append(cmd.Args, r.root)
+	cmd.ExtraFiles = []*os.File{r.rootHandle}
+	cmd.Env = append(cmd.Environ(), "EIN_CONFIG="+r.einConfig)
+	cmd.Stderr = &status
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
@@ -121,10 +161,29 @@ func (r evalRunner) runOp(ctx context.Context, op evalOperation, maxBytes, maxLi
 	if cause := context.Cause(ctx); cause != nil {
 		return nil, cause
 	}
+	if !r.matchesRoot() || string(status.prefix[:status.n]) == evalRootMismatch {
+		return nil, errEvalRoot
+	}
 	if err != nil {
 		return nil, errors.New("조회 작업 프로세스가 비정상 종료됐습니다")
 	}
 	return output, nil
+}
+
+func (r evalRunner) matchesRoot() bool {
+	info, err := os.Stat(r.root)
+	return err == nil && os.SameFile(r.rootInfo, info)
+}
+
+// Keep only the private status prefix, not the worker's diagnostics.
+type evalWorkerStatus struct {
+	prefix [len(evalRootMismatch)]byte
+	n      int
+}
+
+func (s *evalWorkerStatus) Write(p []byte) (int, error) {
+	s.n += copy(s.prefix[s.n:], p)
+	return len(p), nil
 }
 
 type evalOutput struct {

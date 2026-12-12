@@ -41,6 +41,12 @@ func (c Config) Folder(path string) (Folder, error) {
 	if err != nil {
 		return Folder{}, err
 	}
+	return c.FolderAtCanonicalPath(path), nil
+}
+
+// FolderAtCanonicalPath matches a path already verified by the caller without
+// resolving it again in the filesystem.
+func (c Config) FolderAtCanonicalPath(path string) Folder {
 	var f Folder
 	for _, p := range c.Projects {
 		for _, root := range p.Roots {
@@ -64,5 +70,5 @@ func (c Config) Folder(path string) (Folder, error) {
 	if f.Root == "" {
 		f.Root = path
 	}
-	return f, nil
+	return f
 }

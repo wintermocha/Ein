@@ -19,6 +19,7 @@ const (
 	evalMemoryRead   = "memory_read"
 	evalInputSize    = 32 * 1024
 	evalScanBytes    = 256 * 1024
+	evalRootMismatch = "ein_eval_root_mismatch\n"
 )
 
 type evalOperation struct {
@@ -72,9 +73,24 @@ type evalLine struct {
 }
 
 func (a app) evalWorker(args []string) error {
+	if len(args) != 1 || !filepath.IsAbs(args[0]) {
+		return errors.New("잘못된 조회 작업 경로입니다")
+	}
+	// Verify the cwd selected by exec, not the pathname checked by the parent.
+	// The kernel keeps "." bound to this directory even if it is renamed.
+	handle := os.NewFile(evalRootFD, "ein-eval-root")
+	approved, statErr := handle.Stat()
+	handle.Close()
+	cwd, cwdErr := os.Stat(".")
+	if statErr != nil || cwdErr != nil || !os.SameFile(approved, cwd) {
+		if _, err := io.WriteString(a.err, evalRootMismatch); err != nil {
+			return err
+		}
+		return errEvalRoot
+	}
 	raw, err := io.ReadAll(io.LimitReader(a.in, evalInputSize+1))
 	var op evalOperation
-	if err != nil || len(args) != 0 || len(raw) > evalInputSize || decodeStrict(raw, &op) != nil || !op.valid() {
+	if err != nil || len(raw) > evalInputSize || decodeStrict(raw, &op) != nil || !op.valid() {
 		return errors.New("잘못된 조회 작업 입력입니다")
 	}
 	result := map[string]any{"op": op.Op}
@@ -88,7 +104,7 @@ func (a app) evalWorker(args []string) error {
 			result["lines"] = lines
 		}
 	case evalMemorySearch, evalMemoryRead:
-		binding, err := a.bindProject("", "", false)
+		binding, err := a.bindProjectAt("", "", false, args[0])
 		if err == nil {
 			params := map[string]any{"id": op.ID}
 			if op.Op == evalMemorySearch {

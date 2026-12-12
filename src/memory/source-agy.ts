@@ -1,4 +1,4 @@
-import { Database, SQLiteError } from "bun:sqlite";
+import { Database, SQLiteError, constants } from "bun:sqlite";
 import { lstat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -53,7 +53,8 @@ async function readIndex(path: string, keep: (item: SourceItem) => void, workspa
   if (!(await lstat(path).catch(() => undefined))?.isFile()) return;
   try {
     // Immutable opens the saved snapshot without creating journal or shared-memory files.
-    using db = new Database(pathToFileURL(path).href + "?immutable=1", { readonly: true });
+    // Linux Bun bundles SQLite without default URI filename support.
+    using db = new Database(pathToFileURL(path).href + "?immutable=1", constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
     for (const raw of db.query<{workspace_uris: unknown; conversation_id: unknown}, []>("SELECT conversation_id, workspace_uris FROM conversation_summaries").iterate()) {
       const uris = typeof raw.workspace_uris === "string" ? parseJson(raw.workspace_uris) : undefined;
       const folder = Array.isArray(uris) && uris.length === 1 ? workspace(uris[0]) : undefined;

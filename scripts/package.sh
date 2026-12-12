@@ -43,7 +43,7 @@ mkdir -p "$bundle/sniffer/scripts"
 cp -R sniffer/docs sniffer/examples "$bundle/sniffer/"
 cp sniffer/README.md sniffer/PROVENANCE.md "$bundle/sniffer/"
 cp sniffer/scripts/demo.sh "$bundle/sniffer/scripts/"
-cp -R .agents/skills/ein-setup .agents/skills/codemode "$bundle/.agents/skills/"
+cp -R .agents/skills/ein-setup .agents/skills/ein-install .agents/skills/codemode "$bundle/.agents/skills/"
 bun scripts/bundle-links.ts rewrite "$bundle" "$(git rev-parse HEAD)"
 cp sniffer/LICENSE sniffer/THIRD-PARTY-NOTICES.txt "$bundle/licenses/"
 find sniffer/vendor node_modules -type f \( -iname 'license' -o -iname 'license.*' -o -name NOTICE -o -name PATENTS \) \

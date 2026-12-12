@@ -63,7 +63,7 @@ Bun 1.4.2의 내장 `undici`에는 Slack SDK 3.2.0이 연결 상태를 확인할
 - 앱 선택 후 설정 파일이 완전히 만들어지기 전까지는 `ein setup --tokens`로 입력한 토큰을 바꿀 수 있습니다. 설정 파일이 이미 만들어졌다면 `ein check`로 이상 여부를 검사하고, 토큰을 교체할 때는 사용 중인 환경변수나 설정의 `appTokenFile`·`botTokenFile`이 가리키는 파일 내용을 직접 수정하세요.
 - 확인 답장을 보내는 도중 연결이 끊겼더라도 `ein setup`을 다시 실행하면 됩니다. Ein이 해당 DM에서 이전 답장 전송 기록을 확인한 뒤 설정 저장을 마무리합니다.
 
-Codex에서 이 저장소를 열고 `$ein-setup`으로 연결을 요청하면 같은 과정을 대화로 진행할 수 있습니다. 토큰 입력만 로컬 터미널에서 직접 진행하면 됩니다. 이렇게 마친 설정은 DM 수신용이므로, `ein listen`으로 동작을 확인한 뒤 채널 멘션도 받으려면 `watchChannels`에 채널 ID를 추가하세요. [온보딩 스킬](../.agents/skills/ein-setup/SKILL.md)
+설치기가 등록한 스킬로 Claude Code에서 `/ein-setup`, Codex에서 `$ein-setup`을 입력하면 저장소 없이 같은 과정을 대화로 진행할 수 있습니다. 설치 상태 점검은 `/ein-install`(Codex는 `$ein-install`)이 `ein doctor` 결과를 읽어 안내합니다. 토큰 입력만 로컬 터미널에서 직접 진행하면 됩니다. 이렇게 마친 설정은 DM 수신용이므로, `ein listen`으로 동작을 확인한 뒤 채널 멘션도 받으려면 `watchChannels`에 채널 ID를 추가하세요. [온보딩 스킬](../.agents/skills/ein-setup/SKILL.md)
 
 ## 열어 둔 에이전트와 Slack 대화하기
 

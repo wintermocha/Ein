@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -27,6 +28,14 @@ type evalTestReply struct {
 func evalTestCall(t *testing.T, home, root, operations string) evalTestReply {
 	t.Helper()
 	t.Setenv("TEST_EIN_SNIFFER_APP_HELPER", "1")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := defaultEvalRunner(executable, root, home)
+	// Race-instrumented workers have a slower lifecycle than the shipped binary.
+	// These tests exercise framing, lookups and output caps, not execution time.
+	runner.total, runner.idle = time.Minute, time.Minute
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, []byte(operations)); err != nil {
 		t.Fatal(err)
@@ -36,9 +45,10 @@ func evalTestCall(t *testing.T, home, root, operations string) evalTestReply {
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ein_eval","arguments":{"operations":` + compact.String() + `}}}
 `
-	var out, stderr bytes.Buffer
-	if err := Run([]string{"--home", home, "eval-mcp", "--root", root}, strings.NewReader(input), &out, &stderr); err != nil {
-		t.Fatalf("eval-mcp: %v (%s)", err, stderr.String())
+	var out bytes.Buffer
+	server := app{in: strings.NewReader(input), out: &out}
+	if err := server.serveEvalMCP(runner); err != nil {
+		t.Fatalf("eval-mcp: %v", err)
 	}
 	lines := bytes.Split(bytes.TrimSuffix(out.Bytes(), []byte("\n")), []byte("\n"))
 	if len(lines) != 3 {
@@ -55,6 +65,14 @@ func evalTestCall(t *testing.T, home, root, operations string) evalTestReply {
 		t.Fatalf("unexpected MCP inventory: %s", out.String())
 	}
 	return replies[2]
+}
+
+func TestEvalProductionLimits(t *testing.T) {
+	runner := defaultEvalRunner("", "", "")
+	if runner.total != 5*time.Second || runner.idle != 2*time.Second ||
+		runner.maxBytes != 64*1024 || runner.maxLines != 500 {
+		t.Fatalf("production limits differ from the documented defaults: %+v", runner)
+	}
 }
 
 func evalTestWrite(t *testing.T, dir, name, data string, mode os.FileMode) {
@@ -135,35 +153,92 @@ func TestEvalKillsBlockedProcessAtTimeCaps(t *testing.T) {
 		total, idle time.Duration
 		cap         error
 	}{
-		{"total", 500 * time.Millisecond, 2 * time.Second, errEvalTime},
-		{"idle", 2 * time.Second, 500 * time.Millisecond, errEvalIdle},
+		{"total", 250 * time.Millisecond, time.Minute, errEvalTime},
+		{"idle", time.Minute, 250 * time.Millisecond, errEvalIdle},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := syscall.Mkfifo(filepath.Join(dir, "wait"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			// Wait in the kernel for a FIFO writer; no CPU or fixed test sleep.
-			evalTestWrite(t, dir, "block", "#!/bin/sh\nprintf '%s' \"$$\" > pid\nexec /bin/cat wait\n", 0700)
-			runner := evalRunner{executable: filepath.Join(dir, "block"), root: dir, home: dir,
-				total: tc.total, idle: tc.idle, maxBytes: 1024, maxLines: 100}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			runner := evalBlockedRunner(t, "")
+			runner.total, runner.idle = tc.total, tc.idle
+			// The watchdog is only a failure bound. A slow launch must not
+			// turn the expected deadline into a missing readiness receipt.
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			_, runErr := runner.run(ctx, []evalOperation{{Op: evalRead, Path: "x"}})
 			if !errors.Is(runErr, tc.cap) {
-				t.Errorf("expected %v, got %v", tc.cap, runErr)
-			}
-			pidBytes, err := os.ReadFile(filepath.Join(dir, "pid"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			pid, err := strconv.Atoi(string(pidBytes))
-			if err != nil || pid < 1 {
-				t.Fatalf("invalid child PID: %q", pidBytes)
-			}
-			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-				t.Fatalf("child was not killed and reaped: %v", err)
+				t.Fatalf("expected %v, got %v", tc.cap, runErr)
 			}
 		})
+	}
+}
+
+func evalBlockedRunner(t *testing.T, ready string) evalRunner {
+	t.Helper()
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "wait"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The worker waits in the kernel for a FIFO writer, with no busy loop.
+	evalTestWrite(t, dir, "block", "#!/bin/sh\n"+ready+"exec /bin/cat wait\n", 0700)
+	runner := defaultEvalRunner(filepath.Join(dir, "block"), dir, dir)
+	runner.total, runner.idle = time.Minute, time.Minute
+	return runner
+}
+
+func TestEvalCancellationReapsRunningProcess(t *testing.T) {
+	runner := evalBlockedRunner(t, "printf '%s\\n' \"$$\" > ready || exit 1\n")
+	path := filepath.Join(runner.root, "ready")
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := os.OpenFile(path, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	watchdog, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	// macOS named FIFOs do not support Go file deadlines. Wake the reader
+	// with an empty receipt if the watchdog fires before the child is ready.
+	woke := make(chan struct{})
+	wake := context.AfterFunc(watchdog, func() {
+		defer close(woke)
+		if _, err := ready.WriteString("\n"); err != nil {
+			t.Errorf("wake readiness reader: %v", err)
+		}
+	})
+	defer func() {
+		if !wake() {
+			<-woke
+		}
+	}()
+	ctx, cancel := context.WithCancel(watchdog)
+	done := make(chan struct{})
+	var result error
+	go func() {
+		_, result = runner.run(ctx, []evalOperation{{Op: evalRead, Path: "x"}})
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	line, err := bufio.NewReader(ready).ReadString('\n')
+	if watchdog.Err() != nil {
+		t.Fatalf("worker did not signal readiness before watchdog: %v", watchdog.Err())
+	}
+	if err != nil {
+		t.Fatalf("worker did not signal readiness: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || pid < 1 {
+		t.Fatalf("invalid child PID: %q", line)
+	}
+	cancel()
+	<-done
+	if !errors.Is(result, context.Canceled) {
+		t.Fatalf("expected cancellation after readiness, got %v", result)
+	}
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("child was not killed and reaped: %v", err)
 	}
 }

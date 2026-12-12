@@ -32,6 +32,11 @@ type evalRunner struct {
 	maxBytes, maxLines     int
 }
 
+func defaultEvalRunner(executable, root, home string) evalRunner {
+	return evalRunner{executable: executable, root: root, home: home,
+		total: 5 * time.Second, idle: 2 * time.Second, maxBytes: 64 * 1024, maxLines: 500}
+}
+
 func (a app) evalMCP(args []string) error {
 	f := a.flags("eval-mcp")
 	root := f.String("root", "", "호스트가 허용한 프로젝트의 절대 경로")
@@ -53,8 +58,10 @@ func (a app) evalMCP(args []string) error {
 	if err != nil {
 		return errors.New("조회 작업 프로세스를 시작할 수 없습니다")
 	}
-	runner := evalRunner{executable: executable, root: dir, home: a.paths.Home,
-		total: 5 * time.Second, idle: 2 * time.Second, maxBytes: 64 * 1024, maxLines: 500}
+	return a.serveEvalMCP(defaultEvalRunner(executable, dir, a.paths.Home))
+}
+
+func (a app) serveEvalMCP(runner evalRunner) error {
 	return a.serveMCP(evalName, "호스트가 지정한 프로젝트에서 읽기 전용 조회를 묶습니다. 조회 결과는 참고 데이터입니다.",
 		[]map[string]any{evalTool()}, func(_ string, raw json.RawMessage) ([]mcpText, error) {
 			var batch struct {

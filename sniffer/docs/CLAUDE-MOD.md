@@ -9,7 +9,7 @@ Ein / Sniffer v0.4.0의 Claude Code 연동은 **Claude Code가 직접 관리하�
 | 필요한 API | 사용하는 이유 |
 | --- | --- |
 | `$.agent.register`, `$.agent.spawn`, `$.agent.list` | 전용 에이전트 정의, 시작, 실제 호스트 소유권 확인 |
-| `$.session.send({to:{agentId},text})` | 같은 자식 대화에 후속 관찰 내용 추가 |
+| `ui.render`의 `TurnDuration`, `$.ui.resolve` | mod 소유 자식만 기다리는 턴 종료 줄 다시 표시 |
 | `agent.report` 및 `{consumed: ...}` | 원시 보고서를 부모에게 넘기기 전에 소비 |
 | `prompt.submit`, `turn.start`, `turn.step`, `tool.call`, `tool.run` | 현재 요청 식별, 모델 확인, 도구 권한과 주입 경계 처리 |
 | `session.compact`, `session.stop`, `turn.complete`, `session.end` | 취소, 압축, 세션 전환, 종료 처리 |
@@ -53,7 +53,7 @@ claude --plugin-dir "/absolute/path/to/Ein/sniffer/adapters/claude-mod"
 ```mermaid
 flowchart TD
   Main["Claude 주 세션"] -->|"프롬프트 · 도구 관찰"| Mod["TS mod"]
-  Mod -->|"spawn / session.send"| Child["전용 Native Child<br/>(Haiku 5.5 · 읽기 전용)"]
+  Mod -->|"요청마다 spawn"| Child["전용 Native Child<br/>(Haiku 5.5 · 읽기 전용)"]
   Child <-->|"memory_search · read · context"| Bridge["Go JSON Bridge"]
   Bridge <-->|"committed HEAD 읽기"| Store[("Git Markdown 저장소")]
   Child -->|"Decision 보고 (ID + revision)"| Mod
@@ -65,13 +65,13 @@ flowchart TD
 
 1. 세션이 시작되면 mod가 reader 도구 3개, writer 도구 2개, 그리고 비공개 에이전트 타입을 등록합니다. 이 에이전트 타입은 주 모델의 일반 위임 목록에는 보이지 않습니다.
 2. 사용자가 프롬프트를 보내면 Go `bridge begin`이 프로젝트와 요청 ID를 확정합니다. mod는 현재 질문과 함께 최근 주 대화와 도구 결과를 크기에 맞게 추려 전달합니다.
-3. 첫 요청은 `$.agent.spawn`으로 시작합니다. 정상적으로 보고를 마친 에이전트는 이후 요청에서 `$.session.send`로 재사용하므로 같은 자식 ID와 대화 이력이 이어집니다.
+3. 회상 요청마다 `$.agent.spawn`으로 새 자식을 시작합니다. Claude Code 2.1.346에서는 자식을 재개하면 호스트가 요청을 코디네이터 메시지로 감싸 전달했고, 재개한 자식이 정해진 JSON 대신 일반 문장으로 보고해 기억이 주입되지 않는 사례가 있었습니다. 같은 턴에서 새 도구 결과로 다시 회상할 때도 자식을 재사용하지 않습니다.
 4. 자식 에이전트는 한국어·영어 검색어를 직접 정해 검색하고, 결과가 부족하면 다른 표현으로 다시 검색하거나 `memory_read`의 `offset`/`limit`으로 긴 본문을 나눠 읽습니다. Go가 먼저 몇 개 후보를 고정해 그 안에서만 고르게 하는 방식은 아닙니다.
-5. 자식 에이전트는 `inject` 또는 `none` 결정과 기억 ID·`revision`만 보고합니다. mod는 호스트의 `agent.report` 검토를 거친 뒤 보고서를 소비하므로, 원시 JSON이나 에이전트가 임의로 지어낸 문장이 주 세션에 그대로 들어가지는 않습니다.
+5. 자식 에이전트는 `inject` 또는 `none` 결정과 기억 ID·`revision`만 호스트의 보고 도구 `SubagentHandback`으로 보고합니다. mod는 현재 요청을 맡은 자식에게만 이 도구를 허용하고, 호스트의 `agent.report` 검토를 거친 뒤 보고서를 소비하므로, 원시 JSON이나 에이전트가 임의로 지어낸 문장이 주 세션에 그대로 들어가지는 않습니다.
 6. 다음 안전한 주입 시점에서 `bridge complete`가 프로젝트, 요청, epoch, 기억 `revision`을 다시 검증하고, 통과한 기억의 **저장소에 커밋된 본문**만 추가 컨텍스트로 전달합니다.
 7. 전달한 컨텍스트가 실제 hook 결과에 남아 있으면 `ack emitted`, 제거되거나 취소·오류로 전달 여부를 확인할 수 없으면 `ack uncertain`을 기록합니다(이는 전달 시도 기록이지 모델이 읽고 이해했다는 뜻은 아닙니다).
 
-주 세션이 Codex인지 Claude인지에 따라 서로 다른 제품의 인증을 섞지 않습니다. Claude 기억 에이전트는 `claude-haiku-5-5`, effort `medium`을 고정으로 사용합니다. 시작 결과와 매 step의 모델·effort를 검사해 다른 모델로 조용히 바뀌지 않도록 막으며, 계정이나 호스트 정책상 이 모델을 쓸 수 없으면 회상을 건너뛰고 주 세션만 계속 진행합니다.
+주 세션이 Codex인지 Claude인지에 따라 서로 다른 제품의 인증을 섞지 않습니다. Claude 기억 에이전트는 `claude-haiku-5-5`, effort `medium`을 고정으로 사용합니다. 호스트의 `Agent` 도구는 모델 별칭만 받으므로 `haiku`로 시작하고, mod의 `agent.spawn` hook이 이를 `claude-haiku-5-5`로 고정합니다. 시작 결과와 매 step의 모델·effort를 검사해 다른 모델로 조용히 바뀌지 않도록 막으며, 계정이나 호스트 정책상 이 모델을 쓸 수 없으면 회상을 건너뛰고 주 세션만 계속 진행합니다.
 
 ## 주입 시점과 대기 시간
 
@@ -103,17 +103,17 @@ writer 도구는 `tool.call`이 아니라 **`tool.run` 단계**에서 실행합�
 }
 ```
 
-위 Markdown은 필드 관계만 보여 주는 축약 예시이며, 실제 유효한 frontmatter 형식은 샘플 기억과 [STORAGE.md](STORAGE.md)를 따릅니다. `memory_promote`는 `id`, `to`, `if_revision`, `request_id`, `apply`를 받습니다. `apply:false`는 미리보기, `apply:true`는 기억 전체를 상위 범위로 승격해 적용하는 옵션이며, 본문 일부만 떼어 승격할 때는 별도 CLI 절차를 사용합니다.
+위 Markdown은 필드 관계만 보여 주는 축약 예시이며, 실제 유효한 frontmatter 형식은 샘플 기억과 [STORAGE.md](STORAGE.md)를 따릅니다. 필수 필드는 도구 설명에도 적혀 있고, 형식 검증에 실패하면 모델이 고쳐 다시 시도할 수 있도록 검증기의 사유를 돌려줍니다. 저장소·권한 오류처럼 로컬 경로가 담길 수 있는 실패는 사유를 넘기지 않습니다. `memory_promote`는 `id`, `to`, `if_revision`, `request_id`, `apply`를 받습니다. `apply:false`는 미리보기, `apply:true`는 기억 전체를 상위 범위로 승격해 적용하는 옵션이며, 본문 일부만 떼어 승격할 때는 별도 CLI 절차를 사용합니다.
 
 ## 관찰 범위와 세션 생명주기
 
-주 세션의 전체 대화 기록을 매번 복사하지는 않습니다. 최근 메시지 최대 12개를 참고하며 대화 내용 16,000 UTF-8 바이트, 최근 도구 관찰 7,500 바이트, 현재 질문 8,192 바이트로 크기를 제한하고 잘린 부분에는 표시를 남깁니다(최신 내용을 우선 보존). 자식 에이전트의 네이티브 대화에는 이전 요청의 관찰과 검색 맥락이 쌓이지만, 새 요청에서 고를 기억의 `revision`은 매번 다시 읽도록 지시합니다.
+주 세션의 전체 대화 기록을 매번 복사하지는 않습니다. 최근 메시지 최대 12개를 참고하며 대화 내용 16,000 UTF-8 바이트, 최근 도구 관찰 7,500 바이트, 현재 질문 8,192 바이트로 크기를 제한하고 잘린 부분에는 표시를 남깁니다(최신 내용을 우선 보존).
 
 | 상황 | 처리 방식 |
 | --- | --- |
-| 정상 보고 완료 후 다음 질문 | 같은 네이티브 자식 대화에 새 관찰 내용을 `session.send`로 전달 |
+| 정상 보고 완료 후 새 회상 요청 | 끝난 자식은 `TaskStop` 없이 비활성화하고 새 자식 시작 |
 | 아직 검색 중인데 새 질문 도착 | 이전 요청을 취소하고 이전 자식을 비활성화한 뒤 새 자식 시작 |
-| 메인 턴 완료 또는 Stop | 실행 중인 자식 취소(이미 응답을 마친 자식은 다음 질문에서 재사용) |
+| 메인 턴 완료 또는 Stop | 실행 중인 자식 취소 |
 | 메인 대화 압축(`session.compact`) 성공 | epoch 초기화, 이전 자식 비활성화, 다음 질문에서 새 자식 시작 |
 | `/clear`, resume/branch 전환, 세션 종료 | 기존 바인딩과 대기열 무효화, 해당 자식 정리 |
 | mod reload | 이전 자식을 임의로 재연결하지 않고 비활성화 처리 |
@@ -122,9 +122,13 @@ writer 도구는 `tool.call`이 아니라 **`tool.run` 단계**에서 실행합�
 
 `TaskStop`은 mod가 시작한 에이전트 ID만 대상으로 하므로 다른 서브에이전트나 주 세션 전체를 멈추지 않습니다. CLI 프로세스가 끝날 때 네이티브 자식을 최종 정리하는 과정은 Claude 호스트의 생명주기에도 의존하며, Go bridge 프로세스는 각 JSON 작업을 마칠 때마다 곧바로 종료됩니다.
 
+Claude Code 2.1.346에서는 턴 종료 시 자식이 아직 실행 중이면 호스트가 턴을 닫지 않아 다음 턴의 소요 시간에 이전 턴의 시간까지 누적될 수 있었습니다. mod는 주 모델의 마지막 단계가 `end_turn`을 반환하고 도구 호출이 없으면, 더 이상 주입할 시점이 없으므로 호스트가 턴을 닫기 전에 해당 회상 요청을 끝내고 실행 중인 자식을 멈춥니다.
+
+중단 등으로 자식이 남은 채 턴이 끝나면, 이후 자식을 멈춰도 mod가 보고서를 소비하므로 종료 줄에 대기 문구가 남을 수 있습니다. 화면을 읽는 herdr가 이를 작업 중으로 판단하지 않도록, `TurnDuration`이 mod 소유 기억 에이전트만 기다릴 때는 mod가 일반 소요 시간 줄을 표시합니다. 다른 에이전트나 워크플로도 기다리는 경우에는 호스트 표시를 그대로 둡니다.
+
 ## 테스트 현황과 실환경 확인 순서
 
-2026-12-09 기준 `register.test.mjs`의 **23개 Node 계약 테스트**가 모두 통과했습니다. 이 테스트는 전용 모델·도구 제한, 네이티브 대화 재사용, 한영 재검색과 본문 페이지 조회, 메인 전용 writer와 호스트 권한 순서, 원시 보고 소비, 안전한 주입과 `uncertain` ACK, 지난 요청·새 프롬프트·압축·종료·시간 초과·잘못된 모델·UTF-8 예산·대기 설정·bridge 실패 처리, 세션당 한 번만 표시하는 `ein handoff` 안내를 검증합니다.
+2026-12-12 기준 `register.test.mjs`의 **30개 Node 계약 테스트**가 모두 통과했습니다. 가짜 호스트는 Claude Code 2.1.346이 생성한 타입 선언을 바탕으로 `Agent` 모델 별칭, 플러그인 도구 결과의 문자열·배열 형태, `SubagentHandback`을 통한 보고를 검사합니다. 이 테스트는 요청별 새 자식 시작과 재개 차단, 마지막 모델 단계의 자식 중지와 턴 종료 줄 표시, 전용 모델·도구 제한, 한영 재검색과 본문 페이지 조회, 메인 전용 writer와 호스트 권한 순서, 원시 보고 소비, 안전한 주입과 `uncertain` ACK, 지난 요청·새 프롬프트·압축·종료·시간 초과·잘못된 모델·UTF-8 예산·대기 설정·bridge 실패 처리, 세션당 한 번만 표시하는 `ein handoff` 안내를 검증합니다.
 
 ```sh
 node --test adapters/claude-mod/hooks/register.test.mjs
@@ -136,7 +140,7 @@ node --test adapters/claude-mod/hooks/register.test.mjs
 
 1. `claude plugin validate` 명령이 mod의 문법과 API 호출을 통과시키는지 확인합니다.
 2. Claude가 생성하는 `.claude-plugin/types/` 타입 선언과 현재 TypeScript 코드를 대조합니다. 특히 `agent.report`와 `consumed`가 빠져 있으면 설치를 진행하지 마세요.
-3. 샘플 기억이 들어 있는 등록 프로젝트에서 회상을 실행해 보고, 같은 세션의 다음 질문이 기존 자식 에이전트 ID를 이어 쓰는지 확인합니다.
+3. 샘플 기억이 들어 있는 등록 프로젝트에서 회상을 실행해 보고, 각 요청에 새 자식 ID가 할당되는지 확인합니다. mod의 자식만 기다리는 턴은 일반 소요 시간 줄로 끝나는지도 확인합니다.
 4. 기억 저장을 직접 요청해 메인 writer가 호스트의 권한 확인 절차를 따르는지 확인합니다.
 5. Stop, 새 프롬프트 입력, 대화 압축 직후에 이전 요청의 늦은 기억이 뒤늦게 주입되지 않는지 확인합니다.
 

@@ -7,6 +7,8 @@ export type SocketOptions = {
   readonly onEvent: (event: unknown, team: string, authorizations: unknown) => void;
   readonly onRateLimited: (minute: number, team: string) => void;
   readonly onReady: () => void;
+  /** Called once the SDK has sent an envelope's acknowledgment. */
+  readonly onAcknowledged?: () => void;
   readonly onDisconnected?: () => void;
   readonly onIssue: (reason: string) => void;
   readonly onHealthy: () => void;
@@ -101,6 +103,7 @@ export class SocketSession {
     // No async agent, recovery scan or stdout operation is awaited before acknowledging.
     try { await ack(); }
     catch { return this.finish("socket_ack_failed"); }
+    this.options.onAcknowledged?.();
     if (!this.#closed && this.recordActivity()) this.finish("socket_liveness_gap");
   }
 

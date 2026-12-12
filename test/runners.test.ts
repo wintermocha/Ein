@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeliveryAmbiguousError, HerdrRunner, RunnerError, type SessionRef } from "../src/herdr/runners";
@@ -280,10 +280,17 @@ test.each(["codex", "claude"] as const)("%s resumes the exact saved native conve
   const resumed = await adapter().ensure(first, signal, nop);
   expect(resumed.paneId).toBe("p2");
   expect(load().panes.map(pane => pane.cwd)).toEqual([ref.cwd]);
+  // Claude would hold an --add-dir folder behind a trust dialog; its settings grant opens none.
+  const settings = join(dir, readdirSync(dir).find(name => name.endsWith(".claude-settings.json")) ?? "missing");
+  const resultArgs = kind === "codex" ? ["--add-dir", ref.resultDir] : ["--settings", settings];
   expect(load().launches).toEqual([
-    { kind, target: "p1", nativeArgs: ["--model", kind === "codex" ? "gpt-6.2-astra" : "claude-opus-5-5", "--add-dir", ref.resultDir] },
-    { kind, target: "p2", nativeArgs: [kind === "codex" ? "resume" : "--resume", nativeId, "--add-dir", ref.resultDir] },
+    { kind, target: "p1", nativeArgs: ["--model", kind === "codex" ? "gpt-6.2-astra" : "claude-opus-5-5", ...resultArgs] },
+    { kind, target: "p2", nativeArgs: [kind === "codex" ? "resume" : "--resume", nativeId, ...resultArgs] },
   ]);
+  if (kind === "claude") {
+    expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({ permissions: { additionalDirectories: [ref.resultDir] } });
+    expect(statSync(settings).mode & 0o777).toBe(0o600);
+  }
 });
 
 function enableNamedCodex(cwd: string) {

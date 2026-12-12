@@ -64,8 +64,11 @@ export async function waitForSetupDm(options: SetupSocket) {
         } else {
           mismatch = true;
         }
-        // Let the SDK send its envelope acknowledgment before closing the connection.
-        queueMicrotask(() => done.abort());
+      },
+      // Close only after the matched DM was acknowledged, or Slack delivers it again to
+      // the next receiver. A failed acknowledgment reconnects and acknowledges the retry.
+      onAcknowledged() {
+        if (owner || mismatch) done.abort();
       },
       onRateLimited() {}, onHealthy() {}, onIssue() {},
     });

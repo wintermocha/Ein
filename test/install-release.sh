@@ -27,8 +27,7 @@ cp "$FIXTURES/$archive" "$archive"
 EOF
 chmod +x commands/*
 
-for arch in arm64 amd64; do
-  bundle="ein-darwin-$arch"
+for bundle in ein-darwin-arm64 ein-darwin-amd64 ein-linux-arm64 ein-linux-x64; do
   mkdir "$bundle"
   cat > "$bundle/install.sh" <<'EOF'
 #!/bin/sh
@@ -38,10 +37,13 @@ printf '%s %s %s\n' "$(dirname "$0")" "$#" "$*" > "$HOME/invocation"
 EOF
   tar -czf "$bundle.tar.gz" "$bundle"
 done
-arm=$(shasum -a 256 ein-darwin-arm64.tar.gz)
-intel=$(shasum -a 256 ein-darwin-amd64.tar.gz)
+digest() {
+  if command -v shasum >/dev/null 2>&1; then set -- "$(shasum -a 256 "$1")"; else set -- "$(sha256sum "$1")"; fi
+  printf '%s\n' "${1%% *}"
+}
 sed -e 's/@RELEASE_TAG@/v1.2.3/g' \
-  -e "s/@SHA256_ARM64@/${arm%% *}/g" -e "s/@SHA256_AMD64@/${intel%% *}/g" \
+  -e "s/@SHA256_ARM64@/$(digest ein-darwin-arm64.tar.gz)/g" -e "s/@SHA256_AMD64@/$(digest ein-darwin-amd64.tar.gz)/g" \
+  -e "s/@SHA256_LINUX_ARM64@/$(digest ein-linux-arm64.tar.gz)/g" -e "s/@SHA256_LINUX_X64@/$(digest ein-linux-x64.tar.gz)/g" \
   "$template" > installer.sh
 
 TEST_ARCH=arm64 sh -s < installer.sh
@@ -53,6 +55,10 @@ printf '%s\n' 'pipeline input is not consent' | TEST_ARCH=arm64 sh installer.sh 
 test "$(cat "$HOME/invocation")" = "ein-darwin-arm64 2 --with-hooks --with-cue"
 TEST_ARCH=arm64 sh -s -- --without-voice --with-hooks < installer.sh
 test "$(cat "$HOME/invocation")" = "ein-darwin-arm64 2 --without-voice --with-hooks"
+TEST_OS=Linux TEST_ARCH=x86_64 sh -s -- --with-hooks < installer.sh
+test "$(cat "$HOME/invocation")" = "ein-linux-x64 1 --with-hooks"
+TEST_OS=Linux TEST_ARCH=aarch64 sh -s < installer.sh
+test "$(cat "$HOME/invocation")" = "ein-linux-arm64 0 "
 test -z "$(ls -A "$TMPDIR")"
 rm "$HOME/invocation"
 
@@ -75,7 +81,12 @@ printf 'corrupted' >> ein-darwin-arm64.tar.gz
 if TEST_ARCH=arm64 sh -s < installer.sh; then exit 1; fi
 test ! -e "$HOME/invocation"
 test -z "$(ls -A "$TMPDIR")"
-if TEST_ARCH=arm64 TEST_OS=Linux sh -s < installer.sh; then exit 1; fi
+printf 'corrupted' >> ein-linux-x64.tar.gz
+if TEST_OS=Linux TEST_ARCH=x86_64 sh -s < installer.sh; then exit 1; fi
+test ! -e "$HOME/invocation"
+test -z "$(ls -A "$TMPDIR")"
+if TEST_ARCH=x86_64 TEST_OS=FreeBSD sh -s < installer.sh; then exit 1; fi
+if TEST_ARCH=riscv64 TEST_OS=Linux sh -s < installer.sh; then exit 1; fi
 if TEST_ARCH=arm64 sh -s -- --unexpected < installer.sh; then exit 1; fi
 test ! -e "$HOME/invocation"
-printf '%s\n' 'PASS: release URL, Apple Silicon and Intel selection, Ein Cue and legacy voice options, hook options, isolated stdin, update invocation, checksum failure, platform and argument rejection, and cleanup.'
+printf '%s\n' 'PASS: release URL, Apple Silicon, Intel Mac and x86_64/arm64 Linux selection, Ein Cue and legacy voice options, hook options, isolated stdin, update invocation, checksum failure, platform and argument rejection, and cleanup.'

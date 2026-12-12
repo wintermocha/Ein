@@ -4,10 +4,14 @@ set -eu
 cd "$(dirname "$0")/.."
 root=$(pwd)
 case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64) platform=darwin-arm64 ;;
-  Darwin-x86_64) platform=darwin-amd64 ;;
-  *) echo 'Build the macOS distribution on an Apple Silicon or Intel Mac.' >&2; exit 1 ;;
+  Darwin-arm64) platform=darwin-arm64 goos=darwin goarch=arm64 ;;
+  Darwin-x86_64) platform=darwin-amd64 goos=darwin goarch=amd64 ;;
+  Linux-aarch64|Linux-arm64) platform=linux-arm64 goos=linux goarch=arm64 ;;
+  Linux-x86_64) platform=linux-x64 goos=linux goarch=amd64 ;;
+  *) echo 'Build the distribution on macOS (Apple Silicon or Intel) or Linux (x86_64 or arm64).' >&2; exit 1 ;;
 esac
+# Word-split on purpose so find -exec can run it.
+case "$goos" in darwin) sha256='shasum -a 256' ;; *) sha256=sha256sum ;; esac
 
 name="ein-$platform"
 mkdir -p dist
@@ -20,7 +24,7 @@ bun install --frozen-lockfile
 bun build --compile --define EIN_STANDALONE=true --compile-exec-argv=--use-system-ca src/cli.ts --outfile="$bundle/bin/ein"
 (
   cd sniffer
-  CGO_ENABLED=0 GOOS=darwin GOARCH=${platform#darwin-} go build \
+  CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build \
     -mod=vendor -buildvcs=false -trimpath -ldflags='-s -w' -o "$bundle/bin/sniffer" ./cmd/sniffer
 )
 cp -R sniffer/adapters "$bundle/"
@@ -52,7 +56,7 @@ printf '%s\n' "$platform" > "$bundle/platform"
 printf '%s\n' "${EIN_RELEASE_TAG:-source}" > "$bundle/release-tag"
 (
   cd "$bundle"
-  find . -type f ! -name SHA256SUMS -exec shasum -a 256 {} + > SHA256SUMS
+  find . -type f ! -name SHA256SUMS -exec $sha256 {} + > SHA256SUMS
 )
 COPYFILE_DISABLE=1 tar -czf "$stage/$name.tar.gz" -C "$stage" "$name"
 mv -f "$stage/$name.tar.gz" "dist/$name.tar.gz"

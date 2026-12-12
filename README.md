@@ -135,6 +135,15 @@ Ein Cue도 함께 설치됩니다. 터미널에 처음 표시되는 활성화 �
 
 **소스에서 배포본 만들기**: Git, Bun, Go 1.26 이상이 설치된 Mac에서 신뢰하는 소스 체크아웃의 루트로 이동해 `bun run package`를 실행하세요. `dist/` 아래에 직접 빌드한 압축 파일이 생성됩니다. 이 파일의 압축을 푼 폴더에서 `sh install.sh`로 설치할 수 있습니다.
 
+## Linux에 설치하기
+
+원격 개발 서버나 WSL 같은 x86_64·arm64 Linux(glibc 기반 배포판)에도 같은 서명된 릴리스로 설치할 수 있습니다. 위 [Mac에 설치하기](#mac에-설치하기)의 `curl` 방식이나 공개 키를 별도로 확인하는 수동 설치를 그대로 쓰면 설치기가 OS와 CPU를 감지해 `ein-linux-x64` 또는 `ein-linux-arm64` 패키지를 내려받고 SHA-256을 확인합니다. Linux 패키지는 이 변경이 들어간 뒤 `main`에서 발행한 릴리스부터 포함됩니다. `bun add -g` 설치 패키지는 아직 macOS에서만 설치됩니다.
+
+- 필요한 도구: `bash`, `curl`, `/usr/bin/openssl`, Git, 그리고 동시 설치를 막는 `flock`(`util-linux`)과 패키지 검증에 쓰는 `sha256sum`(`coreutils`)입니다. Debian·Ubuntu에서는 `sudo apt-get install -y curl git openssl util-linux`로 준비할 수 있습니다.
+- 설치 후 확인: `~/.ein/bin/ein --help`와 `~/.ein/bin/ein check`를 실행하세요. 어느 폴더에서나 쓰려면 `~/.bashrc` 등 셀 설정에 `export PATH="$HOME/.ein/bin:$PATH"`를 추가하세요.
+- 서버처럼 음성 입력이 필요 없는 환경에서는 설치 명령에 `--without-cue`를 추가해 Ein Cue 활성화 질문을 건너뛰세요.
+- 소스에서 배포본 만들기: Git, Bun, Go 1.26 이상이 있는 Linux에서 `bun run package`를 실행하면 `dist/ein-linux-x64.tar.gz` 또는 `dist/ein-linux-arm64.tar.gz`가 생깁니다. 압축을 푼 폴더에서 `sh install.sh`로 설치하세요. 패키지는 빌드한 OS와 CPU에서만 설치됩니다.
+
 ## 처음 설치한 뒤 기억 가져오기
 
 터미널에서 `ein setup`을 열면 Codex·Claude Code·Antigravity 중 가져올 도구를 고를 수 있습니다. 기억만 가져오거나 나중에 다시 검토하려면 `ein setup --memory`를 실행하세요. 추가로 살펴볼 작업 폴더도 지정할 수 있습니다.

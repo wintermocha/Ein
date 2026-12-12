@@ -47,6 +47,23 @@ test("the same UUID and exact label in both indexes identify the canonical worki
   expect(findCodexSession(folder, label, project)).toBeUndefined();
 });
 
+test("the explicit thread name takes precedence over title and still requires a unique UUID and cwd", () => {
+  const id = crypto.randomUUID();
+  addThread(id, "EIN_TURN first request");
+  name(id);
+  using db = new Database(database);
+  db.exec("ALTER TABLE threads ADD COLUMN name TEXT");
+  db.query("UPDATE threads SET name=? WHERE id=?").run(label, id);
+  expect(findCodexSession(folder, label, project)).toBe(id);
+  expect(findCodexSession(folder, label, folder)).toBeUndefined();
+  db.query("UPDATE threads SET name=?,title=? WHERE id=?").run("renamed-elsewhere", label, id);
+  expect(findCodexSession(folder, label, project)).toBeUndefined();
+  db.query("UPDATE threads SET name=NULL WHERE id=?").run(id);
+  expect(findCodexSession(folder, label, project)).toBe(id);
+  db.query("INSERT INTO threads(id,title,cwd,name) VALUES(?,?,?,?)").run(crypto.randomUUID(), "", project, label);
+  expect(findCodexSession(folder, label, project)).toBeUndefined();
+});
+
 test("two distinct UUIDs with the same name in either source prevent resume", () => {
   const first = crypto.randomUUID();
   const second = crypto.randomUUID();

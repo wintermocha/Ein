@@ -9,7 +9,7 @@ import { withWorkspaceLock } from "./herdr-workspace-lock";
 import { herdrEnvironment } from "./herdr-environment";
 import { omoIdentity } from "./herdr-omo";
 import { steerStatus, type CorrectionInput, type SteerStatus } from "./turn-steering";
-import { findCodexSession } from "./herdr-codex-index";
+import { findCodexSession, liveCodexSession } from "./herdr-codex-index";
 import { ensurePrivateDirectory } from "../private-directory";
 import { snifferPaneEnvironment } from "../memory/sniffer";
 import type { ProjectMemoryEnvironment } from "../orchestrator/turn-contract";
@@ -256,7 +256,7 @@ export class HerdrRunner {
       // A former pane's local rename receipt must never attest a new foreground process.
       if (ref.runner === "codex") rmSync(binding, { force: true });
       const args = ["agent", "start", label, "--kind", ref.runner, "--pane", ref.paneId ?? ""];
-      const native: string[] = [];
+      const native: string[] = ref.runner === "codex" ? ["--no-daemon"] : [];
       if (ref.nativeId) {
         if (!uuid.safeParse(ref.nativeId).success) throw new RunnerError("Invalid native session ID.");
         native.push(ref.runner === "claude" ? "--resume" : "resume", ref.nativeId);
@@ -276,10 +276,25 @@ export class HerdrRunner {
       if (live.pane_id !== ref.paneId || live.agent !== ref.runner || live.name !== label)
         throw new RunnerError("Agent foreground identity changed.");
       const recorded = live.agent_session;
+      let writerPid: number | undefined;
       let id = recorded?.agent === ref.runner && recorded.kind === "id" && uuid.safeParse(recorded.value).success
         ? recorded.value : undefined;
-      if (!recorded && !ref.requireLiveSession && ref.runner === "codex" && !start && this.namedInPane(binding, live.pane_id)) {
-        id = findCodexSession(this.codexHome, label, ref.cwd);
+      if (!recorded && !ref.requireLiveSession && ref.runner === "codex") {
+        const named = !start && this.namedInPane(binding, live.pane_id);
+        const candidate = named ? findCodexSession(this.codexHome, label, ref.cwd) : expectedId;
+        expectedId ??= candidate;
+        if (candidate && candidate === expectedId) {
+          // Herdr can register the agent while the pane still reports its launch shell.
+          const foreground = await this.verifyForeground(ref, signal).catch(error => {
+            signal.throwIfAborted();
+            if (!start || !(error instanceof RunnerError)) throw error;
+            return undefined;
+          });
+          if (foreground) {
+            id = await liveCodexSession(this.codexHome, candidate, ref.cwd, named ? "initial" : "resume", signal, foreground);
+            writerPid = foreground.pid;
+          }
+        }
       }
       if (expectedId && expectedId !== id) {
         // Disk indexes describe past sessions. Only the newly started live agent can
@@ -291,11 +306,11 @@ export class HerdrRunner {
         throw new RunnerError("Native session identity could not be verified.");
       }
       expectedId ??= id;
-      if (captureOnly) return id;
+      if (captureOnly) return { id, writerPid };
       if (["idle", "done"].includes(live.agent_status) && live.interactive_ready !== false && !live.launch_pending) {
         if (!recorded && start && !ref.nativeId && ref.runner === "codex")
-          return this.identifyNewCodex(label, ref, live.pane_id, binding, signal);
-        return id;
+          id = await this.identifyNewCodex(label, ref, live.pane_id, binding, signal);
+        return { id, writerPid };
       }
       if (live.agent_status !== "working")
         throw new RunnerError(`${ref.runner} session is not ready for input.`);
@@ -321,7 +336,7 @@ export class HerdrRunner {
   }
 
   private async identifyNewCodex(label: string, ref: SessionRef, paneId: string, binding: string, signal: AbortSignal) {
-    // 0.140 can expose the first UUID only after a local /rename. Older or unavailable
+    // Codex can expose the first UUID only after a local /rename. Older or unavailable
     // stores keep using the verified live agent until herdr reports a native UUID.
     if (!existsSync(join(this.codexHome, "state_5.sqlite"))) return undefined;
     if (findCodexSession(this.codexHome, label, ref.cwd))
@@ -378,7 +393,7 @@ export class HerdrRunner {
     if (found && ref.runner !== "omo" && !existing && ref.nativeId) start = true;
     const nativeId = ref.runner === "omo"
       ? await this.ensureOmo(current, start, signal)
-      : await this.builtIn(current, label, start, signal);
+      : (await this.builtIn(current, label, start, signal)).id;
     if (!nativeId || nativeId === ref.nativeId) return current;
     const verified = { ...current, nativeId };
     onUpdate(verified);
@@ -388,7 +403,7 @@ export class HerdrRunner {
   async capture(ref: SessionRef, signal: AbortSignal): Promise<SessionRef | undefined> {
     if (ref.runner === "omo" || !ref.paneId || ref.nativeId) return undefined;
     try {
-      const id = await this.builtIn(ref, this.labelFor(ref.id), false, signal, true);
+      const { id } = await this.builtIn(ref, this.labelFor(ref.id), false, signal, true);
       return id ? { ...ref, nativeId: id } : undefined;
     } catch { return undefined; } // Completion already has a valid result; identity is best-effort.
   }
@@ -444,26 +459,28 @@ export class HerdrRunner {
       }
       return;
     }
-    await this.builtIn(ref, this.labelFor(ref.id), false, signal);
+    const { writerPid } = await this.builtIn(ref, this.labelFor(ref.id), false, signal);
     if (/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]/.test(text))
       throw new RunnerError("Prompt contains unsupported terminal controls.");
     // This CLI parses a standalone "--" as prompt text. Keep leading dashes out of option position.
     const input = text.startsWith("-") ? "Ein\n" + text : text;
-    await this.submitNative(ref, input, signal);
+    await this.submitNative(ref, input, signal, writerPid);
   }
 
   private async verifyForeground(ref: SessionRef, signal: AbortSignal) {
     if (!ref.paneId || ref.runner === "omo") throw new RunnerError("No native pane for prompt delivery.");
     const info = z.object({ process_info: processGroup }).safeParse(
       await this.call(["pane", "process-info", "--pane", ref.paneId], signal, this.namespaceFor(ref.id)));
-    if (!info.success || !foregroundAgent(info.data.process_info, ref.paneId, ref.runner))
-      throw new RunnerError("Cannot verify the foreground agent; no input sent.");
+    const foreground = info.success && foregroundAgent(info.data.process_info, ref.paneId, ref.runner);
+    if (!foreground) throw new RunnerError("Cannot verify the foreground agent; no input sent.");
+    return foreground;
   }
 
-  private async submitNative(ref: SessionRef, input: string, signal: AbortSignal) {
+  private async submitNative(ref: SessionRef, input: string, signal: AbortSignal, writerPid: number | undefined) {
     // Neither a pane ID nor an agent name pins the native session at the terminal write.
     if (ref.requireLiveSession) throw new RunnerError("herdr cannot condition input on the original native session.");
-    await this.verifyForeground(ref, signal);
+    const foreground = await this.verifyForeground(ref, signal);
+    if (writerPid !== undefined && writerPid !== foreground.pid) throw new RunnerError("Codex writer identity changed.");
     try { await this.call(["agent", "prompt", this.labelFor(ref.id), input], signal, this.namespaceFor(ref.id)); }
     catch (error) {
       signal.throwIfAborted();

@@ -2,9 +2,9 @@ import type { Database } from "bun:sqlite";
 import { SetupError } from "../config";
 import { redactCredentials } from "../redaction";
 import type { DeliveryStore } from "../slack/delivery-store";
-import type { ProgressStore } from "../slack/progress-store";
+import type { ProgressPhase, ProgressStore } from "../slack/progress-store";
 import { compareSlackTs } from "../slack/thread-history";
-import { hostBootId } from "./host-boot-id";
+import type { HookEvent, LifecycleRecorder } from "./lifecycle-hooks";
 import type { BudgetSample } from "./task-budget";
 import { VerificationLedger } from "./verification-ledger";
 
@@ -15,6 +15,11 @@ const phasesByAction = new Map<string, string[]>([
   ["confirm", ["awaiting_approval"]],
 ]);
 
+// Delivery records `done` itself because only it holds the answer text.
+const hookStatus: Readonly<Record<ProgressPhase, HookEvent["status"] | undefined>> = {
+  received: undefined, running: "running", rework: "running", verifying: "verifying", held: "held", completed: undefined,
+};
+
 type UsageRow = { activeMs: number; tokens: number; usageUnavailable: number; usageReported: number };
 
 function confirmedExitNotice(id: string) {
@@ -23,8 +28,15 @@ function confirmedExitNotice(id: string) {
 
 export abstract class TaskControlStore extends VerificationLedger {
   constructor(db: Database, protected readonly deliveries: DeliveryStore, session: string,
-    protected readonly progress?: ProgressStore) {
-    super(db, session, (receipt, change) => progress?.transition("attached:" + receipt, change));
+    protected readonly progress?: ProgressStore, protected readonly hooks?: LifecycleRecorder) {
+    super(db, session, (receipt, change) => {
+      progress?.transition("attached:" + receipt, change);
+      const status = hookStatus[change.phase];
+      if (!hooks || !status) return;
+      const task = db.query<{ attempt: number }, [string]>("SELECT attempt FROM verified_tasks WHERE receipt = ?").get(receipt);
+      hooks.record({ taskId: receipt, attempt: task?.attempt ?? 1, project: null, status, text: change.detail ?? "",
+        ...(change.detail && { transition: change.detail }) });
+    });
     this.initializeControls();
   }
 
@@ -32,7 +44,7 @@ export abstract class TaskControlStore extends VerificationLedger {
     this.db.transaction(() => {
       const columns = new Set(this.db.query<{name: string}, []>("PRAGMA table_info(verified_tasks)").all().map(c => c.name));
       for (const [name, type] of Object.entries({
-        pausedFrom: "TEXT", holdReason: "TEXT", processGroup: "INTEGER", processGroupBootId: "TEXT", groupCleanup: "TEXT",
+        pausedFrom: "TEXT", holdReason: "TEXT",
         activeMs: "INTEGER NOT NULL DEFAULT 0",
         tokens: "INTEGER NOT NULL DEFAULT 0", usageUnavailable: "INTEGER NOT NULL DEFAULT 0",
         usageReported: "INTEGER NOT NULL DEFAULT 0", resumeRequest: "INTEGER NOT NULL DEFAULT 0",
@@ -59,26 +71,6 @@ export abstract class TaskControlStore extends VerificationLedger {
     return row.processGroup;
   }
 
-  setProcessGroup(id: string, pgid: number | null): void {
-    this.db.query("UPDATE verified_tasks SET processGroup = ?, processGroupBootId = ?, groupCleanup = ? WHERE session = ? AND id = ?")
-      .run(pgid, pgid === null ? null : hostBootId(), pgid === null ? "exited" : null, this.session, id);
-  }
-
-  protected recoverProcessGroups(): void {
-    const bootId = hostBootId();
-    this.db.transaction(() => {
-      const groups = this.db.query<{id: string; processGroup: number; processGroupBootId: string | null}, [string]>(`UPDATE verified_tasks
-        SET groupCleanup = 'unverified' WHERE session = ? AND processGroup IS NOT NULL
-        RETURNING id, processGroup, processGroupBootId`).all(this.session);
-      for (const group of groups) {
-        // A PGID can identify an unrelated group after a reboot. Unknown boots still require an exit probe.
-        if (bootId && group.processGroupBootId && group.processGroupBootId !== bootId) {
-          this.confirmGroupExit(group.id, group.processGroup);
-        }
-      }
-    })();
-  }
-
   blockProcessGroup(id: string, pgid?: number): void {
     this.db.query(`UPDATE verified_tasks SET groupCleanup = 'unverified' WHERE session = ? AND id = ?
       AND processGroup = COALESCE(?, processGroup)`).run(this.session, id, pgid ?? null);
@@ -94,15 +86,15 @@ export abstract class TaskControlStore extends VerificationLedger {
       .get(this.session, id));
   }
 
-  confirmGroupExit(id: string, pgid: number): void {
-    this.db.transaction(() => {
-      const reason = confirmedExitNotice(id);
-      const row = this.db.query<{phase: string; receipt: string}, [string, string, string, number]>(`UPDATE verified_tasks
-        SET processGroup = NULL, processGroupBootId = NULL, groupCleanup = 'exited',
-        holdReason = CASE WHEN phase = 'cancel_unverified' THEN ? ELSE holdReason END
-        WHERE session = ? AND id = ? AND processGroup = ? AND groupCleanup = 'unverified' RETURNING phase, receipt`)
-        .get(reason, this.session, id, pgid);
-      if (row?.phase === "cancel_unverified") this.report(row.receipt, { phase: "held", detail: reason });
+  override confirmGroupExit(id: string, pgid: number) {
+    return this.db.transaction(() => {
+      const row = super.confirmGroupExit(id, pgid);
+      if (row?.phase === "cancel_unverified") {
+        const reason = confirmedExitNotice(id);
+        this.db.query("UPDATE verified_tasks SET holdReason = ? WHERE session = ? AND id = ?").run(reason, this.session, id);
+        this.report(row.receipt, { phase: "held", detail: reason });
+      }
+      return row;
     })();
   }
 

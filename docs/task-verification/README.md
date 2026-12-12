@@ -109,7 +109,7 @@ flowchart TD
 
 ### 사전 요구사항
 
-- **실행기:** `codex`, `claude`, `omo` 중 사용할 실행기가 `PATH`에 있어야 합니다.
+- **실행기:** `codex`, `claude` 중 사용할 실행기가 `PATH`에 있어야 합니다.
 - **작업 폴더**는 위임할 프로젝트 경로입니다. 커밋된 Git 저장소 루트에서는 작업 브랜치를 만들고, 일반 폴더에서는 전용 복사본을 사용합니다. Ein 수신기의 설정·상태·토큰 파일이 Git에 추적된 경우에도 해당 파일을 제외한 복사본을 사용합니다.
 
 ### 켜는 방법
@@ -135,14 +135,14 @@ ein setup --confirm <사용자 ID> --task-verification on
 | `taskVerification.enabled` | `false` | `ein slack delegate`와 `ein orchestrate`의 프로젝트 위임에 Task Runner 검수를 활성화합니다. |
 | `taskVerification.maxMinutes` | `null` | `ein slack delegate` 워커와 검수의 누적 활성 시간 상한(분). 대기 및 일시정지 시간은 제외합니다. |
 | `taskVerification.maxTokens` | `null` | `ein slack delegate` 최초 실행, 재작업, 검수 및 검수 재시도의 토큰 합계 상한입니다. |
-| `taskVerification.verifierRunner` | 메인 세션 상속 | `criteria` 검수를 고정할 실행기(`codex`, `claude`, `omo`)입니다. 생략하면 메인 세션을 따릅니다. |
+| `taskVerification.verifierRunner` | 메인 세션 상속 | `criteria` 검수를 고정할 실행기(`codex`, `claude`)입니다. 생략하면 메인 세션을 따릅니다. |
 | `taskVerification.verifierModel` | 메인 모델 상속 | 검수에 사용할 모델 ID입니다. `verifierRunner` 없이 `verifierModel`만 지정하면 하위 호환을 위해 `codex` 모델 ID로 해석합니다. |
 
 ### 작업 실행기와 검수 실행기(Verifier) 선택 순서
 
 **작업 워커**는 대상 폴더의 작업 환경을 따릅니다.
 
-1. 대상 폴더의 `ein orchestration` 설정 (`ein orchestration enable codex|claude|omo`)
+1. 대상 폴더의 `ein orchestration` 설정 (`ein orchestration enable codex|claude`)
 2. Ein 설정 파일 최상위의 `runner`
 3. 위 두 값이 모두 없으면 `codex`
 
@@ -155,7 +155,7 @@ ein setup --confirm <사용자 ID> --task-verification on
 1. **검수 실행기 결정:** `taskVerification.verifierRunner`가 있으면 그 실행기를 씁니다. 없고 `verifierModel`만 지정됐다면 `codex`를 사용합니다. 둘 다 생략하면 위임한 메인 세션 실행기(연결된 `herdr pane` → 호출 에이전트 환경 → `config.runner` → `codex`)를 상속합니다.
 2. **검수 모델 결정:** `taskVerification.verifierModel` → `--main-session`으로 전달된 메인 모델 → `config.models.<runner>` → 해당 실행기 기본값 순으로 선택합니다.
 3. **재작업 일관성:** 위임 시점에 저장된 메인 세션 정보는 이후 자동 재작업에서도 그대로 유지됩니다.
-4. **지원 범위:** 읽기 전용 검수는 `codex`, `claude`, `omo`를 지원합니다. Antigravity(`agy`)가 메인 세션이면 `taskVerification.verifierRunner`를 `codex`, `claude`, `omo` 중 하나로 지정해야 합니다.
+4. **지원 범위:** 읽기 전용 검수는 `codex`, `claude`를 지원합니다. Antigravity(`agy`)가 메인 세션이면 `taskVerification.verifierRunner`를 `codex`, `claude` 중 하나로 지정해야 합니다.
 
 ## 작업 위임하기 (`ein slack delegate`)
 
@@ -167,7 +167,7 @@ ein slack delegate <RECEIPT> --stdin --main-session codex gpt-6.2-astra <<'EOF'
   "project": "ein",
   "goal": "지난번에 결정한 배포 방식을 알려줘",
   "memoryQuery": "배포 방식",
-  "criteria": ["선택한 배포 방식과 결정 근거가 프로젝트 기억에 부합한다"]
+  "criteria": ["답변이 밝힌 배포 방식과 결정 근거가 조회한 기억 노트의 결정 내용과 일치한다"]
 }
 EOF
 ```
@@ -187,8 +187,15 @@ EOF
 | `checks` | 선택* | 배열 (최대 20개) | `{"path":"상대/경로"}` 또는 `{"command":["실행 파일","인자"]}` 형태의 자동 검사. 파일의 `contains`, `sha256`, `jsonPath`와 `equals`, 명령의 `reason`, `stdoutMatches`를 지정할 수 있습니다. |
 | `maxMinutes` / `maxTokens` | 선택 | 양수(토큰은 정수) 또는 `null` | 이 작업의 추가 상한. config와 명세가 모두 지정하면 더 작은 값을 적용합니다. |
 | `criteria` | 선택* | 문자열 배열 (최대 20개) | Verifier Session이 근거와 답변을 대조해 판정할 정성 완료 기준 |
+| `scope` / `outOfScope` | 선택 | 문자열 배열 (1~20개) | 워커가 다뤄도 되는 범위와 건드리면 안 되는 대상. **`criteria`가 있을 때만 사용 가능** |
+| `undecided` | 선택 | 문자열 배열 (1~20개) | 워커가 정하지 말고 소유자에게 남길 결정 사항. **`criteria`가 있을 때만 사용 가능** |
+| `stopWhen` | 선택 | 문자열 (1~4,000자) | 작업을 마칠 상태 |
 
 \* **`checks`와 `criteria` 중 최소 하나는 반드시 포함해야 합니다.**
+
+`criteria`의 각 항목에는 Verifier가 무엇을 보고 어떤 결과면 통과로 판정할지를 함께 적습니다. 예를 들어 "기존 문서 형식과 맞는다" 대신 "CHANGELOG.md의 새 항목이 바로 위 항목과 같은 제목 수준과 날짜 형식을 쓴다"처럼 확인할 대상(파일, 명령 출력, 답변의 특정 부분)과 통과 조건을 밝힙니다. 파일 내용이나 명령 결과만으로 확인할 수 있는 조건은 `criteria` 대신 `checks`로 적습니다. 자연어 기준의 구체성은 Ein이 자동으로 판별할 수 없으므로 접수 단계에서 거부하지 않고, 메인 세션 안내문으로 작성 규칙을 전달합니다.
+
+`scope`, `outOfScope`, `undecided`, `stopWhen`은 워커와 Verifier에 그대로 전달됩니다. 워커는 범위 안에서만 작업하고 `undecided`의 결정을 직접 내리지 않으며, `stopWhen`을 충족하면 작업을 마칩니다. Verifier는 범위 밖 작업을 재작업 사유로 보고, `undecided` 항목을 워커가 정해 버린 경우 메인 세션으로 이관합니다. Verifier는 `criteria`가 있을 때만 실행되므로, `scope`·`outOfScope`·`undecided`를 쓰는 명세에는 `criteria`가 하나 이상 있어야 합니다. `checks`만 있는 명세는 이 항목 없이 기존처럼 접수됩니다.
 
 필드별 제약과 함께 명세 전체를 JSON으로 직렬화한 크기가 UTF-8 기준 64 KiB를 넘지 않아야 합니다. 한글처럼 여러 바이트인 문자를 `\uXXXX`로 이스케이프해 써도 이 한도 안의 명세는 메인 세션 결과 파일 제한(256 KiB)에 들어갑니다. 한도를 넘은 명세는 받지 않습니다. 메인 세션의 `assign` 결과라면 작업 상태에 넘은 한도를 표시하고 보류하며, `ein slack delegate`는 한도를 알리는 오류로 바로 거부합니다. 한도가 생기기 전에 이미 접수된 작업은 그대로 진행합니다.
 
@@ -241,8 +248,8 @@ Git 프로젝트에서는 작업 시작 시 복사한 루트 `node_modules`를 �
   "goal": "최근 배포 방식 결정과 그 이유를 요약해 줘",
   "memoryQuery": "배포 방식",
   "criteria": [
-    "선택한 배포 방식이 프로젝트 기억의 결정과 일치한다",
-    "결정 이유와 참고 출처를 과장 없이 설명한다"
+    "답변이 밝힌 배포 방식이 조회한 기억 노트의 결정과 같다",
+    "답변의 결정 이유와 인용한 출처가 모두 조회한 기억 노트에 있다"
   ]
 }
 ```
@@ -256,12 +263,16 @@ Git 프로젝트에서는 작업 시작 시 복사한 루트 `node_modules`를 �
 {
   "project": "ein",
   "goal": "릴리스 노트에 Task Verification 안내를 추가하고 요약을 작성해 줘",
+  "scope": ["CHANGELOG.md"],
+  "outOfScope": ["이미 게시한 이전 버전 항목"],
+  "undecided": ["다음 릴리스 버전 번호"],
+  "stopWhen": "CHANGELOG.md에 안내 항목을 추가하고 요약을 답변했다",
   "checks": [
     { "path": "CHANGELOG.md", "contains": "Task Verification" }
   ],
   "criteria": [
-    "CHANGELOG.md의 변경 내용이 기존 문서 형식과 맞는다",
-    "Slack 답변에 수정한 파일과 변경 요약을 정확히 적는다"
+    "CHANGELOG.md의 새 항목이 바로 위 항목과 같은 제목 수준과 목록 형식을 쓴다",
+    "Slack 답변이 수정한 파일 경로를 모두 적고, 변경 요약이 실제 diff와 일치한다"
   ]
 }
 ```
@@ -290,6 +301,8 @@ Git 프로젝트에서는 작업 시작 시 복사한 루트 `node_modules`를 �
 A를 일시정지하면 워커나 검수기 프로세스 그룹의 정지를 확인한 뒤 B를 실행합니다. B가 실행 중일 때 A를 재개하면 B가 끝난 뒤 같은 프로세스를 이어갑니다. 사용자가 재개하거나 취소할 때까지 정지 상태와 작업 폴더를 보존합니다.
 
 워커 정리 중 프로세스 그룹의 종료를 확인할 수 없으면 같은 세션의 새 작업과 재개 요청이 기다립니다. 수신기를 다시 시작하면 저장된 부팅 식별자와 현재 값을 비교합니다. 호스트 재부팅이 확인되면 이전 워커는 종료된 것으로 처리합니다. 같은 부팅이거나 식별자를 확인할 수 없으면 저장된 그룹의 종료를 확인한 뒤 대기열을 진행합니다. 시작 전 일시정지한 작업은 다시 대기열에 넣을 수 있습니다. 실행 도중 일시정지한 작업은 재시작 후 원래 워커에 다시 연결할 수 없어 재개 미검증을 반환합니다.
+
+워커와 검수기는 별도 프로세스 그룹에서 실행됩니다. 수신기(`ein slack connect`, `ein orchestrate`)가 강제 종료(SIGKILL)나 충돌로 정리 없이 끝나도 감시 프로세스가 그 그룹을 종료합니다. 터미널을 닫아 전달되는 SIGHUP은 SIGTERM·SIGINT와 같은 정상 종료로 처리합니다. 두 수신기 모두 재시작 후 실행 중이던 작업을 저장된 프로세스 그룹의 종료를 확인한 뒤에만 메인 세션에 이관합니다. 호스트 재부팅이 확인된 그룹은 종료된 것으로 보고 바로 이관합니다. 종료를 확인하지 못하면 이관을 보류하고 표준 오류로 알립니다.
 
 작업 출력과 쓰기용 worktree의 파일이 **15분** 동안 변하지 않으면 원래 대화에 경고합니다. **1시간** 동안 진전이 없거나 설정한 예산에 도달하면 실행을 멈추고 같은 대화에 이관 여부를 묻습니다. 소유자가 `작업 이관 승인 <ID>`를 보내야 메인 세션이 원래 요청·사유·작업 폴더 정보를 받습니다. `작업 이관 보류 <ID>`를 보내거나 응답을 미루면 작업은 승인 대기 상태를 유지합니다. 종료하려면 `작업 취소 <ID>`를 보냅니다.
 
@@ -359,8 +372,42 @@ ein slack task status <TASK_ID>
 ```sh
 git show <revision>
 git cherry-pick <revision>   # 또는 git merge codex/ein-task-<taskId>
-git worktree remove "${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>"
+ein task clean <taskId>
 ```
+
+### 격리 worktree 의존성 및 정리
+
+`ein task --worktree`와 `ein orchestrate`의 쓰기 검수 작업은 원본 저장소의 설치된 의존성을 같은 APFS 볼륨에서 쓰기 시 복제(CoW)합니다. 커밋에 없고 Git이 무시하는 대상만 복제하며, 원본 밖을 가리키는 링크와 비공개 설정은 복제하지 않습니다. `ein slack connect`의 검수 작업은 기존 의존성 스냅샷 규칙을 그대로 사용합니다.
+
+`EIN_CONFIG`의 `taskWorktrees` 설정 예시:
+
+```json
+{
+  "taskWorktrees": {
+    "dependencyDirs": ["node_modules", ".cache/build"],
+    "fallbackCopy": false,
+    "graceDays": 7
+  }
+}
+```
+
+- `dependencyDirs`: 저장소 루트 기준 디렉터리 목록입니다. 기본값은 `["node_modules"]`이며 빈 배열로 복제를 끌 수 있습니다.
+- `fallbackCopy`: APFS 복제를 지원하지 않거나 볼륨이 다르면 기본값(`false`)은 안내를 출력하고 건너뜁니다. `true`로 설정한 경우에만 일반 복사를 허용합니다.
+- `graceDays`: 정리 유예 기간입니다. 기본값은 `7`일입니다.
+
+`ein task clean`은 유예 기간이 지난 격리 Git worktree 중 소유 프로세스가 종료됐거나 검수 작업이 끝난 항목을 검사합니다. Git에 커밋하지 않은 변경(무시된 파일 제외), 시작 브랜치에 병합되지 않은 커밋, 취소 후 보존된 작업은 기본적으로 남겨 둡니다. 스쿼시 병합이나 체리픽은 Git 조상 관계로 확인할 수 없어 자동 정리 대상이 아닙니다. 검수 원장에서 끝난 작업이라도 작업자 프로세스 그룹이 기록돼 있고 그 종료가 확인되지 않았으면 남겨 둡니다.
+
+소유 기록(`<taskId>.owner`)이 생기기 전에 만든 이전 worktree는 소유 프로세스를 확인할 수 없습니다. 작업이 끝났다는 근거가 있고 아래 조건을 모두 만족할 때만 정리합니다. 오래 수정되지 않았다는 사실만으로는 종료를 인정하지 않습니다.
+
+- 종료 근거: 설정의 `stateFile` 검수 원장에 같은 작업이 승인·확대 단계로 기록돼 있고, 종료가 확인되지 않은 작업자 프로세스 그룹이 남아 있지 않아야 합니다. 취소된 작업은 보존하고, 원장을 읽을 수 없으면 정리하지 않고 사유를 출력합니다. 원장에 기록이 없는 worktree는 `ein task clean`이 보존하고 아래 수동 명령을 안내합니다.
+- Git에서 잠긴 worktree가 아니며 `codex/ein-task-<taskId>` 브랜치로 등록돼 있습니다.
+- worktree 폴더와 Git 메타데이터(`HEAD`, 인덱스, reflog)의 마지막 수정 시각이 유예 기간보다 오래됐습니다.
+- 커밋하지 않은 변경이 없고, 현재 커밋이 `codex/ein-task-*`가 아닌 로컬 브랜치에 포함돼 있습니다. 다른 격리 작업 브랜치에만 있는 커밋은 병합된 것으로 보지 않습니다.
+- 취소 후 보존된 작업이 아닙니다.
+
+`ein task clean <taskId> --confirm-ended`는 소유 기록과 검수 원장 기록이 모두 없는 이전 worktree 하나에서, 작업이 끝났다는 사용자의 확인을 종료 근거로 대신합니다. 나머지 조건(잠금·브랜치 등록·유예 기간·변경·병합·취소 보존)은 그대로 검사합니다. 소유 기록이 있거나 검수 원장에 기록된 작업은 기록된 근거로 판단하므로 이 옵션을 거부합니다.
+
+`ein task clean <taskId> --force`는 종료가 확인된 작업 하나에 한해 유예 기간과 변경·취소 보존 조건을 무시합니다. 정리 후에도 브랜치와 커밋은 남지만 커밋하지 않은 파일은 복구할 수 없습니다. 소유 기록이 없는 이전 worktree는 `--force`로 정리하지 않습니다. 잠긴 worktree와 일반 폴더 스냅샷도 정리하지 않습니다.
 
 ### 수신기 재시작 시 복구
 
@@ -374,11 +421,10 @@ git worktree remove "${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>"
 ### 격리 및 보안 경계
 
 - 워커와 Verifier 프로세스는 `EIN_CONFIG`, Slack 토큰·세션 변수(`SLACK_*`), 부모 에이전트 세션 변수를 상속받지 않으며 `EIN_SNIFFER_DELEGATION="none"`으로 실행됩니다.
-- Verifier Session은 읽기 전용 권한으로 제한됩니다(Codex `--sandbox read-only` 및 MCP 서버 비활성화, Claude `--tools Read,Grep,Glob`, OMO `--tools read,grep,find,ls`).
+- Verifier Session은 읽기 전용 권한으로 제한됩니다(Codex `--sandbox read-only` 및 MCP 서버 비활성화, Claude `--tools Read,Grep,Glob`).
 - 프로젝트 기억, 피드백, 증거, 최종 답변에는 자격 증명 마스킹(`redactCredentials`)이 적용됩니다.
 
 ### 현재 알려진 제약
 
 - **동시 실행:** `ein slack connect`는 연결당 한 작업을 처리합니다. `ein orchestrate`에서는 같은 대화의 작업을 순서대로 처리하고 독립적인 대화는 기존 워커 동시 실행 한도 안에서 처리합니다.
-- **Antigravity 메인 세션:** Antigravity(`agy`)는 읽기 전용 Verifier 실행기로 직접 호출할 수 없으므로 `taskVerification.verifierRunner`를 `codex`, `claude`, `omo` 중 하나로 지정해야 합니다.
-- **worktree 수동 정리:** 완료되거나 이관된 Git 작업의 `${EIN_HOME:-$HOME/.ein}/task-worktrees/<taskId>` 폴더는 결과 확인·반영을 위해 자동 삭제하지 않으므로 필요에 따라 `git worktree remove`로 정리하세요.
+- **Antigravity 메인 세션:** Antigravity(`agy`)는 읽기 전용 Verifier 실행기로 직접 호출할 수 없으므로 `taskVerification.verifierRunner`를 `codex`, `claude` 중 하나로 지정해야 합니다.

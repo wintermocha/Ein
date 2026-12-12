@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { SetupError } from "../config";
 import { herdrEnvironment } from "../herdr/herdr-environment";
+import { withWorkspaceLock } from "../herdr/herdr-workspace-lock";
 import { snifferEnvironment } from "../memory/sniffer";
 import { ensurePrivateDirectory } from "../private-directory";
 
@@ -21,10 +22,33 @@ export async function git(cwd: string, args: string[], signal?: AbortSignal) {
   return result.stdout.replace(/\n$/, "");
 }
 
-export async function taskWorktreeDirectory(id: string) {
+export async function taskWorktreeRoot() {
   const root = join(snifferEnvironment().EIN_HOME, "task-worktrees");
   await mkdir(dirname(root), { recursive: true, mode: 0o700 });
-  return join(await realpath(ensurePrivateDirectory(root)), id);
+  return realpath(ensurePrivateDirectory(root));
+}
+
+export async function taskWorktreeDirectory(id: string) {
+  return join(await taskWorktreeRoot(), id);
+}
+
+export async function addTaskWorktree(root: string, worktree: {
+  readonly directory: string; readonly branch: string; readonly base: string; readonly ledger?: string | null;
+}, signal: AbortSignal) {
+  const { directory, branch, base, ledger } = worktree;
+  // lint-ratchet: fail-open -- A detached HEAD (exit code 1) has no source ref; record null instead of failing.
+  const sourceRef = await git(root, ["symbolic-ref", "--quiet", "HEAD"]).catch(error => {
+    if (error instanceof Error && "code" in error && error.code === 1) return null;
+    throw error;
+  });
+  const common = await realpath(await git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"], signal));
+  // Git can read another worktree's commondir between its creation and first write.
+  // Key by the shared Git directory so callers from linked checkouts also serialize.
+  // Once creation starts, finish registration even if the caller is cancelled.
+  await withWorkspaceLock("git-worktree:" + common, signal,
+    () => git(root, ["worktree", "add", "-b", branch, directory, base]));
+  await writeFile(directory + ".owner", JSON.stringify({ pid: process.pid, base, sourceRef, ledger }),
+    { mode: 0o600, flag: "wx" });
 }
 
 export async function createTaskWorktree(cwd: string, signal: AbortSignal) {
@@ -39,9 +63,8 @@ export async function createTaskWorktree(cwd: string, signal: AbortSignal) {
   const id = randomUUID();
   const branch = "codex/ein-task-" + id;
   const directory = await taskWorktreeDirectory(id);
-  // Finish registering this worktree before observing cancellation so it can always be reported.
-  await git(root, ["worktree", "add", "-b", branch, directory, base]);
-  return { branch, base, directory, cwd: join(directory, relative(root, cwd)) };
+  await addTaskWorktree(root, { branch, base, directory }, signal);
+  return { branch, base, root, directory, cwd: join(directory, relative(root, cwd)) };
 }
 
 export async function worktreeCwd(cwd: string) {

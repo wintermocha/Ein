@@ -217,7 +217,10 @@ test("a blocked turn warns once across restart and warns again only after recove
     publish(frame.resultFile, body(frame));
     return "present";
   } };
-  const run = createRunTurn(runner, privateRoot, { timeoutMs: 2000, pollMs: 3, probeMs: 3, blockedWarningMs: 1,
+  // Each observation advances a fake clock by the threshold, so two blocked probes in a row always qualify.
+  let clock = 0;
+  const run = createRunTurn(runner, privateRoot, { timeoutMs: 2000, pollMs: 3, probeMs: 3, blockedWarningMs: 60_000,
+    now: () => clock += 60_000,
     onIssue(message) { warnings.push(message); if (warnings.length === 1) stop.abort(); },
   });
   const save = (session: SessionRef) => { request = { ...request, session }; };

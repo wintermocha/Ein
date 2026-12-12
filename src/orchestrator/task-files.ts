@@ -10,8 +10,10 @@ import { snifferEnvironment } from "../memory/sniffer";
 export const missingFile = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 const localSecrets = new Set([".git", ".ssh", ".aws", ".gnupg", ".codex", ".claude", ".ein", ".npmrc", ".netrc"]);
 
+export type PrivatePaths = Pick<Config, "stateFile" | "botTokenFile" | "appTokenFile">;
+
 /** Do not import receiver state or credentials even when the selected project contains EIN_HOME. */
-export async function privateInputs(config?: Config) {
+export async function privateInputs(config?: PrivatePaths) {
   const paths = snifferEnvironment();
   const excluded = [paths.EIN_CONFIG, paths.EIN_HOME, config?.stateFile, config?.botTokenFile, config?.appTokenFile]
     .filter((path): path is string => Boolean(path));
@@ -42,16 +44,24 @@ function privateInput(path: string, root: string, excluded: Set<string>) {
       (path === prefix || path.startsWith(prefix + "/")));
 }
 
-async function copyEntry(root: string, source: string, dest: string, signal: AbortSignal, excluded?: Set<string>,
-  recordLink?: (path: string, target: string) => void) {
+type FileCopy = {
+  readonly root: string;
+  readonly signal: AbortSignal;
+  readonly excluded?: Set<string>;
+  readonly recordLink?: (path: string, target: string) => void;
+  readonly mode?: number;
+};
+
+export async function copyEntry(source: string, dest: string, options: FileCopy) {
+  const { root, signal, excluded, recordLink, mode = constants.COPYFILE_FICLONE } = options;
   signal.throwIfAborted();
   if (excluded && privateInput(source, root, excluded)) return;
   const info = await lstat(source);
   if (info.isDirectory()) {
     await mkdir(dest, { recursive: true, mode: 0o700 });
-    for (const entry of await readdir(source)) await copyEntry(root, join(source, entry), join(dest, entry), signal, excluded, recordLink);
+    for (const entry of await readdir(source)) await copyEntry(join(source, entry), join(dest, entry), options);
   } else if (info.isFile()) {
-    await copyFile(source, dest, constants.COPYFILE_FICLONE);
+    await copyFile(source, dest, mode);
     await chmod(dest, info.mode & 0o777);
   } else if (info.isSymbolicLink()) {
     const target = await readlink(source);
@@ -70,7 +80,8 @@ async function copyEntry(root: string, source: string, dest: string, signal: Abo
 }
 
 export async function copyProject(root: string, dest: string, signal: AbortSignal, excluded?: Set<string>) {
-  for (const name of await readdir(root)) await copyEntry(root, join(root, name), join(dest, name), signal, excluded);
+  for (const name of await readdir(root))
+    await copyEntry(join(root, name), join(dest, name), { root, signal, ...(excluded && { excluded }) });
 }
 
 /** Overlay tracked edits, deletions and unignored new files onto the branch's committed base. */
@@ -96,7 +107,7 @@ export async function importWorkingChanges(root: string, cwd: string, excluded: 
     const target = join(cwd, path);
     await mkdir(dirname(target), { recursive: true });
     if (await realpath(dirname(target)) !== dirname(target)) throw new SetupError("프로젝트 경로가 작업 폴더 밖을 가리킵니다.");
-    await copyEntry(root, source, target, signal, excluded);
+    await copyEntry(source, target, { root, signal, excluded });
   }
 }
 
@@ -111,7 +122,7 @@ export async function importDependencies(root: string, workspace: string, exclud
   const links: [string, string][] = [];
   const record = (path: string, target: string) => { links.push([relative(source, path), target]); };
   for (const name of await readdir(source)) {
-    await copyEntry(root, join(source, name), join(installed, name), signal, excluded, record);
+    await copyEntry(join(source, name), join(installed, name), { root, signal, excluded, recordLink: record });
   }
   await writeFile(workspace + ".dependency-links", JSON.stringify(links), { mode: 0o600, flag: "wx" });
   return true;

@@ -36,7 +36,7 @@ gh api -X PATCH repos/wintermocha/Ein/issues/<번호> -f status="In progress"
 
 ## 개요
 
-**Ein(아인)**은 1인 개발자를 위한 에이전트 오케스트레이터다. Slack(Socket Mode)에서 들어온 요청을 Herdr pane에서 실행 중인 Claude·Codex·OMO 에이전트 세션에 전달해 처리하고 결과를 회신한다. TypeScript/Bun 코어(`src/`), 로컬 Git Markdown 기반 장기 기억 엔진 Sniffer(`sniffer/`, Go 바이너리), 음성 입력 도구 Cue(`src/cue/`)로 구성되며, macOS용 단일 번들(`ein` + `sniffer`)로 배포한다.
+**Ein(아인)**은 1인 개발자를 위한 에이전트 오케스트레이터다. Slack(Socket Mode)에서 들어온 요청을 Herdr pane에서 실행 중인 Claude·Codex·OMO 에이전트 세션에 전달해 처리하고 결과를 회신한다. TypeScript/Bun 코어(`src/`), 로컬 Git Markdown 기반 장기 기억 엔진 Sniffer(`sniffer/`, Go 바이너리), 음성 입력 도구 Cue(`src/cue/`)로 구성되며, macOS·Linux(x86_64, arm64)용 단일 번들(`ein` + `sniffer`)로 배포한다.
 
 ```mermaid
 flowchart LR
@@ -62,7 +62,7 @@ Ein/
 ├── scripts/        # `package.sh` 릴리스 번들, `install-release.sh`(`src/update.ts`가 내려받음)
 ├── patches/        # `@slack/socket-mode` 3.2.0 패치 (`package.json` `patchedDependencies`)
 ├── examples/       # `config`·`manifest`·`events.jsonl` 샘플, `herdr-voice/` Cue 설정
-└── .agents/skills/ # 프로젝트 스킬 (`codemode`, `ein-setup`)
+└── .agents/skills/ # 프로젝트 스킬 (`codemode`, `ein-install`, `ein-setup`)
 ```
 
 ### 하위 지식 베이스

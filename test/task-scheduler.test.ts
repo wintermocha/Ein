@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../src/config";
@@ -13,6 +13,9 @@ import * as processes from "../src/orchestrator/worker-process";
 import * as workers from "../src/orchestrator/worker-task";
 import { AttachedInbox } from "../src/slack/attached-inbox";
 import { DeliveryStore } from "../src/slack/delivery-store";
+import { serveAttached } from "../src/slack/session";
+import { ReceiverState } from "../src/state";
+import { exitObservedAtStop, supervisionOf } from "./fixtures/interrupted-handover";
 
 const config: Config = { team: "TTEST", appId: "AEIN", botUser: "UBOT", ownerUser: "UOWNER",
   blockedUsers: [], watchChannels: [], otherUserReplyRate: {}, projects: {}, stateFile: ":memory:" };
@@ -166,6 +169,186 @@ test.each([
     rmSync(dir, { recursive: true, force: true });
   }
 }, 10000);
+
+function handover() {
+  const events = { changed: 0, held: [] as string[], failed: [] as unknown[] };
+  return { events, listener: {
+    changed: () => { events.changed++; },
+    held: (notice: string) => { events.held.push(notice); },
+    failed: (error: unknown) => { events.failed.push(error); },
+  } };
+}
+
+test("a restarted attached receiver hands a running task over only after its worker group exits", async () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const live = delegate(inbox, "live worker");
+  const rebooted = delegate(inbox, "worker from an earlier boot");
+  const worker = group();
+  using boot = spyOn(host, "hostBootId").mockReturnValue(secondBoot);
+  try {
+    expect(inbox.tasks.claim()?.id).toBe(live);
+    expect(inbox.tasks.claim()?.id).toBe(rebooted);
+    // The earlier-boot record names a live PGID too: only the boot rule may release it, never a probe.
+    inbox.tasks.setProcessGroup(rebooted, worker.control.groupId);
+    boot.mockReturnValue(firstBoot);
+    inbox.tasks.setProcessGroup(live, worker.control.groupId);
+
+    const restored = new AttachedInbox(db, deliveries, "lead");
+    const interrupted = restored.tasks.recover(true);
+    expect(interrupted).toEqual([{ id: live, attempt: 1, processGroup: worker.control.groupId }]);
+    expect(restored.tasks.controlPhase(rebooted)).toBe("escalated");
+    expect(restored.tasks.controlPhase(live)).toBe("running");
+    const { events, listener } = handover();
+    const supervised = restored.tasks.superviseInterrupted(interrupted, AbortSignal.timeout(5000), listener);
+    expect(restored.tasks.controlPhase(live)).toBe("running");
+    await worker.stop();
+    await supervised;
+    expect(events).toEqual({ changed: 1, held: [], failed: [] });
+    expect(restored.tasks.controlPhase(live)).toBe("escalated");
+    expect(restored.tasks.processGroup(live)).toBeNull();
+  } finally {
+    await worker.stop();
+  }
+});
+
+test("an attached task whose worker group outlives the confirmation stays held and the operator is told", async () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const live = delegate(inbox, "worker that will not exit");
+  const worker = group();
+  try {
+    expect(inbox.tasks.claim()?.id).toBe(live);
+    inbox.tasks.setProcessGroup(live, worker.control.groupId);
+    const restored = new AttachedInbox(db, deliveries, "lead");
+    const { events, listener } = handover();
+    await restored.tasks.superviseInterrupted(restored.tasks.recover(true), AbortSignal.timeout(8000), listener);
+    expect(events.changed).toBe(0);
+    expect(events.failed).toEqual([]);
+    expect(events.held).toEqual([expect.stringContaining(`작업 ${live}의 이전 워커 프로세스 그룹 종료를 확인하지 못해`)]);
+    expect(restored.tasks.controlPhase(live)).toBe("running");
+    expect(restored.claim(false)).toBeUndefined();
+  } finally {
+    await worker.stop();
+  }
+}, 10000);
+
+test("an attached handover stopped while its exit probe is in flight leaves the task running for the next start", async () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const live = delegate(inbox, "worker stopped mid-check");
+  const worker = group();
+  try {
+    expect(inbox.tasks.claim()?.id).toBe(live);
+    inbox.tasks.setProcessGroup(live, worker.control.groupId);
+    const restored = new AttachedInbox(db, deliveries, "lead");
+    const [task] = restored.tasks.recover(true);
+    const stopping = new AbortController();
+    // The probe in flight observes the exit, but the receiver stopped first.
+    using _wait = spyOn(processes, "waitForGroupExit").mockImplementation(async () => {
+      stopping.abort();
+      return true;
+    });
+    await expect(restored.tasks.handOverInterrupted(task!, stopping.signal)).rejects.toBe(stopping.signal.reason);
+    expect(restored.tasks.controlPhase(live)).toBe("running");
+    expect(restored.tasks.processGroup(live)).toBe(worker.control.groupId);
+    expect(restored.claim(false)).toBeUndefined();
+  } finally {
+    await worker.stop();
+  }
+});
+
+test("stopping the attached receiver during a restart handover waits for it and leaves the task for the next start", async () => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "ein-attached-stop-")));
+  const stateFile = join(folder, "state.sqlite");
+  const session = JSON.stringify([config.ownerUser, folder, "session:lead"]);
+  const worker = group();
+  let state = new ReceiverState(stateFile, config.team, config.botUser, { session });
+  try {
+    const live = delegate(state.inbox!, "interrupted worker");
+    expect(state.inbox!.tasks.claim()?.id).toBe(live);
+    state.inbox!.tasks.setProcessGroup(live, worker.control.groupId);
+    state.close();
+    state = new ReceiverState(stateFile, config.team, config.botUser, { session });
+    using probe = exitObservedAtStop();
+    using supervision = supervisionOf(state.inbox!.tasks);
+    // Progress for the running task must never reach Slack from a test.
+    using _offline = spyOn(globalThis, "fetch").mockImplementation(Object.assign(
+      () => Promise.reject(new Error("offline test")), { preconnect: globalThis.fetch.preconnect }));
+    const fatal: unknown[] = [];
+    const attached = await serveAttached({ id: "session:lead" }, state, { ...config, stateFile }, "xoxb-test",
+      new AbortController().signal, error => { fatal.push(error); });
+    await probe.probing;
+    await attached.stop();
+    expect(supervision.settled).toBe(true);
+    expect(fatal).toEqual([]);
+    expect(state.inbox!.tasks.controlPhase(live)).toBe("running");
+    expect(state.inbox!.tasks.processGroup(live)).toBe(worker.control.groupId);
+  } finally {
+    state.close();
+    await worker.stop();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("an attached worker outliving a SIGKILLed receiver is handed over only after its group's exit is confirmed", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ein-attached-restart-")));
+  const bin = join(root, "bin");
+  const folder = join(root, "project");
+  const pidFile = join(root, "worker.pid");
+  const dbPath = join(root, "state.sqlite");
+  for (const directory of [bin, folder]) mkdirSync(directory);
+  // The test never owns this grandchild and never signals its PGID; a failed guard leaves a worker that ends itself.
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile + ".tmp")}\nmv ${JSON.stringify(pidFile + ".tmp")} ${JSON.stringify(pidFile)}\nexec /bin/sleep 30\n`, { mode: 0o700 });
+  const source = (path: string) => JSON.stringify(join(import.meta.dir, "../src", path));
+  const script = join(root, "receiver.ts");
+  writeFileSync(script, `
+import { Database } from "bun:sqlite";
+import { AttachedInbox } from ${source("slack/attached-inbox")};
+import { DeliveryStore } from ${source("slack/delivery-store")};
+import { TaskScheduler } from ${source("orchestrator/task-scheduler")};
+import { taskSpec } from ${source("orchestrator/task-spec")};
+const db = new Database(${JSON.stringify(dbPath)}, { strict: true });
+const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+const receipt = inbox.enqueue({ key: "work", channel: "DROOM", threadTs: null, text: "work" });
+inbox.claim(false);
+inbox.tasks.delegate(receipt, taskSpec.parse({ project: "fixture", goal: "work", criteria: ["done"] }), ${JSON.stringify(folder)}, "claude");
+const scheduler = new TaskScheduler(inbox.tasks, ${JSON.stringify({ ...config, projects: { fixture: { path: folder, channels: [] } } })},
+  { runner: "claude" }, new AbortController().signal, () => {}, error => { throw error; });
+await scheduler.dispatch();
+`);
+  const receiver = Bun.spawn([process.execPath, "--no-env-file", script], {
+    cwd: root, env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, EIN_HOME: join(root, "ein") }, stdout: "ignore", stderr: "ignore",
+  });
+  try {
+    const started = performance.now() + 5000;
+    while (!existsSync(pidFile) && receiver.exitCode === null && performance.now() < started) await Bun.sleep(20);
+    const group = Number(readFileSync(pidFile, "utf8"));
+    expect(group).toBeGreaterThan(1);
+    receiver.kill("SIGKILL");
+    await receiver.exited;
+
+    // Restart at once: the old group may still be dying, so recovery must not hand the task over yet.
+    using db = new Database(dbPath, { strict: true });
+    const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+    const interrupted = inbox.tasks.recover(true);
+    expect(interrupted).toEqual([expect.objectContaining({ attempt: 1, processGroup: group })]);
+    const [task] = interrupted;
+    expect(inbox.tasks.controlPhase(task!.id)).toBe("running");
+    const { events, listener } = handover();
+    await inbox.tasks.superviseInterrupted(interrupted, AbortSignal.timeout(5000), listener);
+    expect(events).toEqual({ changed: 1, held: [], failed: [] });
+    expect(await processes.groupHasExited(group)).toBe(true);
+    expect(inbox.tasks.controlPhase(task!.id)).toBe("escalated");
+  } finally {
+    receiver.kill("SIGKILL");
+    await receiver.exited;
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15000);
 
 test("an unverified resume rollback blocks dispatch while the worker is still cleaning up", async () => {
   using db = new Database(":memory:", { strict: true });

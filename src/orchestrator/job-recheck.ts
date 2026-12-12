@@ -18,7 +18,7 @@ export async function recheckHeldDelivery(db: Database, config: Config, id: stri
       MAX(COALESCE(l.untilMs, 0), CASE WHEN d.reason = 'recheck_pending' THEN d.dueAt ELSE 0 END) AS retryAfter
     FROM slack_deliveries d LEFT JOIN slack_delivery_limits l
       ON l.method = CASE WHEN d.threadTs IS NULL THEN 'history' ELSE 'replies' END
-    WHERE d.id = ? AND d.status = 'held' AND d.terminal = 0`).get(id);
+    WHERE d.id = ? AND d.status = 'held' AND d.terminal = 0 AND d.rejected = 0`).get(id);
   if (!row) return;
   if (row.retryAfter > Date.now()) return row.retryAfter;
   const result = await reconcileDelivery({ botToken: token("bot", config.botTokenFile), botUser: config.botUser, signal }, {

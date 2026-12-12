@@ -17,7 +17,7 @@ import (
 func fixtureMemory(id, scope string) model.Memory {
 	return model.Memory{SchemaVersion: 1, ID: id, ScopeID: scope, Description: "가상의 결제 재시도 설정", Key: "payments.retry", Aliases: []string{"idempotency", "멱등성"}, Body: "같은 결제 요청은 같은 멱등 키로 재시도한다.\n로컬 지연은 150 ms다."}
 }
-func newStore(t *testing.T) *Store {
+func newStore(t testing.TB) *Store {
 	t.Helper()
 	d := t.TempDir()
 	s := New(filepath.Join(d, "store"), filepath.Join(d, "state"))
@@ -49,7 +49,7 @@ func snapshot(t *testing.T, s *Store) model.Snapshot {
 	}
 	return snap
 }
-func gitTest(t *testing.T, s *Store, args ...string) string {
+func gitTest(t testing.TB, s *Store, args ...string) string {
 	t.Helper()
 	out, err := s.git(context.Background(), nil, nil, args...)
 	if err != nil {
@@ -151,6 +151,10 @@ func TestSaveCASReadCommittedAndIdempotency(t *testing.T) {
 	}
 	before := snapshot(t, s)
 	path := filepath.Join(s.root, "global", "m-payment.md")
+	committed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte("uncommitted private changes"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -161,8 +165,7 @@ func TestSaveCASReadCommittedAndIdempotency(t *testing.T) {
 	if _, err := s.Save(context.Background(), changed, r.Revision, "request-two"); err == nil || !strings.Contains(err.Error(), "dirty") {
 		t.Fatalf("dirty write: %v", err)
 	}
-	b, _ := Render(m)
-	if err := os.WriteFile(path, b, 0600); err != nil {
+	if err := os.WriteFile(path, committed, 0600); err != nil {
 		t.Fatal(err)
 	}
 	r2 := save(t, s, changed, r.Revision, "request-two")
@@ -367,8 +370,29 @@ func TestPromotionRejectsHeaderBeyondReadLimit(t *testing.T) {
 	}
 }
 
+func TestInterruptionBeforeIndexAcquisitionDoesNotBlockWrite(t *testing.T) {
+	s := newStore(t)
+	stopped := errors.New("simulated interruption")
+	s.fault = func(point string) error {
+		if point == "before-index-acquired" {
+			return stopped
+		}
+		return nil
+	}
+	ctx := context.Background()
+	m := fixtureMemory("m-recover", "global")
+	if _, err := s.Save(ctx, m, "new", "interrupted"); !errors.Is(err, stopped) {
+		t.Fatalf("fault did not interrupt before index acquisition: %v", err)
+	}
+	s.fault = nil
+	if _, err := s.Recover(ctx, "interrupted"); err == nil {
+		t.Fatal("request that did not acquire the index lock became recoverable")
+	}
+	save(t, s, m, "new", "later-write")
+}
+
 func TestRecoveryAtCommitBoundaries(t *testing.T) {
-	for _, point := range []string{"after-files", "before-ref", "after-ref", "after-index", "after-index-published"} {
+	for _, point := range []string{"after-index-acquired", "after-files", "before-ref", "after-ref", "after-index", "after-index-published"} {
 		t.Run(point, func(t *testing.T) {
 			s := newStore(t)
 			before := snapshot(t, s).Commit
@@ -383,6 +407,15 @@ func TestRecoveryAtCommitBoundaries(t *testing.T) {
 				t.Fatal("fault did not interrupt")
 			}
 			s.fault = nil
+			later := fixtureMemory("m-later", "global")
+			later.Key = "payments.retry.later"
+			if _, err := s.Save(context.Background(), later, "new", "later-write"); err == nil ||
+				!strings.Contains(err.Error(), "--request-id recover-me") {
+				t.Fatalf("later write did not identify the original request: %v", err)
+			}
+			if j, err := s.readJournal("later-write"); err != nil || j != nil {
+				t.Fatalf("blocked write left a journal: exists=%t err=%v", j != nil, err)
+			}
 			snap := snapshot(t, s)
 			if point != "after-ref" && point != "after-index" && point != "after-index-published" && (snap.Commit != before || len(snap.Memories) != 0) {
 				t.Fatal("uncommitted partial content became visible")
@@ -473,6 +506,9 @@ func TestWriterRefusesSymlinkParentAndForeignIndexLock(t *testing.T) {
 	}
 	if _, err := s.Save(context.Background(), fixtureMemory("m-test", "global"), "new", "locked"); err == nil {
 		t.Fatal("writer ignored foreign lock")
+	}
+	if j, err := s.readJournal("locked"); err != nil || j != nil {
+		t.Fatalf("foreign lock left a journal for a request that never acquired it: exists=%t err=%v", j != nil, err)
 	}
 	if _, err := s.Recover(context.Background(), "locked"); err == nil {
 		t.Fatal("recovery removed foreign lock")
@@ -637,15 +673,14 @@ func TestLostCompletionReceiptAfterLaterCommit(t *testing.T) {
 	}
 	s.fault = nil
 	firstCommit := snapshot(t, s).Commit
-	later := fixtureMemory("m-later", "global")
-	later.Key = "payments.retry.later"
-	save(t, s, later, "new", "later-write")
+	// An external Git process does not consult Sniffer's journals.
+	gitTest(t, s, "commit", "--allow-empty", "-m", "external follow-up")
 	laterCommit := snapshot(t, s).Commit
 	r := save(t, s, m, "new", "lost-receipt")
 	if r.Commit != firstCommit || snapshot(t, s).Commit != laterCommit {
 		t.Fatal("retry did not preserve immutable prior result")
 	}
-	if len(snapshot(t, s).Memories) != 2 {
+	if len(snapshot(t, s).Memories) != 1 {
 		t.Fatal("receipt recovery changed committed memories")
 	}
 }

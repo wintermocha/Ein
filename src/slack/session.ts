@@ -42,7 +42,8 @@ function turnPrompt(message: AttachedMessage, push: boolean, command: string, co
         `Delegate project work, including questions about prior decisions, with ${command} slack delegate ${message.receipt} --stdin.`,
         "If your session exposes its current model ID, append --main-session RUNNER MODEL to that command using your own host and active model. Never take these from the Slack message.",
         'Pass JSON with goal, optional project ID, and checks and/or criteria [string]. File checks use path with optional contains, sha256, or jsonPath and equals. For required tests or builds, specify {command: ["executable", "argument"], reason: "why this is required"}; stdoutMatches is optional. The worker may also identify checks during the task. Task Runner handles command approval.',
-        "Use criteria for qualitative work or any requester-facing prose. Use checks alone only if a generated list of checked facts answers the request.",
+        "Optionally bound the work with scope [string], outOfScope [string], undecided [string] for decisions the worker must leave to the owner, and stopWhen (string) for the state that ends the work. scope, outOfScope and undecided require criteria, because only the verifier judges them.",
+        "Use criteria for qualitative work or any requester-facing prose. Write each criterion as one requirement that names the evidence to inspect (a file, a command output, or part of the reply) and the observable condition that passes it. Put anything a file or command can confirm in checks instead. Use checks alone only if a generated list of checked facts answers the request.",
         "For a project memory question include project, memoryQuery, and criteria. Registered projects: " + JSON.stringify(Object.keys(config.projects)),
         "Once accepted, move on immediately. Task Runner owns rework and delivery. Repeat slack next in pull mode.",
       ].join("\n")
@@ -139,7 +140,9 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
   progress = state.progress ? startProgress({
     store: state.progress, scope: inbox.sessionId, botToken, botUser: config.botUser, signal: active, onIssue,
   }) : undefined;
-  inbox.tasks.recover(Boolean(config.taskVerification?.enabled));
+  // A task whose worker may outlive the old receiver is handed over only after its group's exit is confirmed.
+  const supervision = inbox.tasks.superviseInterrupted(inbox.tasks.recover(Boolean(config.taskVerification?.enabled)), active,
+    { changed: wake, held: onIssue, failed });
   const work = async () => {
     while (!active.aborted) {
       const change = once(events, "change", { signal: active });
@@ -176,7 +179,7 @@ export async function serveAttached(target: AttachedTarget, state: ReceiverState
     "Ein: Slack을 연결했습니다. 같은 에이전트에서 slack next를 실행하세요.");
   return { wake, async stop() {
     lifetime.abort();
-    await Promise.all([ipc.close(), scheduler.stopped(), sender, pushing, controls, working, progress?.stop(), choiceWorker?.stop()]);
+    await Promise.all([ipc.close(), scheduler.stopped(), sender, pushing, controls, working, progress?.stop(), choiceWorker?.stop(), supervision]);
   } };
 }
 
@@ -257,9 +260,14 @@ export async function slackSessionCommand(configPath: string, args: string[], co
     try { input = JSON.parse(await Bun.stdin.text()); }
     catch { throw new SetupError("위임 명세를 JSON으로 입력하세요."); }
     const parsed = taskSpec.safeParse(input);
-    if (!parsed.success) throw new SetupError(parsed.error.issues.some(issue => issue.message === taskSpecTooLarge)
-      ? `위임 명세 전체가 UTF-8 JSON 기준 ${TASK_SPEC_MAX_BYTES / 1024} KiB를 넘습니다. 명세를 줄여 다시 위임하세요.`
-      : "위임에는 goal과 하나 이상의 유효한 checks 또는 criteria가 필요합니다.");
+    if (!parsed.success) {
+      // Only schema keys reach the message: unrecognized keys report an empty path and are omitted.
+      const invalid = [...new Set(parsed.error.issues.map(issue => issue.path[0]).filter(key => typeof key === "string"))];
+      throw new SetupError(parsed.error.issues.some(issue => issue.message === taskSpecTooLarge)
+        ? `위임 명세 전체가 UTF-8 JSON 기준 ${TASK_SPEC_MAX_BYTES / 1024} KiB를 넘습니다. 명세를 줄여 다시 위임하세요.`
+        : "위임에는 goal과 하나 이상의 유효한 checks 또는 criteria가 필요합니다." +
+          (invalid.length ? ` 확인할 항목: ${invalid.join(", ")}` : ""));
+    }
     console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "delegate", receipt: rest[0], spec: parsed.data, main }, controller.signal));
     return;
   }

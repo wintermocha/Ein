@@ -1,12 +1,14 @@
 #!/bin/sh
-# Run after bun run package on the host Mac.
+# Run after bun run package on the same host.
 set -eu
 cd "$(dirname "$0")/.."
 root=$(pwd)
 bun_bin=$(command -v bun)
-case "$(uname -m)" in
-  arm64) archive=ein-darwin-arm64 ;;
-  x86_64) archive=ein-darwin-amd64 ;;
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) archive=ein-darwin-arm64 sha256='shasum -a 256' ;;
+  Darwin-x86_64) archive=ein-darwin-amd64 sha256='shasum -a 256' ;;
+  Linux-aarch64|Linux-arm64) archive=ein-linux-arm64 sha256=sha256sum ;;
+  Linux-x86_64) archive=ein-linux-x64 sha256=sha256sum ;;
   *) exit 1 ;;
 esac
 scratch=$(mktemp -d)
@@ -24,7 +26,9 @@ cd "$scratch"
 tar -xzf "$root/dist/$archive.tar.gz"
 grep -q '  ./release-tag$' "$archive/SHA256SUMS"
 printf '%s\n' "${EIN_RELEASE_TAG:-source}" | cmp - "$archive/release-tag"
-diff -r "$root/.agents/skills/codemode" "$archive/.agents/skills/codemode"
+for name in codemode ein-install ein-setup; do
+  diff -r "$root/.agents/skills/$name" "$archive/.agents/skills/$name"
+done
 cmp "$root/docs/task-verification/README.md" "$archive/docs/task-verification/README.md"
 grep -Fq '(share/herdr-voice/README.md)' "$archive/README.md"
 grep -Fq '(../share/herdr-voice/README.md)' "$archive/docs/voice.md"
@@ -114,6 +118,13 @@ grep -Fq "$hint" install-output
 skill="$HOME/.agents/skills/codemode"
 test "$(readlink "$skill")" = "$EIN_HOME/skills/codemode"
 diff -r "$archive/.agents/skills/codemode" "$skill/"
+for name in ein-install ein-setup; do
+  test "$(readlink "$HOME/.agents/skills/$name")" = "$EIN_HOME/skills/$name"
+  diff -r "$archive/.agents/skills/$name" "$EIN_HOME/skills/$name"
+done
+# Without Claude Code the installer leaves its profile alone; once the profile exists, reinstalls register there too.
+test ! -e "$HOME/.claude"
+mkdir "$HOME/.claude"
 cmp "$archive/release-tag" "$EIN_HOME/release-tag"
 diff -r "$archive/$voice" "$EIN_HOME/$voice"
 cmp personal-voice.json "$voice_config"
@@ -124,6 +135,17 @@ ein voice text --text-file dictated.txt --write-draft legacy-draft.txt
 cmp received.txt legacy-draft.txt
 if EIN_UPDATE_FROM=unversioned sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$EIN_HOME/.install.lock"
+# A second installer must stop while another one holds the lock.
+lock="$EIN_HOME/.install.lock"
+case "$archive" in
+  ein-darwin-*)
+    printf '%s\n' "$$" > "$lock"
+    if sh "$archive/install.sh" > locked-output 2>&1; then exit 1; fi ;;
+  *)
+    if flock "$lock" sh "$archive/install.sh" > locked-output 2>&1; then exit 1; fi ;;
+esac
+grep -Fq 'Another Ein installation is running.' locked-output
+rm "$lock"
 test -f "$EIN_HOME/memory/store/.ein-store.json"
 test -f "$EIN_HOME/adapters/claude-mod/.claude-plugin/plugin.json"
 test -f "$EIN_HOME/adapters/antigravity/sniffer-memory-agent.md"
@@ -161,6 +183,9 @@ if grep -Fq "$hint" install-output; then exit 1; fi
 install_with_features ''
 if grep -Fq "$hint" install-output; then exit 1; fi
 test "$(cat "$HOME/codex-calls")" = "$(printf '%s\n' 'features list' 'features list' 'features list')"
+for name in ein-install ein-setup; do
+  test "$(readlink "$HOME/.claude/skills/$name")" = "$EIN_HOME/skills/$name"
+done
 test ! -e "$EIN_HOME/backups"
 codex_hooks="$CODEX_HOME/hooks.json"
 agy_hooks="$HOME/.gemini/config/hooks.json"
@@ -188,9 +213,14 @@ ruby -rjson -rshellwords -e '
     end
   end
 ' "$codex_hooks" "$agy_hooks"
-shasum -a 256 "$codex_hooks" "$agy_hooks" > installed-hooks.sha256
+$sha256 "$codex_hooks" "$agy_hooks" > installed-hooks.sha256
 sh "$archive/install.sh" --with-hooks
-shasum -a 256 -c installed-hooks.sha256
+$sha256 -c installed-hooks.sha256
+test "$(ls "$HOME/.agents/skills" | tr '\n' ' ')" = 'codemode ein-install ein-setup '
+test "$(ls "$HOME/.claude/skills" | tr '\n' ' ')" = 'ein-install ein-setup '
+for name in codemode ein-install ein-setup; do
+  test ! -e "$EIN_HOME/skills/$name/$name"
+done
 conflict_user="$scratch/conflicting-user"
 conflict_codex="$scratch/conflicting-codex"
 mkdir -p "$conflict_user/.gemini/config" "$conflict_codex" "$conflict_user/.agents/skills/codemode"
@@ -201,6 +231,30 @@ printf '%s\n' '{"sniffer-memory":{"custom":true}}' > "$conflict_user/.gemini/con
 if HOME="$conflict_user" CODEX_HOME="$conflict_codex" sh "$archive/install.sh" --with-hooks; then exit 1; fi
 test "$(cat "$conflict_user/.agents/skills/codemode/SKILL.md")" = 'my own skill'
 test ! -e "$conflict_user/.agents/skills/codemode/codemode"
+# Same-name skills the user owns stay in place for both agents and do not fail the install.
+skill_user="$scratch/skill-owner"
+mkdir -p "$skill_user/.agents/skills/ein-setup" "$skill_user/.claude/skills/ein-setup"
+printf '%s\n' 'my own setup' > "$skill_user/.agents/skills/ein-setup/SKILL.md"
+cp "$skill_user/.agents/skills/ein-setup/SKILL.md" "$skill_user/.claude/skills/ein-setup/"
+ln -s "$scratch/elsewhere" "$skill_user/.claude/skills/ein-install"
+for attempt in first repeat; do
+  HOME="$skill_user" sh "$archive/install.sh" > skill-owner-output 2>&1 || { echo "$attempt" >&2; cat skill-owner-output >&2; exit 1; }
+done
+for dir in .agents .claude; do
+  test "$(cat "$skill_user/$dir/skills/ein-setup/SKILL.md")" = 'my own setup'
+  test ! -e "$skill_user/$dir/skills/ein-setup/ein-setup"
+done
+test "$(readlink "$skill_user/.claude/skills/ein-install")" = "$scratch/elsewhere"
+test "$(readlink "$skill_user/.agents/skills/ein-install")" = "$EIN_HOME/skills/ein-install"
+# Claude Code found only on PATH gets the skills as well.
+path_user="$scratch/claude-on-path"
+mkdir -p "$path_user" claude-cli
+printf '#!/bin/sh\nexit 1\n' > claude-cli/claude
+chmod +x claude-cli/claude
+HOME="$path_user" PATH="$scratch/claude-cli:$PATH" sh "$archive/install.sh" > /dev/null
+for name in ein-install ein-setup; do
+  test "$(readlink "$path_user/.claude/skills/$name")" = "$EIN_HOME/skills/$name"
+done
 cmp "$conflict_codex/hooks.json" codex-before.json
 (cd folder-1 && ein memory search --query PORT) > same-project.json
 grep -q 'm-local-port' same-project.json
@@ -208,7 +262,30 @@ grep -q 'm-local-port' same-project.json
 if grep -q 'm-local-port' other-project.json; then exit 1; fi
 printf 'local edits\n' >> "$EIN_HOME/adapters/codex/hooks.example.json"
 sh "$archive/install.sh"
-grep -q 'local edits' "$EIN_HOME"/backups/*/adapters/codex/hooks.example.json
+set -- "$EIN_HOME"/backups/*
+test "$#" = 1
+first_backup=$1
+grep -qx 'local edits' "$first_backup/adapters/codex/hooks.example.json"
+cmp "$archive/adapters/codex/hooks.example.json" "$EIN_HOME/adapters/codex/hooks.example.json"
+
+# A second successful update must retain its own replaced files, not the first update's.
+mkdir "$EIN_HOME/backups/USER1234"
+cp -R "$first_backup" "$scratch/outside-backup"
+ln -s "$scratch/outside-backup" "$EIN_HOME/backups/LINK1234"
+printf 'newest local edits\n' >> "$EIN_HOME/adapters/codex/hooks.example.json"
+sh "$archive/install.sh"
+test -L "$EIN_HOME/backups/LINK1234"
+grep -qx 'local edits' "$scratch/outside-backup/adapters/codex/hooks.example.json"
+rmdir "$EIN_HOME/backups/USER1234"
+rm "$EIN_HOME/backups/LINK1234"
+set -- "$EIN_HOME"/backups/*
+if [ "$#" != 1 ]; then
+  printf 'Expected one backup after two successful updates; found %s.\n' "$#" >&2
+  exit 1
+fi
+newest_backup=$1
+test "$newest_backup" != "$first_backup"
+grep -qx 'newest local edits' "$newest_backup/adapters/codex/hooks.example.json"
 cmp "$archive/adapters/codex/hooks.example.json" "$EIN_HOME/adapters/codex/hooks.example.json"
 # Force a failed rename after the executable has already been upgraded.
 printf '#!/bin/sh\necho previous-version\n' > previous-ein
@@ -230,9 +307,10 @@ cmp previous-tag "$EIN_HOME/release-tag"
 cmp previous-ein "$EIN_HOME/bin/ein"
 grep -q 'modified hook' "$EIN_HOME/adapters/codex/hooks.example.json"
 grep -qx prior-voice-release "$EIN_HOME/$voice/VALIDATION.md"
+grep -qx 'newest local edits' "$newest_backup/adapters/codex/hooks.example.json"
 cmp personal-voice.json "$voice_config"
 test ! -e "$EIN_HOME/.install.lock"
 printf 'tamper test\n' >> "$archive/release-tag"
 if EIN_HOME="$scratch/rejected" sh "$archive/install.sh"; then exit 1; fi
 test ! -e "$scratch/rejected"
-printf '%s\n' 'PASS: install, legacy voice upgrade with pending/declined decisions, optional voice failure recovery, voice plugin and examples, standalone voice preview, personal voice config preservation, memory initialization, compiled setup, optional idempotent host hooks, project visibility, reinstall, backup, failed-upgrade rollback and integrity check.'
+printf '%s\n' 'PASS: install, concurrent install lock, legacy voice upgrade with pending/declined decisions, optional voice failure recovery, voice plugin and examples, standalone voice preview, personal voice config preservation, memory initialization, compiled setup, optional idempotent host hooks, project visibility, reinstall, backup, failed-upgrade rollback and integrity check.'

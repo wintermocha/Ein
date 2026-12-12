@@ -20,11 +20,12 @@ import (
 )
 
 const (
-	codexFrameLimit = 256 * 1024
-	codexRunLimit   = 2 * 1024 * 1024
-	codexToolLimit  = 128 * 1024
-	codexCallLimit  = 12
-	codexRunTime    = 60 * time.Second
+	codexReaderNamespace = "ein_sniffer"
+	codexFrameLimit      = 256 * 1024
+	codexRunLimit        = 2 * 1024 * 1024
+	codexToolLimit       = 128 * 1024
+	codexCallLimit       = 12
+	codexRunTime         = 60 * time.Second
 )
 
 // These are capability restrictions, never approval or sandbox bypasses.
@@ -401,12 +402,20 @@ func (s *codexSession) ensureStarted(ctx context.Context) error {
 	for _, feature := range codexMemoryDisabled {
 		config["features."+feature] = false
 	}
+	// Luna's model-level code_mode_only would otherwise hide the dynamic readers.
+	// Expose only this namespace directly, keeping Code Mode itself disabled.
+	config["features.code_mode"] = map[string]any{
+		"enabled": false, "direct_only_tool_namespaces": []string{codexReaderNamespace},
+	}
 	id, err = s.sendRequest(ctx, "thread/start", map[string]any{
 		"model": Model("codex"), "modelProvider": "openai", "serviceTier": "fast",
 		"allowProviderModelFallback": false, "cwd": s.cwd,
 		"approvalPolicy": "never", "sandbox": "read-only", "environments": []any{},
 		"ephemeral": true, "developerInstructions": SystemPrompt,
-		"dynamicTools": tools, "config": config,
+		"dynamicTools": []map[string]any{{
+			"type": "namespace", "name": codexReaderNamespace,
+			"description": "Read-only project memory", "tools": tools,
+		}}, "config": config,
 	})
 	if err != nil {
 		return err
@@ -433,7 +442,9 @@ func (s *codexSession) ensureStarted(ctx context.Context) error {
 	if json.Unmarshal(raw, &effective) != nil || effective.Thread.ID == "" {
 		return errors.New("Codex thread/start response is not recognized")
 	}
-	if effective.Model != Model("codex") || effective.ModelProvider != "openai" || effective.ReasoningEffort != "low" || effective.ServiceTier != "fast" {
+	// Codex 0.174 reports the Fast tier under its wire name, priority.
+	fast := effective.ServiceTier == "fast" || effective.ServiceTier == "priority"
+	if effective.Model != Model("codex") || effective.ModelProvider != "openai" || effective.ReasoningEffort != "low" || !fast {
 		return errors.New("Codex did not confirm GPT-6 Luna, reasoning low and Fast; check the installed CLI and account model access")
 	}
 	if effective.ApprovalPolicy != "never" || effective.Sandbox.Type != "readOnly" || effective.Sandbox.NetworkAccess {
@@ -615,8 +626,8 @@ func (s *codexSession) awaitResponse(ctx context.Context, id string, buffered *[
 	}
 }
 
-func codexAllowedTool(name string) bool {
-	return name == "memory_search" || name == "memory_read" || name == "memory_context"
+func codexAllowedTool(namespace, name string) bool {
+	return namespace == codexReaderNamespace && (name == "memory_search" || name == "memory_read" || name == "memory_context")
 }
 
 func (s *codexSession) callTool(ctx context.Context, event codexRPC, handler ToolHandler) error {
@@ -625,7 +636,7 @@ func (s *codexSession) callTool(ctx context.Context, event codexRPC, handler Too
 		Namespace string          `json:"namespace"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
-	if json.Unmarshal(event.Params, &call) != nil || !codexAllowedTool(call.Tool) || call.Namespace != "" {
+	if json.Unmarshal(event.Params, &call) != nil || !codexAllowedTool(call.Namespace, call.Tool) {
 		_ = s.toolFailure(ctx, event.ID, "only memory_search, memory_read and memory_context are permitted")
 		return errors.New("Codex attempted a non-reader memory tool")
 	}
@@ -696,7 +707,7 @@ func codexInspectItem(raw json.RawMessage) (string, error) {
 	case "userMessage", "reasoning", "contextCompaction":
 		return "", nil
 	case "dynamicToolCall":
-		if codexAllowedTool(item.Tool) && item.Namespace == "" {
+		if codexAllowedTool(item.Namespace, item.Tool) {
 			return "", nil
 		}
 	}

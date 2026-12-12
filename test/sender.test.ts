@@ -226,7 +226,7 @@ test("a crash between Slack receipt and local commit resumes with one read and n
   try {
     const store = new DeliveryStore(db);
     const fakeToken = ["xoxp", "fixture", "credential"].join("-");
-    store.queueDelivery(reply.id, "conv", reply.channel, reply.threadTs, `Summary ${fakeToken} Bearer fixture-secret`);
+    store.queueDelivery(reply.id, "conv", reply.channel, reply.threadTs, `Summary ${fakeToken} Bearer fixture-secret password=hunterfake\npassword: true\nconst token = readToken();\nconst secret: string = "hunter2";\nconst password: string;`);
     const methods: string[] = [];
     const bodies: string[] = [];
     let metadata: unknown;
@@ -251,7 +251,7 @@ test("a crash between Slack receipt and local commit resumes with one read and n
     expect(await deliverNext({ ...f.options, queue: restarted })).toBe(true);
     expect(await deliverNext({ ...f.options, queue: restarted })).toBe(false);
     expect(methods).toEqual(["POST", "GET"]);
-    expect(bodies).toEqual(["Summary [REDACTED] Bearer [REDACTED]"]);
+    expect(bodies).toEqual(["Summary [REDACTED] Bearer [REDACTED] password=[REDACTED]\npassword: [REDACTED]\nconst token = readToken();\nconst secret: string = \"[REDACTED]\";\nconst password: string;"]);
     expect(db.query("SELECT status, slackTs FROM slack_deliveries").get()).toEqual({ status: "sent", slackTs: posted });
   } finally {
     db.close();

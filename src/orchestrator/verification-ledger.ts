@@ -6,7 +6,9 @@ import { mainSession, type MainSession, type Runner } from "../config";
 import { redactCredentials } from "../redaction";
 import type { ProgressTransition } from "../slack/progress-store";
 import type { CheckEvidence } from "./task-checks";
+import { hostBootId } from "./host-boot-id";
 import { storedTaskSpec, type TaskSpec } from "./task-spec";
+import { waitForGroupExit } from "./worker-process";
 
 type Row = {
   id: string; receipt: string; spec: string; cwd: string; runner: Runner; attempt: number; feedback: string;
@@ -18,6 +20,19 @@ export type VerificationEvidence = {
   checks: CheckEvidence[];
   skipped?: { command: string[]; reason: string }[];
   verifier?: { runner: Runner; model: string | null; decision: string; findings: { criterion: number; met: boolean; evidence: string }[] };
+};
+
+export const restartNotice = "수신기가 재시작됐습니다. 중단된 작업의 산출물을 확인하세요.";
+
+/** A running task whose worker group may still be alive after the previous receiver stopped. */
+export type InterruptedWorker = { readonly id: string; readonly attempt: number; readonly processGroup: number };
+
+export type InterruptedEvents = {
+  /** A task was handed over. */
+  changed(): void;
+  /** A task stays held; the notice is for the operator. */
+  held(notice: string): void;
+  failed(error: unknown): void;
 };
 
 /** Commits each verification decision together with its owner's delivery or review transition. */
@@ -34,9 +49,42 @@ export abstract class VerificationLedger {
       task TEXT NOT NULL, attempt INTEGER NOT NULL, outcome TEXT NOT NULL, evidence TEXT, feedback TEXT,
       PRIMARY KEY (task, attempt)
     );`);
-    if (!db.query<{ name: string }, []>("PRAGMA table_info(verified_tasks)").all().some(column => column.name === "mainSession")) {
-      db.exec("ALTER TABLE verified_tasks ADD COLUMN mainSession TEXT");
+    const columns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(verified_tasks)").all().map(column => column.name));
+    for (const [name, type] of Object.entries({
+      mainSession: "TEXT", processGroup: "INTEGER", processGroupBootId: "TEXT", groupCleanup: "TEXT",
+    })) {
+      if (!columns.has(name)) db.exec(`ALTER TABLE verified_tasks ADD COLUMN ${name} ${type}`);
     }
+  }
+
+  /** Records the live worker group so a restart can confirm it is gone before handing the task over. */
+  setProcessGroup(id: string, pgid: number | null): void {
+    this.db.query("UPDATE verified_tasks SET processGroup = ?, processGroupBootId = ?, groupCleanup = ? WHERE session = ? AND id = ?")
+      .run(pgid, pgid === null ? null : hostBootId(), pgid === null ? "exited" : null, this.session, id);
+  }
+
+  /** Marks every recorded group unverified. A reboot ended the old ones, so only same or unknown boots need a probe. */
+  protected recoverProcessGroups(): void {
+    const bootId = hostBootId();
+    this.db.transaction(() => {
+      const groups = this.db.query<{id: string; processGroup: number; processGroupBootId: string | null}, [string]>(`UPDATE verified_tasks
+        SET groupCleanup = 'unverified' WHERE session = ? AND processGroup IS NOT NULL
+        RETURNING id, processGroup, processGroupBootId`).all(this.session);
+      for (const group of groups) {
+        // A PGID can identify an unrelated group after a reboot. Unknown boots still require an exit probe.
+        if (bootId && group.processGroupBootId && group.processGroupBootId !== bootId) {
+          this.confirmGroupExit(group.id, group.processGroup);
+        }
+      }
+    })();
+  }
+
+  /** Clears an unverified group whose exit was confirmed; returns the task's phase when this call cleared it. */
+  confirmGroupExit(id: string, pgid: number): { phase: string; receipt: string } | undefined {
+    return this.db.query<{phase: string; receipt: string}, [string, string, number]>(`UPDATE verified_tasks
+      SET processGroup = NULL, processGroupBootId = NULL, groupCleanup = 'exited'
+      WHERE session = ? AND id = ? AND processGroup = ? AND groupCleanup = 'unverified' RETURNING phase, receipt`)
+      .get(this.session, id, pgid) ?? undefined;
   }
 
   protected insert(task: Pick<Row, "id" | "receipt" | "spec" | "cwd" | "runner">, main?: MainSession) {
@@ -140,11 +188,51 @@ export abstract class VerificationLedger {
     })();
   }
 
-  recover(enabled: boolean) {
-    const tasks = this.db.query<{id: string; attempt: number}, [string, number]>(
-      `SELECT id, attempt FROM verified_tasks WHERE session = ? AND (phase = 'running' OR (phase = 'pending' AND ? = 0))`)
-      .all(this.session, Number(enabled));
-    for (const task of tasks) this.escalate(task.id, task.attempt,
-      enabled ? "수신기가 재시작됐습니다. 중단된 작업의 산출물을 확인하세요." : "설정에서 Task Verification이 꺼졌습니다.");
+  /**
+   * Escalates interrupted tasks, except running ones whose recorded group may still run: those are returned for
+   * `superviseInterrupted`. Call after `recoverProcessGroups`, which already released groups of an earlier boot.
+   */
+  recover(enabled: boolean): InterruptedWorker[] {
+    return this.db.transaction(() => {
+      const interrupted = this.db.query<InterruptedWorker, [string]>(`SELECT id, attempt, processGroup FROM verified_tasks
+        WHERE session = ? AND phase = 'running' AND processGroup IS NOT NULL`).all(this.session);
+      const deferred = new Set(interrupted.map(task => task.id));
+      const tasks = this.db.query<{id: string; attempt: number}, [string, number]>(
+        `SELECT id, attempt FROM verified_tasks WHERE session = ? AND (phase = 'running' OR (phase = 'pending' AND ? = 0))`)
+        .all(this.session, Number(enabled));
+      for (const task of tasks) {
+        if (!deferred.has(task.id)) this.escalate(task.id, task.attempt, enabled ? restartNotice : "설정에서 Task Verification이 꺼졌습니다.");
+      }
+      return interrupted;
+    })();
+  }
+
+  /**
+   * Hands an interrupted task to the main session once its saved group is gone. The guard kills the group when
+   * the receiver dies, but asynchronously, so a fast restart can arrive first. The saved PGID is only probed,
+   * never signalled. False keeps the task held. A stop rejects with the abort reason and leaves the task untouched
+   * for the next start, even when the in-flight probe observed the exit after the stop.
+   */
+  async handOverInterrupted(task: InterruptedWorker, signal: AbortSignal): Promise<boolean> {
+    if (!await waitForGroupExit(task.processGroup, 5000, signal)) return false;
+    signal.throwIfAborted();
+    this.db.transaction(() => {
+      this.confirmGroupExit(task.id, task.processGroup);
+      this.escalate(task.id, task.attempt, restartNotice);
+    })();
+    return true;
+  }
+
+  /**
+   * Confirms every interrupted task in the background; settles once each is handed over, reported held, or stopped.
+   * Never rejects. Receivers must await it before closing the database.
+   */
+  superviseInterrupted(tasks: readonly InterruptedWorker[], signal: AbortSignal, events: InterruptedEvents): Promise<void> {
+    return Promise.all(tasks.map(task => this.handOverInterrupted(task, signal).then(confirmed => {
+      if (confirmed) events.changed();
+      else events.held(`작업 ${task.id}의 이전 워커 프로세스 그룹 종료를 확인하지 못해 메인 세션 이관을 보류합니다. 그룹이 종료된 뒤 수신기를 다시 시작하세요.`);
+    }, (error: unknown) => {
+      if (!signal.aborted) events.failed(error);
+    }))).then(() => {});
   }
 }

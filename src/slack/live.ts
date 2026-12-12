@@ -13,6 +13,8 @@ import { runSender } from "./sender";
 import type { AttachedTarget } from "./session";
 import { processSlackVoice } from "./voice-worker";
 
+const dayMs = 24 * 60 * 60 * 1000;
+
 // One operator diagnostic per sustained outage. stdout belongs to the lead.
 class Outage {
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -77,7 +79,8 @@ export async function listen(config: Config, controller: AbortController, mode: 
   const { appToken, botToken } = credentials(config);
   const { signal } = controller;
   const state = new ReceiverState(config.stateFile, config.team, config.botUser, typeof mode === "string" ? mode :
-    { session: JSON.stringify([config.ownerUser, process.cwd(), mode.id]) }, config.blockedUsers);
+    { session: JSON.stringify([config.ownerUser, process.cwd(), mode.id]) }, config.blockedUsers,
+    mode === "listen" ? undefined : { ownerUser: config.ownerUser, hooks: config.hooks, signal });
   const bookmarkLifetime = new AbortController();
   const bookmarkSignal = AbortSignal.any([signal, bookmarkLifetime.signal]);
   let bookmarkWork: Promise<void> | undefined;
@@ -104,6 +107,17 @@ export async function listen(config: Config, controller: AbortController, mode: 
   let orchestration: Orchestration | undefined;
   let attached: Awaited<ReturnType<typeof import("./session").serveAttached>> | undefined;
   let failure: SetupError | undefined;
+  let nextPrune = 0;
+  function maintainHistory() {
+    const now = Date.now();
+    if (now < nextPrune) return;
+    nextPrune = now + dayMs;
+    try { state.pruneHistory(now - (config.retentionDays ?? 30) * dayMs); }
+    catch (error) {
+      if (!(error instanceof Error && "code" in error && typeof error.code === "string" && error.code.startsWith("SQLITE_"))) throw error;
+      console.error("Ein: 이전 SQLite 이력을 정리하지 못했습니다. 다음 정리 주기에 다시 시도합니다.");
+    }
+  }
   function failLocal(cause?: unknown) {
     failure ??= new PublicSetupError(mode === "listen"
       ? "수신 기록을 저장하거나 출력할 수 없습니다. 상태 파일 권한과 출력 파이프를 확인하세요."
@@ -143,6 +157,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
     return tracked;
   }
   const now = () => (Date.now() / 1000).toFixed(6);
+  const unreadable = new Set<string>();
   const checkpoints = new Checkpoints({
     read: () => state.recoveryCursor(),
     save: ts => state.setRecoveryCursor(ts),
@@ -157,7 +172,9 @@ export async function listen(config: Config, controller: AbortController, mode: 
       const affected = new Map<string, { channel: string; threadTs: string }>();
       const options = {
         botToken, channels, threads: state.threads(), window, signal: gapSignal,
-        onEvent: receive, onIssue: (reason: string) => history.fail(reason),
+        onEvent: receive, onIssue: (reason: string) => history.fail(reason), unreadable,
+        onUnreadable: (diagnostic: string) => console.error(
+          `Ein: ${diagnostic}. 이 채널은 연결 공백 복구에서 건너뜁니다. 봇의 채널 참여와 읽기 권한을 확인하세요.`),
       };
       const historyComplete = await recover({ ...options, onEvent: event => {
         const tracked = receive(event);
@@ -175,6 +192,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
   try {
     if (mode === "listen") state.drain(writeRecord);
     await verifyIdentity(config, botToken, signal);
+    if (!signal.aborted) maintainHistory();
     // Orchestrate and attached modes run their own sender. listen still owes voice-failure notices, and only those.
     if (mode === "listen") {
       sender = runSender({ queue: state.voiceNotices, botUser: config.botUser, botToken,
@@ -214,7 +232,7 @@ export async function listen(config: Config, controller: AbortController, mode: 
         deliverReady();
       },
       onDisconnected: () => checkpoints.disconnected(),
-      onHealthy: () => { connection.clear(); checkpoints.tick(); },
+      onHealthy: () => { connection.clear(); checkpoints.tick(); maintainHistory(); },
       onIssue: reason => connection.fail(reason),
     });
   } finally {

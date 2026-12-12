@@ -22,6 +22,8 @@ type Options = {
   readonly pollMs?: number;
   readonly probeMs?: number;
   readonly blockedWarningMs?: number;
+  /** Clock that measures how long a session has stayed blocked. */
+  readonly now?: () => number;
   readonly onIssue?: (message: string) => void;
   readonly readThread?: (window: ThreadWindow, signal: AbortSignal) => Promise<readonly ThreadMessage[]>;
 };
@@ -88,7 +90,7 @@ function makePrompt(request: TurnRequest, resultFile: string, thread: readonly T
     ] : []),
     ...(request.verification === "plan" || request.verification === "delegate" ? [
       "Delegate project work through the assign result using an allowed project ID. To switch projects, ask the owner to reply with project:<id> alone or offer single-choice options labeled project:<id>. The worker runs separately. Put relevant thread context, clarifications and corrections into a self-contained goal.",
-      'Specify checks (an array of {"path":"relative file","contains":"optional literal"}) and/or criteria (an array of independently verifiable requirements). Include at least one. Set mode to "write" for file changes or "read" (default) for inspection. Include memoryQuery with criteria when project memory is needed. If you know your current model ID, include it as mainModel alongside task in the assign result.',
+      'Specify checks (an array of {"path":"relative file","contains":"optional literal"}) and/or criteria (an array of independently verifiable requirements). Include at least one. Write each criterion as one requirement that names the evidence to inspect (a file or part of the reply) and the observable condition that passes it, and put anything a file can confirm in checks instead. Optionally bound the work with scope and outOfScope (string arrays), undecided (string array of decisions the worker must leave to the owner) and stopWhen (string); scope, outOfScope and undecided require criteria. Set mode to "write" for file changes or "read" (default) for inspection. Include memoryQuery with criteria when project memory is needed. If you know your current model ID, include it as mainModel alongside task in the assign result.',
     ] : []),
     ...(request.verification === "review" ? [
       "Task Verification escalated this assignment. Review the failure and any artifact reference in EIN_INPUT.context. Ask the owner if a decision is needed or explain the outcome. Report unfinished work accurately.",
@@ -112,6 +114,7 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
   const pollMs = options.pollMs ?? 300;
   const probeMs = options.probeMs ?? 60_000;
   const blockedWarningMs = options.blockedWarningMs ?? 10 * 60_000;
+  const now = options.now ?? Date.now;
   return async (request, signal, onUpdate, onThreadUnavailable) => {
     signal.throwIfAborted();
     const files = turnFiles(privateRoot, request);
@@ -177,7 +180,7 @@ export function createRunTurn(runtime: Runtime, privateRoot: string, options: Op
       }
       // A worker may finish during the status lookup. Consume its result before acting on the observation.
       if (observed === "gone") throw acknowledged ? new SessionLostError() : new DeliveryAmbiguousError();
-      if (observed && options.onIssue && files.blockedNotice(observed, blockedWarningMs)) {
+      if (observed && options.onIssue && files.blockedNotice(observed, blockedWarningMs, now())) {
         options.onIssue(`Job ${request.jobId} (${session.runner}) has remained blocked or in error. Check its reserved pane.`);
       }
       observed = undefined;

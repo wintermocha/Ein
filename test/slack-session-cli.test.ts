@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
@@ -11,8 +11,10 @@ import { ReceiverState } from "../src/state";
 import { taskSpec } from "../src/orchestrator/task-spec";
 import { deliverNext } from "../src/slack/sender";
 
-import { cli, readTurn, sessionFixture, wire } from "./fixtures/attached-session";
+import { cli, readTurn, sessionFixture, sessionTestMs, settled, stallGuardMs, wire } from "./fixtures/attached-session";
 import { installFixtureGit } from "./fixtures/git";
+
+setDefaultTimeout(sessionTestMs);
 
 function seedHeldReview(folder: string) {
   const session = JSON.stringify(["UOWNER", folder, "session:lead"]);
@@ -39,18 +41,18 @@ function seedHeldReview(folder: string) {
   } finally { state.close(); }
 }
 
-test("offline slack recheck confirms only the selected session and defers review inheritance until that session returns", () => {
+test("offline slack recheck confirms only the selected session and defers review inheritance until that session returns", async () => {
   const { folder, configFile } = sessionFixture();
   try {
     const { session, stateFile, receipt, original } = seedHeldReview(folder);
-    const recheck = (name: string) => Bun.spawnSync([process.execPath, "--no-env-file", "--preload", wire, cli, "slack", "recheck"], {
+    const recheck = (name: string) => settled(Bun.spawn([process.execPath, "--no-env-file", "--preload", wire, cli, "slack", "recheck"], {
       cwd: folder, env: { HOME: folder, EIN_CONFIG: configFile, EIN_AGENT_SESSION: name, EIN_BOT_TOKEN: "xoxb-test",
-        EIN_SNIFFER_DELEGATION: "none", FIXTURE: folder }, timeout: 4000,
-    });
-    expect(recheck("other").stdout.toString()).toContain("재확인할 질문이 없습니다");
-    const result = recheck("lead");
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-    expect(result.stdout.toString()).toContain("게시 확인 1건");
+        EIN_SNIFFER_DELEGATION: "none", FIXTURE: folder }, stdout: "pipe", stderr: "pipe", timeout: stallGuardMs, killSignal: "SIGKILL",
+    }));
+    expect((await recheck("other")).out).toContain("재확인할 질문이 없습니다");
+    const result = await recheck("lead");
+    expect(result.code, result.err).toBe(0);
+    expect(result.out).toContain("게시 확인 1건");
     const state = new ReceiverState(stateFile, "TTEST", "UBOT", { session });
     try {
       expect(state.inbox!.claim(true)).toBeUndefined();
@@ -67,9 +69,9 @@ async function recheckOver(peer: { apiUrl: string; caFile: string }, folder: str
     join(import.meta.dir, "fixtures/sdk-slack-redirect.ts"), cli, "slack", "recheck"], {
     cwd: folder, env: { HOME: folder, PATH: folder, EIN_CONFIG: configFile, EIN_AGENT_SESSION: name,
       EIN_BOT_TOKEN: "xoxb-test", EIN_TEST_SLACK_API: peer.apiUrl, NODE_EXTRA_CA_CERTS: peer.caFile },
-    stdout: "pipe", stderr: "pipe", timeout: 4000,
+    stdout: "pipe", stderr: "pipe", timeout: stallGuardMs, killSignal: "SIGKILL",
   });
-  const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  const { code, out, err } = await settled(child);
   expect(code, err).toBe(0);
   return out;
 }
@@ -206,6 +208,12 @@ test("slack delegate names the specification byte limit before contacting the se
     const incomplete = await delegate({ goal: "Check" });
     expect(incomplete.code).toBe(1);
     expect(incomplete.err).toContain("checks 또는 criteria");
+    const unbounded = await delegate({ goal: "Check", criteria: ["Reviewed"], scope: [], stopWhen: "" });
+    expect(unbounded.code).toBe(1);
+    expect(unbounded.err).toContain("확인할 항목: scope, stopWhen");
+    const unreviewed = await delegate({ goal: "Check", checks: [{ path: "README.md" }], scope: ["docs/"] });
+    expect(unreviewed.code).toBe(1);
+    expect(unreviewed.err).toContain("확인할 항목: criteria");
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
@@ -229,7 +237,7 @@ test("slack recheck on a running connection resumes a held review and the final 
     await receiver?.child.exited;
     rmSync(folder, { recursive: true, force: true });
   }
-}, 16000);
+});
 
 test("slack ask posts an O/X question, accepts the owner's click and returns a fresh reply receipt", async () => {
   const { folder, connect, success } = sessionFixture("Choose a target", { FIXTURE_MANUAL_EVENTS: "1" });
@@ -258,7 +266,7 @@ test("slack ask posts an O/X question, accepts the owner's click and returns a f
     await receiver.child.exited;
     rmSync(folder, { recursive: true, force: true });
   }
-}, 16000);
+});
 
 test("an attached lead recovers a Slack turn and delegates a follow-up in the same thread only while enabled", async () => {
   const { folder, bin, run, success, connect } = sessionFixture();
@@ -331,7 +339,7 @@ console.log(JSON.stringify({ type: "turn.completed" }));
     await receiver?.child.exited;
     rmSync(folder, { recursive: true, force: true });
   }
-}, 24000);
+});
 
 test.each(["checks", "default verifier", "configured verifier", "Claude main", "OMO main", "detected Claude"])("delegate frees the lead and delivers after rework: %s", async mode => {
   const detected = mode === "detected Claude";
@@ -413,7 +421,7 @@ test.each(["checks", "default verifier", "configured verifier", "Claude main", "
     await receiver.child.exited;
     rmSync(folder, { recursive: true, force: true });
   }
-}, 20000);
+});
 
 const exportQuestion = "1. 무료 미리보기  2. 12크레딧으로 내보내기\n비용 없이 확인할 수 있는 1번을 추천합니다. 어느 쪽으로 진행할까요?";
 const approvalRequest = JSON.stringify({ kind: "ask", question: exportQuestion });
@@ -463,7 +471,7 @@ console.log(JSON.stringify({ type: "turn.completed" }));
     await receiver.child.exited;
     rmSync(folder, { recursive: true, force: true });
   }
-}, 16000);
+});
 
 test("invalid verifier verdict retries verification alone and returns the issue to the lead", async () => {
   const { folder, bin, success, connect, configFile } = sessionFixture();
@@ -500,7 +508,7 @@ test("invalid verifier verdict retries verification alone and returns the issue 
     await receiver.child.exited;
     rmSync(folder, { recursive: true, force: true });
   }
-}, 16000);
+});
 
 test("an attached pane receives only the local read command and cannot reopen a completed Slack turn", async () => {
   const text = "<@UBOT> triage PANE_PRIVATE_6231\nReview the notes first.";
@@ -522,9 +530,9 @@ test("an attached pane receives only the local read command and cannot reopen a 
     const command = notice.match(/(\/usr\/bin\/env .+? slack read ([\w-]+))\b/u);
     if (!command?.[1] || !command[2]) throw new Error("Pane did not receive a runnable read command");
     const reader = Bun.spawn(["/bin/sh", "-c", command[1]], {
-      cwd: folder, env: { HOME: folder, PATH: bin }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 4000,
+      cwd: folder, env: { HOME: folder, PATH: bin }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: stallGuardMs, killSignal: "SIGKILL",
     });
-    const [code, out, err] = await Promise.all([reader.exited, new Response(reader.stdout).text(), new Response(reader.stderr).text()]);
+    const { code, out, err } = await settled(reader);
     expect(code, err).toBe(0);
     const turn = readTurn(out);
     expect(turn).toEqual({ receipt: command[2], channel: "CPROJECT", thread: "1810000000.000001", message: text });
@@ -541,4 +549,4 @@ test("an attached pane receives only the local read command and cannot reopen a 
     await herdr.stop(true);
     rmSync(folder, { recursive: true, force: true });
   }
-}, 16000);
+});

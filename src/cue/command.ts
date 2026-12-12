@@ -1,10 +1,10 @@
-import { main } from "./voice";
+import { main, type DesktopPreview } from "./voice";
 import { cueInvocation } from "../cli-invocation";
 import { SetupError } from "../config";
 import { checkShortcutActivation, configureVoice } from "./activation";
 import { addVoiceHomebrewPath } from "./dependencies";
 
-export async function cueCommand(args: string[]) {
+export async function cueCommand(args: string[], desktop?: DesktopPreview) {
   try {
     addVoiceHomebrewPath();
     const [action] = args;
@@ -14,7 +14,7 @@ export async function cueCommand(args: string[]) {
       return;
     }
     if (action === "record" && args.includes("--active-pane")) await checkShortcutActivation();
-    await main(args, cueInvocation);
+    await main(args, cueInvocation, desktop);
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
       console.error(error.message);

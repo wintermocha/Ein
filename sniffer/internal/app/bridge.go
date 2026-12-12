@@ -92,6 +92,10 @@ func (a app) bridge(args []string) error {
 			return errors.New("writer requires the current main Claude session binding")
 		}
 		value, err = a.mcpCall(binding, in.Name, in.Arguments)
+		// The writer can fix its own note; other failures stay on stderr only.
+		if invalid := (writeInputError{}); errors.As(err, &invalid) {
+			value, err = map[string]string{"status": "invalid", "reason": invalid.Error()}, nil
+		}
 	case "handoff":
 		value = map[string]string{"notice": worker.HandoffNotice(c.Handoff, worker.ContextUsage{Tokens: in.ContextTokens, Percent: in.ContextPercent, CostUSD: in.CostUSD})}
 	default:

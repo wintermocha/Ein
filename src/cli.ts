@@ -30,7 +30,7 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} slack task status|cancel|pause|resume ID
   ${einCommand} orchestration enable [codex|claude|omo] | disable | status
   ${einCommand} task [--worktree] [--runner codex|claude|omo] [--model ID] [--effort LEVEL] [--] [TEXT]
-  ${einCommand} task clean [ID [--force]]
+  ${einCommand} task clean [ID [--force | --confirm-ended]]
   ${einCommand} orchestrate
   ${einCommand} service install|uninstall|status|restart|logs
   ${einCommand} project connect [--id ID] [--runner codex|claude|omo] [--channel CHANNEL_ID] [--yes]

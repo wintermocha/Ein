@@ -5,18 +5,43 @@ import { startPeerTLS, waitFor } from "./fixtures/sdk-peer";
 const setup = {
   appId: "AEIN", team: "TTEST", botUser: "UBOT", appToken: "xapp-fixture", code: "ein-0123456789",
 };
-const dm = { type: "message", channel_type: "im", channel: "DROOM", user: "WOWNER", text: setup.code };
+const dm = {
+  type: "message", channel_type: "im", channel: "DROOM", user: "WOWNER", text: setup.code, ts: "1700000000.000100",
+};
 const installation = { team_id: setup.team, user_id: setup.botUser, is_bot: true };
 const callback = {
   type: "event_callback", team_id: setup.team, api_app_id: setup.appId, authorizations: [installation], event: dm,
 };
-function runSocket(peer: ReturnType<typeof startPeerTLS>, stop: "abort" | "deadline" | "match" = "match") {
+function runSocket(
+  peer: ReturnType<typeof startPeerTLS>,
+  stop: "abort" | "deadline" | "match" | "ack-deadline" | "ack-retry" = "match",
+) {
   return Bun.spawn([process.execPath, "--no-env-file", "--preload", "./test/fixtures/sdk-slack-redirect.ts", "-e",
-    `import { waitForSetupDm } from "./src/setup/slack";
+    `import { subscribe } from "node:diagnostics_channel";
+    import { waitForSetupDm } from "./src/setup/slack";
     const stop = new AbortController();
+    const deadline = new AbortController();
     if (${stop === "deadline"}) {
       const timeout = AbortSignal.timeout.bind(AbortSignal);
       AbortSignal.timeout = ms => timeout(ms === 300_000 ? 300 : ms);
+    }
+    if (${stop === "ack-deadline"}) {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = ms => ms === 300_000 ? deadline.signal : timeout(ms);
+    }
+    if (${stop === "ack-deadline" || stop === "ack-retry"}) {
+      // Fail one send at the loopback WebSocket boundary; let the real SDK reject its ACK.
+      subscribe("undici:websocket:open", ({ websocket }) => {
+        if (new URL(websocket.url).origin !== ${JSON.stringify(new URL(peer.apiUrl).origin.replace("https:", "wss:"))}) return;
+        const send = websocket.send;
+        websocket.send = function (data) {
+          if (JSON.parse(data).envelope_id === "first") {
+            if (${stop === "ack-deadline"}) queueMicrotask(() => deadline.abort());
+            throw Error("Fixture ACK send failure");
+          }
+          return send.call(this, data);
+        };
+      });
     }
     try {
       console.log(JSON.stringify(await waitForSetupDm({
@@ -48,6 +73,54 @@ test("only an exact human top-level DM from the selected installation completes 
     expect(await child.exited).toBe(0);
     expect(await new Response(child.stdout).json()).toEqual({ ownerUser: "WOWNER", ownerDm: "DROOM" });
     expect(peer.acks.map(a => a.id)).toContain("owner");
+  } finally {
+    child.kill();
+    await peer.stop();
+  }
+}, 15_000);
+
+test("a failed code DM acknowledgment completes only when its redelivery is acknowledged", async () => {
+  const probeAck = Promise.withResolvers<"probe">();
+  const peer = startPeerTLS({
+    onAck(id, connection) {
+      // A separate round trip proves the intake stayed open after the second DM's ACK.
+      if (id === "second") peer.send(connection, {
+        type: "events_api", envelope_id: "probe", payload: { ...callback, event: { ...dm, text: "other" } },
+      });
+      if (id === "probe") probeAck.resolve(id);
+    },
+  });
+  const child = runSocket(peer, "ack-retry");
+  try {
+    await waitFor(() => peer.connections === 1, "first setup connection");
+    peer.send(1, { type: "events_api", envelope_id: "first", payload: callback });
+    await waitFor(() => peer.connections === 2, "setup reconnect after ACK failure");
+    peer.send(2, {
+      type: "events_api", envelope_id: "second", payload: { ...callback, event: { ...dm, ts: "1700000000.000200" } },
+    });
+    expect(await Promise.race([probeAck.promise, child.exited])).toBe("probe");
+    peer.send(2, { type: "events_api", envelope_id: "retry", payload: callback });
+    expect(await child.exited).toBe(0);
+    expect(peer.acks).toEqual([
+      { id: "second", connection: 2 }, { id: "probe", connection: 2 }, { id: "retry", connection: 2 },
+    ]);
+    expect(await new Response(child.stdout).json()).toEqual({ ownerUser: "WOWNER", ownerDm: "DROOM" });
+  } finally {
+    child.kill();
+    await peer.stop();
+  }
+}, 15_000);
+
+test("a matched code DM without an acknowledgment fails at the deadline", async () => {
+  const peer = startPeerTLS();
+  const child = runSocket(peer, "ack-deadline");
+  try {
+    await waitFor(() => peer.connections === 1, "setup connection before deadline");
+    peer.send(1, { type: "events_api", envelope_id: "first", payload: callback });
+    expect(await child.exited).toBe(1);
+    expect(await new Response(child.stdout).text()).toBe("");
+    expect(await new Response(child.stderr).text()).toContain("시간이 지났습니다");
+    expect(peer.acks).toEqual([]);
   } finally {
     child.kill();
     await peer.stop();

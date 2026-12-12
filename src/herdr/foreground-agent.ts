@@ -4,7 +4,7 @@ import { z } from "zod";
 export const processGroup = z.object({
   pane_id: z.string(), shell_pid: z.number().int().positive().nullish(), foreground_process_group_id: z.number().int().positive(),
   foreground_processes: z.array(z.object({
-    pid: z.number().int().positive(), name: z.string(), argv0: z.string().nullish(), cwd: z.string().nullish(),
+    pid: z.number().int().positive(), name: z.string(), argv0: z.string().nullish(), argv: z.array(z.string()).nullish(), cwd: z.string().nullish(),
   })),
 });
 

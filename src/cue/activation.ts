@@ -6,7 +6,7 @@ import { cueInvocation } from "../cli-invocation";
 import { SetupError } from "../config";
 import { withWorkspaceLock } from "../herdr/herdr-workspace-lock";
 import { snifferEnvironment } from "../memory/sniffer";
-import { prepareVoiceDependencies } from "./dependencies";
+import { setupVoiceDependencies } from "./dependencies";
 import { checkVoiceShortcut, revertVoiceShortcut, setVoiceShortcut } from "./shortcut";
 
 type Decision = "enabled" | "disabled";
@@ -86,20 +86,7 @@ export async function configureVoice(action: Action) {
     if (decision === undefined) { showDecision(); return; }
     if (decision === "enabled") {
       checkVoiceShortcut();
-      const controller = new AbortController();
-      const cancel = () => controller.abort();
-      process.on("SIGINT", cancel);
-      process.on("SIGTERM", cancel);
-      try {
-        await prepareVoiceDependencies(controller.signal);
-        controller.signal.throwIfAborted();
-      } catch (error) {
-        if (controller.signal.aborted) throw new DOMException("음성 입력 준비를 취소했습니다.", "AbortError");
-        throw error;
-      } finally {
-        process.off("SIGINT", cancel);
-        process.off("SIGTERM", cancel);
-      }
+      await setupVoiceDependencies();
     }
     const change = await setVoiceShortcut(decision === "enabled");
     try {

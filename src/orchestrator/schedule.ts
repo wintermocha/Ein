@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { realpathSync } from "node:fs";
 import { einCommand } from "../cli-invocation";
 import { loadConfig, projectId, SetupError, type Config } from "../config";
 import { checkReceiverIdentity, hasPrivateStateFile, StateError } from "../state-file";
@@ -64,14 +65,22 @@ function parseCreate(args: string[], now: number): ScheduleInput {
 }
 
 /** A second connection beside a live receiver: short write transactions, waiting briefly for its lock. */
-function withStore<T>(config: Config, use: (store: ScheduleStore | null) => T): T {
+function withStore<T>(config: Config, use: (store: ScheduleStore | null) => T, expected?: { project: string; id: number }): T {
   try {
     using db = hasPrivateStateFile(config.stateFile) ? new Database(config.stateFile, { readwrite: true, strict: true }) : null;
     db?.exec("PRAGMA busy_timeout = 2000");
     const ready = db?.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jobs'").get();
     if (!db || !ready) return use(null);
     checkReceiverIdentity(db, config.team, config.botUser);
-    return use(new ScheduleStore(db));
+    const store = new ScheduleStore(db);
+    if (!expected) return use(store);
+    // Keep the ownership check and the mutation under the same write lock.
+    return db.transaction(() => {
+      if (!db.query("SELECT 1 FROM schedules WHERE id = ? AND project = ?").get(expected.id, expected.project)) {
+        throw new SetupError("선택한 프로젝트의 예약을 확인하세요.");
+      }
+      return use(store);
+    }).immediate();
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
       throw new StateError("상태 파일이 잠겨 있습니다. 잠시 후 다시 실행하세요.");
@@ -114,7 +123,7 @@ function report(occurrence: Occurrence): string {
     : `회차 ${occurrence.id}: ${occurrence.reason ?? "전달 실패"}로 실행하지 않았습니다. 이 회차는 재시도하지 않습니다.`;
 }
 
-export function scheduleCommand(configPath: string, args: string[]): void {
+export function scheduleCommand(configPath: string, args: string[], scope?: { project: string; cwd: string }): void {
   const [command, ...rest] = args;
   if (command === undefined || command === "--help" || command === "-h") {
     console.log(usage);
@@ -122,11 +131,21 @@ export function scheduleCommand(configPath: string, args: string[]): void {
   }
   const now = Date.now();
   const id = positiveId(rest[0]);
+  if (scope && command !== "create" && (!id || (command !== "run" && command !== "cancel"))) throw new SetupError(usage);
+  const expected = scope && id ? { project: scope.project, id } : undefined;
+  function readConfig() {
+    const config = loadConfig(configPath);
+    if (scope) {
+      const folder = config.projects[scope.project]?.path;
+      if (!folder || realpathSync(folder) !== scope.cwd) throw new SetupError("Slack 프로젝트의 작업 폴더를 확인하세요.");
+    }
+    return config;
+  }
   switch (command) {
     case "create": {
       const input = parseCreate(rest, now);
-      const config = loadConfig(configPath);
-      if (!Object.hasOwn(config.projects, input.project)) throw new SetupError("등록된 프로젝트 ID를 지정하세요.");
+      const config = readConfig();
+      if ((scope && input.project !== scope.project) || !Object.hasOwn(config.projects, input.project)) throw new SetupError("등록된 프로젝트 ID를 지정하세요.");
       if (!config.ownerDm) throw new SetupError("예약 결과를 받을 수 있게 설정 파일에 ownerDm을 지정하세요.");
       const created = withStore(config, store => prepared(store).create(input, now));
       console.log(`예약 #${created}을 만들었습니다. 첫 실행: ${clock(input.firstAt)}`);
@@ -149,7 +168,7 @@ export function scheduleCommand(configPath: string, args: string[]): void {
     }
     case "cancel": {
       if (rest.length !== 1 || id === undefined) throw new SetupError(usage);
-      if (!withStore(loadConfig(configPath), store => prepared(store).cancel(id, now))) {
+      if (!withStore(readConfig(), store => prepared(store).cancel(id, now), expected)) {
         throw new SetupError(`취소할 수 있는 예약 #${id}이 없습니다.`);
       }
       console.log(`예약 #${id}을 취소했습니다. 이후 회차는 실행하지 않습니다.`);
@@ -157,14 +176,14 @@ export function scheduleCommand(configPath: string, args: string[]): void {
     }
     case "run": {
       if (rest.length > 1 || (rest.length === 1 && id === undefined)) throw new SetupError(usage);
-      const config = loadConfig(configPath);
+      const config = readConfig();
       const fired = withStore(config, store => {
         const ready = prepared(store);
         if (id === undefined) return ready.fireDue(now, config);
         const one = ready.runNow(id, now, config);
         if (!one) throw new SetupError(`실행할 수 있는 예약 #${id}이 없습니다.`);
         return [one];
-      });
+      }, expected);
       console.log(fired.length ? fired.map(report).join("\n") : "실행 시각이 된 예약이 없습니다.");
       return;
     }

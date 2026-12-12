@@ -20,9 +20,9 @@ const claudeModProbeTimeout = 5 * time.Second
 // claudeModValidates reports whether this Claude Code accepts the mod's manifest and hooks
 // module. `claude plugin validate` exits non-zero only on such errors; plugin-directory
 // submission findings affect the exit code only with --profile, which is not passed.
-func claudeModValidates(ctx context.Context, claude, mod string) error {
+func claudeModValidates(ctx context.Context, claude, mod string, env []string) error {
 	cmd := exec.CommandContext(ctx, claude, "plugin", "validate", mod)
-	cmd.Env = append(os.Environ(), "DISABLE_AUTOUPDATER=1")
+	cmd.Env = append(env[:len(env):len(env)], "DISABLE_AUTOUPDATER=1")
 	return cmd.Run()
 }
 
@@ -58,7 +58,7 @@ func claudeModStamp(claude, mod string) (string, error) {
 // warnUnloadableClaudeMod prints one stderr warning when Claude Code rejects the mod.
 // It never blocks the start: a timeout or an unreadable stamp gives no verdict, and a
 // passing stamp is cached so later starts skip the probe until Claude Code or the mod changes.
-func (a app) warnUnloadableClaudeMod(claude, mod string) {
+func (a app) warnUnloadableClaudeMod(claude, mod string, env []string) {
 	cache := filepath.Join(a.paths.State, "claude-mod-validated")
 	key, keyErr := claudeModStamp(claude, mod)
 	if keyErr == nil {
@@ -68,7 +68,7 @@ func (a app) warnUnloadableClaudeMod(claude, mod string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), claudeModProbeTimeout)
 	defer cancel()
-	err := claudeModValidates(ctx, claude, mod)
+	err := claudeModValidates(ctx, claude, mod, env)
 	switch {
 	case err == nil:
 		if keyErr == nil {

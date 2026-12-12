@@ -89,6 +89,17 @@ Bun 명령은 npm에 `@wintermocha/ein` 설치 패키지가 게시된 뒤 사용
 
 선택 사항을 처음부터 지정하려면 `curl` 방식의 마지막 `/bin/bash "$installer"`를 `/bin/bash "$installer" --with-hooks` 또는 `/bin/bash "$installer" --with-cue`로 바꾸세요.
 
+### 설치한 뒤 에이전트에서 설정하기
+
+설치기는 `ein-install`과 `ein-setup` 스킬을 `~/.agents/skills`(Codex)에 등록하고, Claude Code가 있으면 `~/.claude/skills`에도 등록합니다. 같은 이름의 스킬이 이미 있으면 덮어쓰지 않고 설치 출력에 표시합니다. 설치를 마치면 어느 폴더에서든 에이전트를 열고 한 줄로 설정을 시작하세요.
+
+```sh
+claude    # Claude Code를 연 뒤 /ein-setup 입력
+codex     # Codex를 연 뒤 $ein-setup 입력
+```
+
+에이전트가 `ein setup --status`로 현재 단계를 확인하고 Slack 앱 만들기, App ID 저장, DM 연결, 소유자 확인, 프로젝트 연결을 한 단계씩 안내합니다. 토큰은 에이전트가 안내할 때 내 터미널에서 `ein setup --tokens`로 직접 입력합니다. 설치가 제대로 됐는지 먼저 보려면 `/ein-install`(Codex는 `$ein-install`)을 입력하세요. `ein doctor` 결과에서 빠진 구성과 다음 할 일을 알려 준 뒤 설정으로 넘어갑니다. [설정 스킬](.agents/skills/ein-setup/SKILL.md) · [설치 점검 스킬](.agents/skills/ein-install/SKILL.md)
+
 ### 공개 키를 별도로 확인하는 수동 설치
 
 **최초 설치와 구버전에서의 전환:** 먼저 배포자가 별도 경로로 알려 준 공개 키를 `~/.config/ein/release-public-key.pem`에 저장하세요. 공개 키 원본은 소스 저장소의 [`src/release-public-key.txt`](src/release-public-key.txt)입니다. 릴리스 자산에서 키를 가져오지 마세요. 파일 내용이 `UNCONFIGURED_EIN_RELEASE_PUBLIC_KEY`이거나 배포자가 확인해 준 키가 없으면 설치하지 마세요.
@@ -112,7 +123,7 @@ Mac 터미널에서 아래 블록을 실행하세요. 기본 제공 OpenSSL로 �
 )
 ```
 
-설치를 마친 뒤에는 `~/.ein/bin/ein --help`로 동작을 확인하고, `~/.ein/bin/ein setup`으로 Slack에 연결하세요. 어느 폴더에서든 `ein`으로 실행하려면 `~/.zshrc`에 `export PATH="$HOME/.ein/bin:$PATH"`를 추가하고 새 터미널을 열면 됩니다. Codex·Antigravity CLI의 자동 회상 hook까지 함께 등록하려면 위 블록 마지막 `/bin/sh "$tmp/install-release.sh"` 명령에 `--with-hooks`를 추가하세요.
+설치를 마친 뒤에는 `~/.ein/bin/ein --help`로 동작을 확인하고, 에이전트에서 `/ein-setup`(Codex는 `$ein-setup`)을 입력하거나 터미널에서 `~/.ein/bin/ein setup`을 실행해 Slack에 연결하세요. 어느 폴더에서든 `ein`으로 실행하려면 `~/.zshrc`에 `export PATH="$HOME/.ein/bin:$PATH"`를 추가하고 새 터미널을 열면 됩니다. Codex·Antigravity CLI의 자동 회상 hook까지 함께 등록하려면 위 블록 마지막 `/bin/sh "$tmp/install-release.sh"` 명령에 `--with-hooks`를 추가하세요.
 
 Ein Cue도 함께 설치됩니다. 터미널에 처음 표시되는 활성화 질문에 `y`로 답하면 Herdr 단축키와 로컬 전사를 준비하며, 나중에 쓰려면 Enter를 누르세요. 자동 설치에서는 `--with-cue`로 켜거나 `--without-cue`로 끌 수 있고(`--with-hooks`와 함께 사용 가능), 구버전에서 업데이트할 때도 처음 한 번만 선택하면 이후 업데이트에서는 기존 선택을 유지합니다.
 
@@ -175,7 +186,7 @@ ein setup
 
 안내에 따라 Slack 앱을 새로 만들거나 기존 앱을 고른 뒤, 앱 토큰(`xapp-`)과 봇 토큰(`xoxb-`)을 입력하고 Ein에게 확인 코드를 DM으로 보냅니다. 터미널에서 소유자 계정을 확인하면 Ein이 같은 DM에 **“연결됐어요”**라고 답장을 보냅니다. 설정 도중 멈췄다면 `ein setup --status`로 현재 단계를 확인하고 `ein setup`으로 이어서 진행할 수 있습니다.
 
-Codex에서 이 저장소를 열고 **“`$ein-setup`으로 Slack 연결해 줘”**라고 요청해 진행할 수도 있습니다. 에이전트가 단계별로 안내를 해 주며, 토큰은 내 터미널에서 직접 비공개로 입력합니다. [온보딩 스킬](.agents/skills/ein-setup/SKILL.md)
+Claude Code에서 `/ein-setup`, Codex에서 `$ein-setup`을 입력해 진행할 수도 있습니다. 저장소 없이 어느 폴더에서든 동작하고, 에이전트가 단계별로 안내하며, 토큰은 내 터미널에서 직접 비공개로 입력합니다. [온보딩 스킬](.agents/skills/ein-setup/SKILL.md)
 
 **DM 수신 확인**: `ein listen`을 실행한 상태에서 Ein에게 새 DM을 보내면, 터미널에 `INBOUND dm`으로 시작하는 줄과 메시지 본문이 출력됩니다.
 

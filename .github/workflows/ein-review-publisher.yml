@@ -16,7 +16,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.repository == 'wintermocha/Ein' && github.ref == 'refs/heads/main' && github.actor == 'wintermocha'
+    # The dispatcher is separate from the App that actually writes reviews.
+    # GitHub supplies actor_id; a repository variable holds the expected bot user ID.
+    if: >-
+      github.repository == 'wintermocha/Ein' &&
+      github.ref == 'refs/heads/main' &&
+      (github.actor == 'wintermocha' ||
+       (github.actor == 'ein-review-dispatcher[bot]' &&
+        vars.EIN_REVIEW_DISPATCHER_BOT_ID != '' &&
+        github.actor_id == vars.EIN_REVIEW_DISPATCHER_BOT_ID))
     runs-on: ubuntu-latest
     environment: ein-review-publisher
     timeout-minutes: 3
@@ -24,6 +32,7 @@ jobs:
       - name: Publish a reviewed SHA using the Ein GitHub App
         env:
           REVIEWER_APP_KEY: ${{ secrets.EIN_REVIEWER_1_PRIVATE_KEY }}
+          REVIEW_DISPATCHER_BOT_ID: ${{ vars.EIN_REVIEW_DISPATCHER_BOT_ID }}
         shell: bash
         run: |
           set -euo pipefail
@@ -107,10 +116,16 @@ jobs:
             return response.json();
           }
           
+          export function isAuthorizedContext(env) {
+            const expectedId = env.REVIEW_DISPATCHER_BOT_ID ?? '';
+            const dispatcher = env.GITHUB_ACTOR === 'ein-review-dispatcher[bot]' &&
+              /^[1-9][0-9]*$/.test(expectedId) && env.GITHUB_ACTOR_ID === expectedId;
+            return env.GITHUB_REPOSITORY === repo && env.GITHUB_REF === 'refs/heads/main' &&
+              env.GITHUB_EVENT_NAME === 'workflow_dispatch' && (env.GITHUB_ACTOR === owner || dispatcher);
+          }
+
           async function run() {
-            if (process.env.GITHUB_REPOSITORY !== repo || process.env.GITHUB_REF !== 'refs/heads/main' ||
-                process.env.GITHUB_ACTOR !== owner || process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch')
-              throw Error('Invalid workflow context');
+            if (!isAuthorizedContext(process.env)) throw Error('Invalid workflow context');
             const {inputs} = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
             const x = parseRequest(inputs?.pr, inputs?.review_json);
             const key = process.env.REVIEWER_APP_KEY;

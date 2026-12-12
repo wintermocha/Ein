@@ -15,8 +15,18 @@ concurrency:
 
 jobs:
   ein:
-    name: Ein (Bun & TypeScript)
-    runs-on: macos-15
+    name: Ein (Bun & TypeScript)${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            suffix: ''
+          - runner: ubuntu-24.04
+            suffix: ' - Linux x64'
+          - runner: ubuntu-24.04-arm
+            suffix: ' - Linux arm64'
+    runs-on: ${{ matrix.runner }}
     # Usually 5 minutes; a test stuck waiting for a signal must not hold the runner for 6 hours.
     timeout-minutes: 20
     steps:
@@ -35,22 +45,32 @@ jobs:
         env:
           RATCHET_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: bun run lint:ratchet --base "$RATCHET_BASE"
-      - run: sh test/bootstrap-install.sh
+      - # The npm installer package is published for macOS only (packaging/npm/package.json os).
+        if: runner.os == 'macOS'
+        run: sh test/bootstrap-install.sh
       - run: bun run typecheck
       - run: bun test
       - run: node --test test/ein-review-resolver.test.mjs
 
   package:
     # Build and install the release bundle on each PR; publishing stays in release.yml on main.
-    name: macOS package smoke (${{ matrix.arch }})
+    name: ${{ matrix.os }} package smoke (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15
+            os: macOS
             arch: arm64
           - runner: macos-15-intel
+            os: macOS
             arch: amd64
+          - runner: ubuntu-24.04
+            os: Linux
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            os: Linux
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -64,6 +84,9 @@ jobs:
         with:
           go-version-file: sniffer/go.mod
           cache: false
+      - name: Ensure Ruby for the package smoke test
+        if: runner.os == 'Linux'
+        run: command -v ruby >/dev/null || { sudo apt-get update && sudo apt-get install -y ruby; }
       - run: bun run package
       - run: sh test/package.sh
       - run: sh test/install-release.sh
@@ -83,8 +106,16 @@ jobs:
       - run: bun run test:voice
 
   sniffer:
-    name: Sniffer (Go & Claude adapter)
-    runs-on: ubuntu-latest
+    name: Sniffer (Go & Claude adapter)${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            suffix: ''
+          - runner: ubuntu-24.04-arm
+            suffix: ' - Linux arm64'
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     defaults:
       run:

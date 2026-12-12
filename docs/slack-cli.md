@@ -42,6 +42,12 @@ bun run typecheck
 
 Bun 1.4.2의 내장 `undici`에는 Slack SDK 3.2.0이 연결 상태를 확인할 때 쓰는 `ping()`이 빠져 있습니다. 위의 `bun install --frozen-lockfile` 명령은 `package.json`에 등록된 패치를 적용해 SDK가 npm의 `undici`를 쓰도록 맞춰 줍니다. SDK나 Bun 버전을 올릴 때는 `bun test test/sdk-socket-integration.test.ts`로 실제 소켓의 heartbeat와 재연결 동작도 함께 확인하세요.
 
+패치를 유지하는 이유와 제거 조건은 다음과 같습니다. 2026-12-12 기준 npm의 최신 `@slack/socket-mode`는 3.2.0이며, 이 버전도 `require("undici")`로 불러 보스에서는 내장 `undici`가 선택됩니다. 패치와 `patchedDependencies`를 뺀 사본에서 `bun test test/sdk-socket-integration.test.ts test/socket.test.ts`를 실행하면 `SDK heartbeat survives repeated real ping/pong cycles on Bun`이 실패하고(패치를 적용하면 26개 모두 통과), 따라서 패치와 `undici` 버전 고정을 유지합니다. SDK나 Bun의 새 버전이 나오면 아래 순서로 제거 가능 여부를 확인하세요.
+
+1. 작업 브랜치에서 `package.json`의 `@slack/socket-mode` 버전(새 Bun이면 CI의 `bun-version`도)을 올리고 `patchedDependencies` 항목과 `patches/` 파일을 지웁니다.
+2. `bun install`로 잠금 파일을 갱신한 뒤 `bun test test/sdk-socket-integration.test.ts test/socket.test.ts`를 실행합니다.
+3. heartbeat 테스트를 포함해 모두 통과하면 패치 없이 올립니다. 하나라도 실패하면 새 버전의 `dist/src/SlackWebSocket.js`와 `dist/src/SocketModeClient.js`에 맞춰 패치를 다시 작성하고 버전을 정확히 고정합니다.
+
 ## 설치와 연결 진단
 
 `ein doctor`는 현재 `EIN_CONFIG`와 `EIN_HOME`을 기준으로 진단한다. 설정 파일을 열 수 없는 경우에도 실행기와 로컬 도구의 상태를 확인할 수 있다. Slack 토큰이 설정되어 있으면 Slack API에 연결해 확인한다. 실패한 항목의 조치 방법을 따른 뒤 같은 명령을 다시 실행한다. 실패 항목이 있으면 종료 코드는 1이다.

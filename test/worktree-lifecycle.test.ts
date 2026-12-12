@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withWorkspaceLock } from "../src/herdr/herdr-workspace-lock";
 
 const cli = join(import.meta.dir, "../src/cli.ts");
 const workspaceModule = join(import.meta.dir, "../src/orchestrator/task-workspace.ts");
@@ -202,6 +203,54 @@ test("task clean removes aged abandoned and merged worktrees but preserves recen
   const force = await repo.ein(["task", "clean", dirty, "--force"]);
   expect(force.code, force.err).toBe(0);
   expect(existsSync(repo.tree(dirty))).toBe(false);
+});
+
+test("ein task --worktree waits for another creator to finish Git's worktree metadata", async () => {
+  using repo = repository();
+  const common = join(repo.cwd, ".git");
+  const partial = join(common, "worktrees", "initializing");
+  const probe = join(repo.home, "lock-probe.ts");
+  writeFileSync(probe, `
+import { Database } from "bun:sqlite";
+const exec = Database.prototype.exec;
+Database.prototype.exec = function (sql) {
+  try { return exec.call(this, sql); }
+  catch (error) {
+    if (sql === "BEGIN IMMEDIATE" && error.code === "SQLITE_BUSY") console.error("WORKTREE LOCK BUSY");
+    throw error;
+  }
+};
+`);
+  const completed = await withWorkspaceLock("git-worktree:" + common, AbortSignal.timeout(5000), async () => {
+    // Model Git after creating commondir but before writing its contents.
+    mkdirSync(partial, { recursive: true });
+    writeFileSync(join(partial, "gitdir"), join(repo.home, "initializing", ".git") + "\n");
+    writeFileSync(join(partial, "commondir"), "");
+    const child = repo.spawn(["--preload", probe, cli, "task", "--runner", "claude", "--worktree", "noop"]);
+    const waiting = Promise.withResolvers<true>();
+    const errors = (async () => {
+      const reader = child.stderr.pipeThrough(new TextDecoderStream()).getReader();
+      let output = "";
+      try {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) return output;
+          output += chunk.value;
+          if (output.includes("WORKTREE LOCK BUSY\n")) waiting.resolve(true);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    })();
+    const result = Promise.all([child.exited, new Response(child.stdout).text(), errors]);
+    const waited = await Promise.race([waiting.promise, errors.then(() => false)]);
+    writeFileSync(join(partial, "commondir"), "../..\n");
+    return { waited, result };
+  });
+  const [code, out, err] = await completed.result;
+  expect(code, err).toBe(0);
+  expect(completed.waited, err).toBe(true);
+  expect(existsSync(repo.tree(out.trim()) + ".owner")).toBe(true);
 });
 
 test("cancellation preserves a clean worktree even after the configured grace period", async () => {

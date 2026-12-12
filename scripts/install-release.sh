@@ -26,7 +26,13 @@ install_release() {
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) platform=darwin-arm64; checksum='@SHA256_ARM64@' ;;
     Darwin-x86_64) platform=darwin-amd64; checksum='@SHA256_AMD64@' ;;
-    *) echo 'Ein releases support Apple Silicon and Intel Macs.' >&2; exit 1 ;;
+    Linux-aarch64|Linux-arm64) platform=linux-arm64; checksum='@SHA256_LINUX_ARM64@' ;;
+    Linux-x86_64) platform=linux-x64; checksum='@SHA256_LINUX_X64@' ;;
+    *) echo 'Ein releases support Apple Silicon and Intel Macs and x86_64 or arm64 Linux.' >&2; exit 1 ;;
+  esac
+  case "$platform" in
+    darwin-*) verify='shasum -a 256 -c -' ;;
+    *) verify='sha256sum -c -' ;;
   esac
   case "$checksum" in
     ''|*[!0-9a-f]*) echo 'Download install-release.sh from a published Ein release.' >&2; exit 1 ;;
@@ -43,7 +49,7 @@ install_release() {
     cd "$scratch"
     curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --retry 3 --output "$archive" "$url"
-    printf '%s  %s\n' "$checksum" "$archive" | shasum -a 256 -c -
+    printf '%s  %s\n' "$checksum" "$archive" | $verify
     tar -xzf "$archive"
     sh "$bundle/install.sh" "$@" </dev/null
   )

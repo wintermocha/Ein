@@ -75,8 +75,10 @@ func (a app) doctor(args []string) error {
 	switch name {
 	case "claude":
 		checks["plugin_dir_flag"] = strings.Contains(string(help), "--plugin-dir")
-		_, e := os.Stat(filepath.Join(a.paths.Adapters, "claude-mod", ".claude-plugin", "plugin.json"))
+		mod := filepath.Join(a.paths.Adapters, "claude-mod")
+		_, e := os.Stat(filepath.Join(mod, ".claude-plugin", "plugin.json"))
 		checks["mod_installed"] = e == nil
+		checks["mod_loadable"] = e == nil && claudeModValidates(ctx, resolved, mod) == nil
 	case "codex":
 		checks["app_server"] = probeErr == nil && strings.Contains(string(help), "app-server")
 	case "agy":
@@ -254,6 +256,7 @@ func (a app) launch(args []string) error {
 		if _, err = os.Stat(filepath.Join(mod, ".claude-plugin", "plugin.json")); err != nil {
 			return fmt.Errorf("install the Claude mod first: %w", err)
 		}
+		a.warnUnloadableClaudeMod(native, mod)
 		main := exec.Command(native, append([]string{"--plugin-dir", mod}, nativeArgs...)...)
 		main.Env = append(childEnv, "EIN_HOME="+a.paths.Home, "EIN_SNIFFER_BIN="+self, "EIN_SNIFFER_DELEGATE_GUIDE="+delegationGuide)
 		if raw := os.Getenv("EIN_SNIFFER_PROMPT_WAIT_MS"); raw != "" {

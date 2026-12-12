@@ -26,7 +26,9 @@ cd "$scratch"
 tar -xzf "$root/dist/$archive.tar.gz"
 grep -q '  ./release-tag$' "$archive/SHA256SUMS"
 printf '%s\n' "${EIN_RELEASE_TAG:-source}" | cmp - "$archive/release-tag"
-diff -r "$root/.agents/skills/codemode" "$archive/.agents/skills/codemode"
+for name in codemode ein-install ein-setup; do
+  diff -r "$root/.agents/skills/$name" "$archive/.agents/skills/$name"
+done
 cmp "$root/docs/task-verification/README.md" "$archive/docs/task-verification/README.md"
 grep -Fq '(share/herdr-voice/README.md)' "$archive/README.md"
 grep -Fq '(../share/herdr-voice/README.md)' "$archive/docs/voice.md"
@@ -116,6 +118,13 @@ grep -Fq "$hint" install-output
 skill="$HOME/.agents/skills/codemode"
 test "$(readlink "$skill")" = "$EIN_HOME/skills/codemode"
 diff -r "$archive/.agents/skills/codemode" "$skill/"
+for name in ein-install ein-setup; do
+  test "$(readlink "$HOME/.agents/skills/$name")" = "$EIN_HOME/skills/$name"
+  diff -r "$archive/.agents/skills/$name" "$EIN_HOME/skills/$name"
+done
+# Without Claude Code the installer leaves its profile alone; once the profile exists, reinstalls register there too.
+test ! -e "$HOME/.claude"
+mkdir "$HOME/.claude"
 cmp "$archive/release-tag" "$EIN_HOME/release-tag"
 diff -r "$archive/$voice" "$EIN_HOME/$voice"
 cmp personal-voice.json "$voice_config"
@@ -174,6 +183,9 @@ if grep -Fq "$hint" install-output; then exit 1; fi
 install_with_features ''
 if grep -Fq "$hint" install-output; then exit 1; fi
 test "$(cat "$HOME/codex-calls")" = "$(printf '%s\n' 'features list' 'features list' 'features list')"
+for name in ein-install ein-setup; do
+  test "$(readlink "$HOME/.claude/skills/$name")" = "$EIN_HOME/skills/$name"
+done
 test ! -e "$EIN_HOME/backups"
 codex_hooks="$CODEX_HOME/hooks.json"
 agy_hooks="$HOME/.gemini/config/hooks.json"
@@ -204,6 +216,11 @@ ruby -rjson -rshellwords -e '
 $sha256 "$codex_hooks" "$agy_hooks" > installed-hooks.sha256
 sh "$archive/install.sh" --with-hooks
 $sha256 -c installed-hooks.sha256
+test "$(ls "$HOME/.agents/skills" | tr '\n' ' ')" = 'codemode ein-install ein-setup '
+test "$(ls "$HOME/.claude/skills" | tr '\n' ' ')" = 'ein-install ein-setup '
+for name in codemode ein-install ein-setup; do
+  test ! -e "$EIN_HOME/skills/$name/$name"
+done
 conflict_user="$scratch/conflicting-user"
 conflict_codex="$scratch/conflicting-codex"
 mkdir -p "$conflict_user/.gemini/config" "$conflict_codex" "$conflict_user/.agents/skills/codemode"
@@ -214,6 +231,30 @@ printf '%s\n' '{"sniffer-memory":{"custom":true}}' > "$conflict_user/.gemini/con
 if HOME="$conflict_user" CODEX_HOME="$conflict_codex" sh "$archive/install.sh" --with-hooks; then exit 1; fi
 test "$(cat "$conflict_user/.agents/skills/codemode/SKILL.md")" = 'my own skill'
 test ! -e "$conflict_user/.agents/skills/codemode/codemode"
+# Same-name skills the user owns stay in place for both agents and do not fail the install.
+skill_user="$scratch/skill-owner"
+mkdir -p "$skill_user/.agents/skills/ein-setup" "$skill_user/.claude/skills/ein-setup"
+printf '%s\n' 'my own setup' > "$skill_user/.agents/skills/ein-setup/SKILL.md"
+cp "$skill_user/.agents/skills/ein-setup/SKILL.md" "$skill_user/.claude/skills/ein-setup/"
+ln -s "$scratch/elsewhere" "$skill_user/.claude/skills/ein-install"
+for attempt in first repeat; do
+  HOME="$skill_user" sh "$archive/install.sh" > skill-owner-output 2>&1 || { echo "$attempt" >&2; cat skill-owner-output >&2; exit 1; }
+done
+for dir in .agents .claude; do
+  test "$(cat "$skill_user/$dir/skills/ein-setup/SKILL.md")" = 'my own setup'
+  test ! -e "$skill_user/$dir/skills/ein-setup/ein-setup"
+done
+test "$(readlink "$skill_user/.claude/skills/ein-install")" = "$scratch/elsewhere"
+test "$(readlink "$skill_user/.agents/skills/ein-install")" = "$EIN_HOME/skills/ein-install"
+# Claude Code found only on PATH gets the skills as well.
+path_user="$scratch/claude-on-path"
+mkdir -p "$path_user" claude-cli
+printf '#!/bin/sh\nexit 1\n' > claude-cli/claude
+chmod +x claude-cli/claude
+HOME="$path_user" PATH="$scratch/claude-cli:$PATH" sh "$archive/install.sh" > /dev/null
+for name in ein-install ein-setup; do
+  test "$(readlink "$path_user/.claude/skills/$name")" = "$EIN_HOME/skills/$name"
+done
 cmp "$conflict_codex/hooks.json" codex-before.json
 (cd folder-1 && ein memory search --query PORT) > same-project.json
 grep -q 'm-local-port' same-project.json

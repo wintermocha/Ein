@@ -94,9 +94,9 @@ trap restore_on_error EXIT
 trap 'exit 1' HUP INT TERM
 cp -R "$bundle/bin" "$bundle/adapters" "$bundle/release-tag" "$bundle/share" "$stage/"
 mkdir "$stage/skills"
-cp -R "$bundle/.agents/skills/codemode" "$stage/skills/"
+cp -R "$bundle/.agents/skills/codemode" "$bundle/.agents/skills/ein-install" "$bundle/.agents/skills/ein-setup" "$stage/skills/"
 EIN_HOME="$target" "$stage/bin/sniffer" memory init
-for rel in bin/ein bin/sniffer adapters/claude-mod adapters/codex adapters/antigravity skills/codemode share/herdr-voice release-tag; do
+for rel in bin/ein bin/sniffer adapters/claude-mod adapters/codex adapters/antigravity skills/codemode skills/ein-install skills/ein-setup share/herdr-voice release-tag; do
   current="$target/$rel"
   if [ -e "$current" ] && [ ! -L "$current" ] && { [ "$rel" = release-tag ] || [ -x "$current" ]; } &&
       diff -qr "$stage/$rel" "$current" >/dev/null; then
@@ -114,21 +114,50 @@ printf 'Installed ein and sniffer in %s/bin\n' "$target"
 printf 'Add %s/bin to your shell PATH to run ein and sniffer.\n' "$target"
 printf '기존 도구의 기억을 가져오려면 "%s/bin/ein" setup --memory 를 실행하세요.\n' "$target"
 pending=
+skill_failed=false
+# Link an installed skill into an agent's skills directory, keeping any same-name entry the user owns.
+link_skill() {
+  if [ "$1/$2" -ef "$target/skills/$2" ] || ln -s "$target/skills/$2" "$1/" 2>/dev/null; then return 0; fi
+  if [ -e "$1/$2" ] || [ -L "$1/$2" ]; then
+    printf '기존 %s/%s 스킬을 유지했습니다. Ein 스킬은 %s/skills/%s 에 있습니다.\n' "$1" "$2" "$target" "$2" >&2
+  else
+    printf 'Ein 설치는 완료했으나 %s/%s 에 스킬을 등록하지 못했습니다. 디렉터리 권한을 확인하고 설치를 다시 실행하세요.\n' "$1" "$2" >&2
+    skill_failed=true
+  fi
+  return 1
+}
 skill_dir="$HOME/.agents/skills"
-installed_skill="$target/skills/codemode"
 mkdir -p "$skill_dir"
-if [ "$skill_dir/codemode" -ef "$installed_skill" ] || ln -s "$installed_skill" "$skill_dir/" 2>/dev/null; then
+if link_skill "$skill_dir" codemode; then
   printf '새 Codex 세션에서 $codemode 스킬을 사용할 수 있습니다. 등록 경로는 %s/codemode 입니다.\n' "$skill_dir"
   if command -v codex >/dev/null 2>&1 && features=$(codex features list 2>/dev/null) &&
     printf '%s\n' "$features" | awk '$1 == "code_mode" && $2 != "removed" && $NF == "false" { off = 1 } END { exit !off }'; then
     echo 'Codex CLI의 Code Mode가 꺼져 있습니다. 사용하려면 codex features enable code_mode 를 실행하고 새 Codex 세션을 여세요.'
   fi
-elif [ -e "$skill_dir/codemode" ] || [ -L "$skill_dir/codemode" ]; then
-  printf '기존 %s/codemode 스킬을 유지했습니다. Ein 스킬은 %s 에 있습니다.\n' "$skill_dir" "$installed_skill" >&2
-else
-  printf 'Ein 설치는 완료했으나 %s/codemode 에 스킬을 등록하지 못했습니다. 디렉터리 권한을 확인하고 설치를 다시 실행하세요.\n' "$skill_dir" >&2
-  exit 1
 fi
+registered=
+for name in ein-install ein-setup; do
+  if link_skill "$skill_dir" "$name"; then registered="$registered \$$name"; fi
+done
+if [ -n "$registered" ]; then
+  printf '새 Codex 세션에서%s 스킬을 사용할 수 있습니다. 등록 경로는 %s 입니다.\n' "$registered" "$skill_dir"
+fi
+claude_skill_dir="$HOME/.claude/skills"
+if [ -d "$HOME/.claude" ] || command -v claude >/dev/null 2>&1; then
+  mkdir -p "$claude_skill_dir"
+  registered=
+  for name in ein-install ein-setup; do
+    if link_skill "$claude_skill_dir" "$name"; then registered="$registered /$name"; fi
+  done
+  if [ -n "$registered" ]; then
+    printf '새 Claude Code 세션에서%s 스킬을 사용할 수 있습니다. 등록 경로는 %s 입니다.\n' "$registered" "$claude_skill_dir"
+  fi
+else
+  printf 'Claude Code가 없어 %s 에는 등록하지 않았습니다. Claude Code를 설치한 뒤 mkdir -p "%s" && ln -s "%s/skills/ein-install" "%s/skills/ein-setup" "%s/" 를 실행하세요.\n' \
+    "$claude_skill_dir" "$claude_skill_dir" "$target" "$target" "$claude_skill_dir"
+fi
+echo '에이전트를 열고 Claude Code에서는 /ein-setup, Codex에서는 $ein-setup 을 입력하면 Slack 연결을 안내합니다. 설치 점검은 /ein-install 또는 $ein-install 입니다.'
+if [ "$skill_failed" = true ]; then exit 1; fi
 if [ "$with_hooks" = true ]; then
   if ! EIN_HOME="$target" "$target/bin/sniffer" install-hooks; then
     echo 'Ein is installed. Resolve the profile error above and rerun install.sh --with-hooks.' >&2

@@ -6,6 +6,10 @@ import { DispatchHold, turnResultSchema, type RunTurn } from "./turn-contract";
 import { TaskRunner } from "./task-runner";
 import { removeFinishedTurns, SessionLostError, TurnError, TurnLimitError } from "./turn-files";
 
+// HerdrRunner.call failures: keep only the fixed subcommand words and the herdr error token or exit code.
+const herdrFailure = /^herdr ([a-z][a-z-]{0,31} [a-z][a-z-]{0,31}) failed \(([a-z][a-z0-9_]{0,62}|-?\d{1,5})\)\. /u;
+const herdrHold = "Check that the Ein herdr server is running and its pane is available.";
+
 function holdReason(error: unknown, runner: Runner): string {
   if (error instanceof DeliveryAmbiguousError) return error.message;
   if (error instanceof SessionLostError || error instanceof TurnLimitError) return error.message;
@@ -24,7 +28,10 @@ function holdReason(error: unknown, runner: Runner): string {
         return `Missing executable on PATH: ${executable}. Install it before resuming this session.`;
       }
     }
-    if (error.message.startsWith("herdr ")) return "Check that the Ein herdr server is running and its pane is available.";
+    if (error.message.startsWith("herdr ")) {
+      const failed = herdrFailure.exec(error.message);
+      return failed ? `herdr ${failed[1]} failed (${failed[2]}). ${herdrHold}` : herdrHold;
+    }
     if (/identity|native session|missing.*pane|ambiguous pane|moved/iu.test(error.message)) {
       return `Verify the saved ${runner} session identity and herdr pane before resuming.`;
     }
@@ -39,7 +46,7 @@ function holdReason(error: unknown, runner: Runner): string {
 }
 
 // A RunnerError outside a resend means the runner accepted no input; keep in sync with holdReason.
-const runnerHolds = [/^Missing executable on PATH: /u, /^Check that the Ein herdr server is running/u,
+const runnerHolds = [/^Missing executable on PATH: /u, /^(?:herdr [a-z-]+ [a-z-]+ failed \([a-z0-9_-]+\)\. )?Check that the Ein herdr server is running/u,
   /^Verify the saved \S+ session identity/u, /^Check the \S+ session's readiness/u,
   /^예약한 pane의 OMO 브리지에서 세션을/u, /^OMO 브리지가 .+ 입력을 거부했습니다\.$/u, /입력하지 않았습니다\.$/u];
 

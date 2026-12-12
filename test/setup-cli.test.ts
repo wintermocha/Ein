@@ -263,3 +263,42 @@ test("Slack-only onboarding pairs the open agent without starting memory import 
     await child.exited;
   }
 }, 18000);
+
+// Replays the terminal output into screen lines: enough of the cursor and erase sequences readline emits.
+function screenLines(transcript: string): string[] {
+  const lines: string[][] = [[]];
+  let column = 0;
+  for (const token of transcript.match(/\x1b\[[0-9;]*[A-Za-z]|[\s\S]/gu) ?? []) {
+    const line = lines[lines.length - 1] ?? [];
+    const csi = /^\x1b\[([0-9;]*)([A-Za-z])$/u.exec(token);
+    if (csi) {
+      if (csi[2] === "G") column = Math.max(Number(csi[1] || "1") - 1, 0);
+      else if (csi[2] === "J" || csi[2] === "K") line.length = Math.min(line.length, column);
+    } else if (token === "\r") column = 0;
+    else if (token === "\n") { lines.push([]); column = 0; }
+    else { line[column] = token; column += 1; }
+  }
+  return lines.map(line => Array.from(line, cell => cell ?? " ").join(""));
+}
+
+test("a visible setup question stays on the input line while the answer is typed", async () => {
+  const question = "visible-question-7f3c? [x/Y]";
+  let transcript = "";
+  const decoder = new TextDecoder();
+  await using terminal = new Bun.Terminal({ data(_term, data) { transcript += decoder.decode(data, { stream: true }); } });
+  const child = Bun.spawn([process.execPath, "--no-env-file", "-e", `
+    const { askSetup } = await import("./src/setup/prompt");
+    console.log("answer=" + await askSetup(${JSON.stringify(question)}, new AbortController().signal));`],
+  { terminal, timeout: 8_000, killSignal: "SIGKILL", env: { HOME: root, PATH: root } });
+  try {
+    await waitFor(() => transcript.includes(question) || child.exitCode !== null, "setup question");
+    terminal.write("typed-answer\r");
+    expect(await child.exited).toBe(0);
+    const screen = screenLines(transcript);
+    expect(screen).toContain("answer=typed-answer");
+    expect(screen.find(line => line.includes("typed-answer") && !line.startsWith("answer="))).toContain(question);
+  } finally {
+    child.kill("SIGKILL");
+    await child.exited;
+  }
+}, 10_000);

@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { ReceiverState } from "../src/state";
+import { receiverReady } from "../src/slack/live";
 import { waitFor } from "./fixtures/sdk-peer";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,6 +14,8 @@ import { turnFiles } from "../src/orchestrator/turn-files";
 import type { projectTask } from "../src/orchestrator/task-spec";
 import type { z } from "zod";
 import { installFixtureGit } from "./fixtures/git";
+
+const ready = receiverReady.orchestrate + "\n";
 
 function installRunner(bin: string) {
   mkdirSync(bin);
@@ -68,11 +71,11 @@ function orchestrateFixture() {
 test("orchestrate recovers an ACKed mention and an accepted POST, then sends only new thread context to the same session", async () => {
   const { dir, project, run, rows } = orchestrateFixture();
   try {
-    expect(await run("crash", "codex")).toEqual({ code: 42, out: "", err: "" });
+    expect(await run("crash", "codex")).toEqual({ code: 42, out: "", err: ready });
     expect(rows("posts.jsonl")).toHaveLength(0);
-    expect(await run("recover", "codex")).toEqual({ code: 43, out: "", err: "" });
+    expect(await run("recover", "codex")).toEqual({ code: 43, out: "", err: ready });
     expect(rows("posts.jsonl")).toHaveLength(1);
-    expect(await run("followup", "claude")).toEqual({ code: 0, out: "", err: "" });
+    expect(await run("followup", "claude")).toEqual({ code: 0, out: "", err: ready });
     expect(rows("acks.jsonl")).toEqual([["crash", "mention"], ["followup", "mention"], ["followup", "overlap"], ["followup", "reply"]]);
     expect(rows("reconciled.jsonl")).toEqual([["CPROJECT", "1000000000.000001"]]);
     expect(rows("thread-reads.jsonl")).toEqual([
@@ -126,7 +129,7 @@ test("orchestrate resumes an older running/main reservation without sending its 
   const mention = "<@UBOT> project:ein review ./release";
   const question = "Which release should I review?";
   try {
-    expect(await run("crash", "codex", verification, mention)).toEqual({ code: 42, out: "", err: "" });
+    expect(await run("crash", "codex", verification, mention)).toEqual({ code: 42, out: "", err: ready });
     const config = loadConfig(join(dir, "config.json"));
     const state = new ReceiverState(config.stateFile, config.team, config.botUser, "orchestrate");
     try {
@@ -150,7 +153,7 @@ test("orchestrate resumes an older running/main reservation without sending its 
     const result = await run("verification", "codex", verification, mention);
     using db = new Database(config.stateFile, { readonly: true });
     expect(db.query("SELECT status, attempt FROM jobs").all()).toEqual([{ status: "waiting", attempt: 1 }]);
-    expect(result).toEqual({ code: 0, out: "", err: "" });
+    expect(result).toEqual({ code: 0, out: "", err: ready });
     expect(rows("herdr.jsonl").filter(call => call.command === "agent prompt")).toHaveLength(0);
     expect(rows("posts.jsonl")).toMatchObject([{ channel: "CPROJECT", thread_ts: "1000000001.000001", text: question }]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -256,7 +259,7 @@ test.each(["criteria", "files"])("orchestrate posts one verified reply in the or
       writeFileSync(join(project, "inventory.txt"), "ready");
     }
 
-    expect(await run("verification", "codex", { enabled: true })).toEqual({ code: 0, out: "", err: "" });
+    expect(await run("verification", "codex", { enabled: true })).toEqual({ code: 0, out: "", err: ready });
     const posts = rows("posts.jsonl");
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ channel: "CPROJECT", thread_ts: "1000000000.000001" });
@@ -290,7 +293,7 @@ test("a fresh project-channel mention can get a conversational reply without sta
     const result = await run("verification", "codex", { enabled: true }, "<@UBOT> 고마워");
     using db = new Database(join(dir, "state.sqlite"), { readonly: true });
     expect(db.query("SELECT status, project FROM jobs").all()).toEqual([{ status: "done", project: "ein" }]);
-    expect(result).toEqual({ code: 0, out: "", err: "" });
+    expect(result).toEqual({ code: 0, out: "", err: ready });
     expect(rows("herdr.jsonl").filter(call => call.command === "agent prompt").map(call => call.role)).toEqual(["main"]);
     expect(db.query("SELECT id FROM verified_tasks").all()).toEqual([]);
     expect(rows("posts.jsonl").map(post => [post.channel, post.thread_ts, post.text])).toEqual([
@@ -312,7 +315,7 @@ test("a fresh project-channel work request waits for verification before posting
       expect(rows("posts.jsonl")).toEqual([]);
     } finally {
       writeFileSync(join(dir, "continue"), "");
-      expect(await execution).toEqual({ code: 0, out: "", err: "" });
+      expect(await execution).toEqual({ code: 0, out: "", err: ready });
     }
     using db = new Database(join(dir, "state.sqlite"), { readonly: true });
     expect(db.query("SELECT json_extract(spec, '$.project') AS project, phase FROM verified_tasks").all())
@@ -330,7 +333,7 @@ test("orchestrate returns an invalid verdict to the lead before replying to the 
   try {
     assign({ goal: "Report inventory", criteria: ["Count ready inventory"] });
     const result = await run("verification", "codex", { enabled: true, verifierModel: "malformed-verifier" });
-    expect(result).toEqual({ code: 0, out: "", err: "" });
+    expect(result).toEqual({ code: 0, out: "", err: ready });
     const review = rows("herdr.jsonl").find(turn => turn.verification === "review");
     expect(review?.role).toBe("main");
     expect(review?.prompt).toContain("Report inventory");
@@ -351,7 +354,7 @@ test("a verification planner can ask the owner an emoji choice before delegating
     writeFileSync(join(dir, "assignment.json"), JSON.stringify({
       kind: "ask", question, choices: { mode: "single", options: ["Ready", "All"] },
     }));
-    expect(await run("verification", "codex", { enabled: true })).toEqual({ code: 0, out: "", err: "" });
+    expect(await run("verification", "codex", { enabled: true })).toEqual({ code: 0, out: "", err: ready });
     expect(rows("posts.jsonl").map(post => [post.channel, post.thread_ts, post.text])).toEqual([
       ["CPROJECT", "1000000000.000001", question + "\n\n:one: Ready\n:two: All"],
     ]);

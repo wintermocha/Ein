@@ -21,7 +21,11 @@ func TestEvalMemoryKeepsApprovedConfigDuringPathSwap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("EIN_CONFIG", filepath.Join(project, "ein.json"))
+	configAlias := filepath.Join(base, "config-parent")
+	if err := os.Symlink(project, configAlias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EIN_CONFIG", filepath.Join(configAlias, "ein.json"))
 	t.Setenv("TEST_EIN_SNIFFER_APP_HELPER", "1")
 	t.Setenv("TEST_EVAL_EXECUTABLE", executable)
 	t.Setenv("TEST_EVAL_PROJECT", project)

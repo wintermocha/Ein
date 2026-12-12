@@ -146,6 +146,10 @@ func TestEvalRelativeConfigUsesServerStartDirectory(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
+	alias := filepath.Join(start, "project-link")
+	if err := os.Symlink("project", alias); err != nil {
+		t.Fatal(err)
+	}
 	evalTestWrite(t, start, "ein.json", `{"projects":{"app":{"path":"project"}}}`, 0600)
 	evalTestWrite(t, root, "ein.json", `{"projects":{"decoy":{"path":"."}}}`, 0600)
 	evalTestWrite(t, start, "note.md", "---\nschema_version: 1\nid: m-port\nscope_id: project:app\ndescription: Development port\n---\nUse port 4317.\n", 0600)
@@ -158,7 +162,7 @@ func TestEvalRelativeConfigUsesServerStartDirectory(t *testing.T) {
 	if _, err := cli(t, p.Home, "memory", "save", "--project", "app", "--input", "note.md", "--if-revision", "new", "--request-id", "eval-config"); err != nil {
 		t.Fatal(err)
 	}
-	reply := evalTestCall(t, p.Home, root, `[{"op":"memory_read","id":"m-port"}]`)
+	reply := evalTestCall(t, p.Home, alias, `[{"op":"memory_read","id":"m-port"}]`)
 	blocks := reply.Result.Content
 	if reply.Result.IsError || len(blocks) != 1 || !strings.Contains(blocks[0].Text, "Use port 4317.") {
 		t.Fatalf("expected memory from the server's config, got %+v", reply.Result)

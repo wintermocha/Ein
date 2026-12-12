@@ -73,7 +73,7 @@ type evalLine struct {
 }
 
 func (a app) evalWorker(args []string) error {
-	if len(args) != 1 || !filepath.IsAbs(args[0]) {
+	if len(args) != 2 || !filepath.IsAbs(args[0]) || (args[1] != "" && !filepath.IsLocal(args[1])) {
 		return errors.New("잘못된 조회 작업 경로입니다")
 	}
 	// Verify the cwd selected by exec, not the pathname checked by the parent.
@@ -104,7 +104,7 @@ func (a app) evalWorker(args []string) error {
 			result["lines"] = lines
 		}
 	case evalMemorySearch, evalMemoryRead:
-		binding, err := a.bindProjectAt("", "", false, args[0])
+		binding, err := a.bindProjectAt("", "", false, evalWorkspace{args[0], args[1]})
 		if err == nil {
 			params := map[string]any{"id": op.ID}
 			if op.Op == evalMemorySearch {

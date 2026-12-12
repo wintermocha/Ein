@@ -279,6 +279,31 @@ test("operator holds identify missing runner and timeout without persisting untr
   }
 });
 
+test("herdr holds keep the failed subcommand and code, drop untrusted text, and stay rerunnable", async () => {
+  const { RunnerError } = await import("../src/herdr/runners");
+  const { heldBeforeInput } = await import("../src/orchestrator/dispatch");
+  const issues = [
+    new RunnerError("herdr agent start failed (agent_start_failed). Check the ein server and pane."),
+    new RunnerError("herdr pane run failed (2). Check the ein server and pane."),
+    new RunnerError("herdr agent prompt failed (SECRET-BEARER-DATA here). Check the ein server and pane."),
+  ];
+  const h = createHarness(async req => { throw issues[req.jobId - 1]; });
+  try {
+    for (const _ of issues) h.send("project:web request");
+    await h.dispatcher.idle();
+    const jobs = issues.map((_, index) => h.state.jobs.get(index + 1));
+    expect(jobs[0]?.reason).toStartWith("herdr agent start failed (agent_start_failed). ");
+    expect(jobs[1]?.reason).toStartWith("herdr pane run failed (2). ");
+    expect(jobs[2]?.reason).toBeTruthy();
+    expect(jobs.some(job => job?.reason?.includes("SECRET"))).toBe(false);
+    expect(jobs.every(job => job && heldBeforeInput(job))).toBe(true);
+    expect(heldBeforeInput({ stage: "running/main",
+      reason: "Check that the Ein herdr server is running and its pane is available." })).toBe(true);
+  } finally {
+    await h.close();
+  }
+});
+
 test("after restart the shared main finishes its interrupted turn before an older newly clarified request", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ein-main-resume-"));
   const file = join(dir, "state.sqlite");

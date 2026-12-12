@@ -28,9 +28,14 @@ func TestClaudeModLoadability(t *testing.T) {
 	}
 	calls := filepath.Join(base, "validate-calls")
 	t.Setenv("TEST_VALIDATE_CALLS", calls)
+	t.Setenv("EIN_SNIFFER_ENDPOINT", "http://127.0.0.1:1234")
+	t.Setenv("EIN_SNIFFER_TOKEN_FILE", filepath.Join(base, "parent-token"))
+	t.Setenv("DISABLE_AUTOUPDATER", "0")
 	fake := filepath.Join(base, "claude")
 	script := "#!/bin/sh\ncase \"$1\" in\n--version) echo '0.0.0 (Claude Code)' ;;\n--help) echo '--plugin-dir' ;;\n" +
-		"plugin) echo \"$2 $3\" >> \"$TEST_VALIDATE_CALLS\"; exit \"$TEST_VALIDATE_EXIT\" ;;\n*) echo started ;;\nesac\n"
+		"plugin) echo \"$2 $3\" >> \"$TEST_VALIDATE_CALLS\"\n" +
+		"printf 'endpoint=%s token_file=%s autoupdater_disabled=%s\\n' \"${EIN_SNIFFER_ENDPOINT+set}\" \"${EIN_SNIFFER_TOKEN_FILE+set}\" \"$DISABLE_AUTOUPDATER\" >> \"$TEST_VALIDATE_CALLS\"\n" +
+		"exit \"$TEST_VALIDATE_EXIT\" ;;\n*) echo started ;;\nesac\n"
 	if err := os.WriteFile(fake, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -89,5 +94,15 @@ func TestClaudeModLoadability(t *testing.T) {
 	}
 	if got := validations(); got != 5 {
 		t.Fatalf("an accepted mod must be validated once until Claude Code or the mod changes, got %d validations", got)
+	}
+	log, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(log), "endpoint= token_file= autoupdater_disabled=1\n"); got != 3 {
+		t.Errorf("run claude: want 3 validations without parent bindings and with auto-update disabled, got %d", got)
+	}
+	if got := strings.Count(string(log), "endpoint=set token_file=set autoupdater_disabled=1\n"); got != 2 {
+		t.Errorf("doctor: want 2 validations with parent bindings and auto-update disabled, got %d", got)
 	}
 }

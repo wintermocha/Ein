@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"ein.local/sniffer/internal/config"
@@ -19,7 +18,11 @@ type projectBinding struct {
 	workspace  string
 	processDir string
 	folder     string
-	pinnedDir  string
+	pin        evalWorkspace
+}
+
+type evalWorkspace struct {
+	dir, einConfigRel string
 }
 
 func validBindingID(id string) bool {
@@ -27,11 +30,11 @@ func validBindingID(id string) bool {
 }
 
 func (a app) bindProject(explicit, workspace string, privateRuntime bool) (projectBinding, error) {
-	return a.bindProjectAt(explicit, workspace, privateRuntime, "")
+	return a.bindProjectAt(explicit, workspace, privateRuntime, evalWorkspace{})
 }
 
-func (a app) bindProjectAt(explicit, workspace string, privateRuntime bool, pinnedDir string) (projectBinding, error) {
-	b := projectBinding{id: strings.TrimPrefix(explicit, "project:"), workspace: workspace, folder: os.Getenv(expectedFolderEnv), pinnedDir: pinnedDir}
+func (a app) bindProjectAt(explicit, workspace string, privateRuntime bool, pin evalWorkspace) (projectBinding, error) {
+	b := projectBinding{id: strings.TrimPrefix(explicit, "project:"), workspace: workspace, folder: os.Getenv(expectedFolderEnv), pin: pin}
 	if explicit != "" && !validBindingID(b.id) {
 		return b, errors.New("invalid explicit project ID")
 	}
@@ -42,7 +45,7 @@ func (a app) bindProjectAt(explicit, workspace string, privateRuntime bool, pinn
 		}
 		b.id = expected
 	}
-	cwd := pinnedDir
+	cwd := pin.dir
 	if cwd == "" {
 		var err error
 		cwd, err = os.Getwd()
@@ -101,31 +104,24 @@ func (a app) bindProjectAt(explicit, workspace string, privateRuntime bool, pinn
 }
 
 func (b projectBinding) resolveFolder(c config.Config, path string) (config.Folder, error) {
-	if b.pinnedDir != "" && path == b.pinnedDir {
+	if b.pin.dir != "" && path == b.pin.dir {
 		return c.FolderAtCanonicalPath(path), nil
 	}
 	return c.Folder(path)
 }
 
 func (b projectBinding) loadConfig(paths config.Paths) (config.Config, error) {
-	if b.pinnedDir == "" {
+	if b.pin.einConfigRel == "" {
 		return config.Load(paths)
 	}
-	return config.LoadWithEinConfigReader(paths, func(path string) ([]byte, error) {
-		if !config.Within(b.pinnedDir, path) {
-			return os.ReadFile(path)
-		}
-		rel, err := filepath.Rel(b.pinnedDir, path)
-		if err != nil {
-			return nil, err
-		}
+	return config.LoadWithEinConfigReader(paths, func(_ string) ([]byte, error) {
 		// This worker's cwd has already been matched against the approved handle.
 		root, err := os.OpenRoot(".")
 		if err != nil {
 			return nil, err
 		}
 		defer root.Close()
-		return root.ReadFile(rel)
+		return root.ReadFile(b.pin.einConfigRel)
 	})
 }
 

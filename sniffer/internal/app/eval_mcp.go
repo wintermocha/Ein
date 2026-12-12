@@ -37,24 +37,45 @@ type evalRunner struct {
 	rootHandle             *os.File
 	rootInfo               os.FileInfo
 	einConfig              string
+	rootRelativeEinConfig  string
 }
 
 func (r *evalRunner) pinWorkspace() error {
-	handle, err := os.Open(r.root)
+	badRoot := errors.New("eval-mcp --root에 접근 가능한 프로젝트 절대 경로를 지정하세요")
+	if !filepath.IsAbs(r.root) {
+		return badRoot
+	}
+	dir, err := filepath.EvalSymlinks(r.root)
+	if err != nil || dir == string(filepath.Separator) {
+		return badRoot
+	}
+	handle, err := os.Open(dir)
 	if err != nil {
-		return errEvalRoot
+		return badRoot
 	}
 	info, err := handle.Stat()
 	if err != nil || !info.IsDir() {
 		handle.Close()
-		return errEvalRoot
+		return badRoot
 	}
 	einConfig, err := config.EinConfigPath()
 	if err != nil {
 		handle.Close()
 		return errors.New("서버 시작 위치에서 EIN_CONFIG 경로를 확인할 수 없습니다")
 	}
+	r.root = dir
 	r.rootHandle, r.rootInfo, r.einConfig = handle, info, einConfig
+	// Keep EIN_CONFIG's logical path for relative registrations. Compare its
+	// location at startup so a path alias cannot bypass the rooted read.
+	configLocation := einConfig
+	if !config.Within(dir, configLocation) {
+		if parent, err := filepath.EvalSymlinks(filepath.Dir(einConfig)); err == nil {
+			configLocation = filepath.Join(parent, filepath.Base(einConfig))
+		}
+	}
+	if config.Within(dir, configLocation) {
+		r.rootRelativeEinConfig, _ = filepath.Rel(dir, configLocation)
+	}
 	return nil
 }
 
@@ -69,19 +90,11 @@ func (a app) evalMCP(args []string) error {
 	if err := parse(f, args); err != nil {
 		return err
 	}
-	badRoot := errors.New("eval-mcp --root에 접근 가능한 프로젝트 절대 경로를 지정하세요")
-	if !filepath.IsAbs(*root) {
-		return badRoot
-	}
-	dir, err := filepath.EvalSymlinks(*root)
-	if err != nil || dir == string(filepath.Separator) {
-		return badRoot
-	}
 	executable, err := os.Executable()
 	if err != nil {
 		return errors.New("조회 작업 프로세스를 시작할 수 없습니다")
 	}
-	runner := defaultEvalRunner(executable, dir, a.paths.Home)
+	runner := defaultEvalRunner(executable, *root, a.paths.Home)
 	if err := runner.pinWorkspace(); err != nil {
 		return err
 	}
@@ -144,7 +157,7 @@ func (r evalRunner) runOp(ctx context.Context, op evalOperation, maxBytes, maxLi
 		return nil, errors.New("기억을 조회하려면 EIN_HOME을 프로젝트 디렉터리 밖에 두고 서버를 다시 연결하세요")
 	}
 	var status evalWorkerStatus
-	cmd.Args = append(cmd.Args, r.root)
+	cmd.Args = append(cmd.Args, r.root, r.rootRelativeEinConfig)
 	cmd.ExtraFiles = []*os.File{r.rootHandle}
 	cmd.Env = append(cmd.Environ(), "EIN_CONFIG="+r.einConfig)
 	cmd.Stderr = &status

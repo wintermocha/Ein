@@ -211,7 +211,8 @@ test("task clean removes aged abandoned and merged worktrees but preserves recen
   const force = await repo.ein(["task", "clean", dirty, "--force"]);
   expect(force.code, force.err).toBe(0);
   expect(existsSync(repo.tree(dirty))).toBe(false);
-});
+  // 7 spawns (5 adds, 2 cleans) ~1.3s locally; macOS CI runs >=2.3x slower, so 12s keeps >2x headroom.
+}, 12_000);
 
 /** Without `groups` the ledger predates process-group tracking and has no processGroup column. */
 function verificationLedger(path: string, rows: Record<string, string>, groups?: Record<string, number>) {
@@ -258,7 +259,8 @@ test("batch task clean removes legacy worktrees only when the ledger proves they
   expect(cleanup.err).toContain(`작업 ${dirty} 보존: 커밋하지 않은 변경이 있습니다.`);
   expect(cleanup.err).toContain(`작업 ${recent} 보존: 정리 유예 기간이 지나지 않았습니다.`);
   expect(repo.git(["branch", "--list", "codex/ein-task-" + approved])).toContain(approved);
-});
+  // Locks serialize the 9 adds: 10 spawns ~1.75s locally (~0.17s each); CI >=2.3x slower (~0.6s each, ~6s), so 15s.
+}, 15_000);
 
 test("task clean preserves ended ledger tasks whose recorded worker group exit is unconfirmed", async () => {
   using repo = repository();
@@ -314,7 +316,8 @@ test("task clean ID --confirm-ended removes a legacy worktree without a ledger r
     expect(response.code, response.err).toBe(0);
     expect(existsSync(repo.tree(id))).toBe(false);
   }
-});
+  // 14 spawns (7 adds, 7 cleans) ~2.15s locally; CI >=2.3x slower (>=5s observed), so 20s.
+}, 20_000);
 
 test("task clean refuses --confirm-ended for owned or ledger-recorded worktrees and --force for legacy ones", async () => {
   using repo = repository();
@@ -340,7 +343,8 @@ test("task clean refuses --confirm-ended for owned or ledger-recorded worktrees 
   expect(unreadable.code, unreadable.err).toBe(0);
   expect(unreadable.err).toContain(`작업 ${id} 보존: 검수 원장을 읽을 수 없어 작업이 끝났는지 확인할 수 없습니다.`);
   expect(existsSync(repo.tree(id))).toBe(true);
-});
+  // 7 spawns (3 adds, 4 CLI calls) ~1.2s locally; CI >=2.3x slower leaves under 2x headroom at 5s, so 12s.
+}, 12_000);
 
 test("ein task --worktree waits for another creator to finish Git's worktree metadata", async () => {
   using repo = repository();
@@ -420,4 +424,5 @@ test("cancellation preserves a clean worktree even after the configured grace pe
     await task.exited;
     events.releaseLock();
   }
-});
+  // 6 spawns ~1.0-1.2s locally; CI >=2.3x slower leaves under 2x headroom at 5s, so 12s.
+}, 12_000);

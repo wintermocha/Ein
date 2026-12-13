@@ -350,8 +350,8 @@ CLI 검증은 일반 터미널 두 개에서 [공통 환경](#격리-설치)을 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | E2 | CLI | DM: `project:verify-alpha lines.txt 전체를 한 번만 읽고 첫째 줄만 그대로 답해 줘.` | 사람이 화면에 입력하지 않아도 작업이 끝나고 같은 DM에 첫째 줄이 답장으로 옴. `ein jobs show <번호>`에서 실행 완료와 Slack 전송을 확인 | 일부 통과 R5 | 통과 R8 | 제외 자동배정 | 미실행 |
 | E3 | CLI | `mv lines.txt "$V/"`로 파일을 치운 뒤 DM: `project:verify-alpha 둘째 줄은?` | 새 창을 열지 않고 같은 세션이 둘째 줄을 정확히 답함 | 일부 통과 R5 | 통과 R8 | 제외 자동배정 | 미실행 |
-| E4 | CLI | `herdr --session ein agent list`로 작업 pane을 찾아 `herdr --session ein pane close <pane ID>`로 닫은 뒤 DM: `project:verify-alpha 셋째 줄은?` | 새 pane이 열리고 셋째 줄을 정확히 답함. `herdr --session ein pane process-info --pane <새 pane ID>`의 실행 인자에 저장된 세션 ID가 있음(Claude Code `--resume <ID>`, Codex `resume <ID>`). OMO는 RPC 세션 ID가 유지되는지 확인 | 일부 통과 R5 | 실패 #261 | 제외 자동배정 | 미실행 |
-| E5 | CLI | 작업 pane에서 직접 새 대화를 시작한 뒤(Claude Code `/clear`, Codex `/new`) DM: `project:verify-alpha 넷째 줄은?` | 요청이 그 창에 입력되지 않고 보류됨. `ein jobs show <번호>`에 세션을 확인하지 못했다는 사유가 남음 | 일부 통과 R5 | 실패 #261 | 제외 자동배정 | 보류 OMO 대화 교체 방법 확인 필요 |
+| E4 | CLI | `herdr --session ein agent list`로 작업 pane을 찾아 `herdr --session ein pane close <pane ID>`로 닫은 뒤 DM: `project:verify-alpha 셋째 줄은?` | 새 pane이 열리고 셋째 줄을 정확히 답함. `herdr --session ein pane process-info --pane <새 pane ID>`의 실행 인자에 저장된 세션 ID가 있음(Claude Code `--resume <ID>`, Codex `resume <ID>`). OMO는 RPC 세션 ID가 유지되는지 확인 | 일부 통과 R5 | 통과 R9 | 제외 자동배정 | 미실행 |
+| E5 | CLI | 작업 pane에서 직접 새 대화를 시작한 뒤(Claude Code `/clear`, Codex `/new`) DM: `project:verify-alpha 넷째 줄은?` | 요청이 그 창에 입력되지 않고 보류됨. `ein jobs show <번호>`에 세션을 확인하지 못했다는 사유가 남음 | 일부 통과 R5 | 일부 통과 R9 | 제외 자동배정 | 보류 OMO 대화 교체 방법 확인 필요 |
 | E6 | CLI | 검증이 직접 띄웠고 다른 작업이 없는 서버인지 확인한 뒤 서버 `ein`을 멈추고 설정 파일을 옮긴 뒤, 에이전트 세션의 셸(`HERDR_AGENT`가 설정된 pane)에서 설정을 다시 진행해 소유자 확정(`ein setup --confirm <사용자 ID>`)이 서버를 띄우게 함. 새 설정의 수신 기록 경로를 다시 격리하고 프로젝트를 재연결한 뒤 시험 파일을 복원해 E2 실행 | 설정이 "Herdr 작업공간 … 준비 완료."를 출력하고, 작업 탭의 에이전트가 설정한 실행기 종류로 인식되어 작업이 끝남 | 미실행 | 통과 R8 | 제외 자동배정 | 미실행 |
 | E7 | CLI | 검증이 직접 띄웠고 다른 작업이 없는 서버인지 확인한 뒤 `herdr --session ein server stop`으로 서버를 멈춘 뒤 요청을 보냄 | `ein jobs show <번호>`의 보류 사유가 실패한 herdr 명령과 오류 코드(`herdr <명령> failed (<코드>).`)로 시작 | 미실행 | 통과 R8 | 제외 자동배정 | 미실행 |
 | TUI-01 | Desktop | 연결된 A의 ID를 `project:<ID>`로 지정한 DM과 같은 스레드의 후속 요청 전송(E2·E3) | TUI의 `ein` 서버에서 설정한 실행기와 A의 경로를 확인. 같은 세션이 두 요청을 처리하고 각각 원래 위치에 답장 | 미실행 | 미실행 | 제외 자동배정 | 미실행 |
@@ -435,11 +435,15 @@ Desktop의 Cue를 확인합니다. 기존 Herdr 터미널용 Cue의 [검증 기�
   - E1은 `--session` 방식으로 DM 답장 한 건을 확인했고, 같은 접수 번호 재제출 뒤에도 `slack_deliveries`는 1건이었습니다. `--pane`은 영숫자 pane ID(`w5Z:p6`)를 거부했고, 숫자형 ID(`w2:p2`)에서는 herdr가 세션 ID를 보고하지 않아 연결하지 못했습니다(#261).
   - E2·E3는 같은 pane이 두 요청을 처리했습니다. 예전 E2 문구에서는 Claude가 첫 줄만 읽어 E3를 답하지 못했으므로 "전체를 한 번만 읽고"로 바꿨습니다. E4는 새 pane 없이 "Verify the saved claude session identity …"로 보류됐고, E5는 `/clear`로 바뀐 새 대화에 요청이 입력됐습니다. 둘 다 Claude 세션 ID가 저장되지 않아서입니다(#261).
   - E6은 `HERDR_AGENT`가 있는 검증 에이전트 셸에서 `ein setup --confirm`이 서버를 띄웠고, 새 서버의 작업 pane이 `claude`로 인식돼 E2를 끝냈습니다. E7의 보류 사유는 `herdr api snapshot failed (server_not_running).`으로 시작했습니다.
+- **R9** Claude Code (2026-12-13, macOS arm64 Darwin 25.6.0): R8과 같은 `dev` 10a2196 격리 설치, Claude Code 2.1.346, `--model sonnet`, herdr 0.9.5, 앱 `A0CREN405TP`. R8과 달리 `herdr integration install claude`(v11)를 설치해 `~/.claude/settings.json`에 `SessionStart` 훅을 더했습니다. 이후 작업 pane의 `agent_session`에 Claude 세션 ID가 보고됐고 E1의 `--pane`, E4, E5만 다시 실행했습니다.
+  - E1은 `ein slack connect --pane w2:p4`(숫자형 ID)가 연결됐고, DM 하나에 답장이 한 번 왔습니다(`slack_deliveries` 1건). 영숫자 pane ID를 거부하는 문제는 남아 있습니다(#261).
+  - E4는 pane을 닫은 뒤 새 pane이 `--resume <저장된 ID>`로 열려 셋째 줄을 정확히 답했습니다(`lines.txt`는 미리 치움).
+  - E5는 `/clear` 뒤 herdr가 새 세션 ID를 보고했고, 요청은 새 대화에 입력되지 않고 보류됐습니다. 다만 보류 사유가 `Check the claude session's readiness in its reserved pane.`이었습니다. `/clear` 뒤 herdr가 에이전트 이름(`name`)을 비우자 Ein이 복구 경로로 들어갔고, 실행 기록 확인 실패가 일반 문구로 바뀜 것으로 보입니다. 세션을 확인하지 못했다는 사유는 남지 않았습니다(#261).
 
 비고입니다.
 
 - Claude Code의 C2는 답에 기억 값이 반영됐고 R8에서는 주입 문맥이 대화 기록에 남은 것도 확인했는데, 전달 기록은 `uncertain`으로 남았습니다. mod는 hook 결과에 전달한 문맥이 그대로 남아 있을 때만 `emitted`로 기록합니다. 실제 Claude Code에서 이 조건이 왜 성립하지 않는지는 확인하지 않았습니다.
-- Claude Code의 세션 ID는 herdr가 보고하는 `agent_session`에서만 얻습니다. herdr의 Claude 통합이 없으면 이 값이 비어 E1의 `--pane`, E4, E5가 실패합니다(R8, #261).
+- Claude Code의 세션 ID는 herdr가 보고하는 `agent_session`에서만 얻습니다. herdr의 Claude 통합이 없으면 이 값이 비어 E1의 `--pane`, E4, E5가 실패하고(R8), 통합을 설치하면 동작합니다(R9). Claude Code로 E1·E4·E5를 검증할 때는 먼저 `herdr integration status`에서 `claude`가 설치됐는지 확인합니다. 통합 없이도 동작하게 할지, 설치 절차가 안내할지는 #261에서 정합니다.
 - Codex의 E2~E5는 Slack을 거치지 않고 `HerdrRunner`와 `createRunTurn`을 직접 호출해 확인한 것이라 일부 통과로 적었습니다. 세션 유지, 재개, 바뀐 대화 차단은 이 직접 호출이 보조 근거입니다. Slack DM으로 보내는 6절의 절차로는 Claude Code만 했습니다(R8).
 - Codex의 F1과 F2는 #271에 통과했다는 기록만 있고 절차는 남아 있지 않습니다.
 

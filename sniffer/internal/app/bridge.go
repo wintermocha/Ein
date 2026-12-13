@@ -17,16 +17,20 @@ import (
 
 type bridgeInput struct {
 	recall.Binding
-	Query      string          `json:"query,omitempty"`
-	Context    string          `json:"context,omitempty"`
-	Name       string          `json:"name,omitempty"`
-	Arguments  json.RawMessage `json:"arguments,omitempty"`
-	Decision   native.Decision `json:"decision,omitempty"`
-	DeliveryID string          `json:"delivery_id,omitempty"`
-	Epoch      int             `json:"epoch,omitempty"`
-	Outcome    string          `json:"outcome,omitempty"`
-	Role       string          `json:"role,omitempty"`
-	AgentID    string          `json:"agent_id,omitempty"`
+	Prepared       []native.Reference `json:"prepared,omitempty"`
+	Carry          []native.Reference `json:"carry,omitempty"`
+	PriorRequestID string             `json:"prior_request_id,omitempty"`
+	PriorEpoch     *int               `json:"prior_epoch,omitempty"`
+	Query          string             `json:"query,omitempty"`
+	Context        string             `json:"context,omitempty"`
+	Name           string             `json:"name,omitempty"`
+	Arguments      json.RawMessage    `json:"arguments,omitempty"`
+	Decision       native.Decision    `json:"decision,omitempty"`
+	DeliveryID     string             `json:"delivery_id,omitempty"`
+	Epoch          int                `json:"epoch,omitempty"`
+	Outcome        string             `json:"outcome,omitempty"`
+	Role           string             `json:"role,omitempty"`
+	AgentID        string             `json:"agent_id,omitempty"`
 	// Claude's live context window figures for the handoff suggestion.
 	ContextTokens  int64    `json:"context_tokens,omitempty"`
 	ContextPercent int      `json:"context_percent,omitempty"`
@@ -35,7 +39,7 @@ type bridgeInput struct {
 
 func (a app) bridge(args []string) error {
 	if len(args) != 1 {
-		return errors.New("bridge requires begin, tool, complete, ack, cancel, reset, write, or handoff")
+		return errors.New("bridge requires prepare, bootstrap, begin, tool, complete, ack, cancel, reset, write, or handoff")
 	}
 	b, err := io.ReadAll(io.LimitReader(a.in, 128*1024+1))
 	if err != nil {
@@ -70,6 +74,20 @@ func (a app) bridge(args []string) error {
 	ctx := context.Background()
 	var value any
 	switch args[0] {
+	case "prepare", "bootstrap":
+		if in.Host != "claude" || in.AgentID != "" || os.Getenv("EIN_SNIFFER_ROLE") == "memory-agent" {
+			return errors.New("initial memory requires a main Claude session")
+		}
+		if args[0] == "prepare" {
+			value, err = service.Prepare(ctx, in.Binding)
+			break
+		}
+		var prior *recall.Pending
+		if len(in.Carry) > 0 && in.PriorEpoch != nil && in.PriorRequestID != "" {
+			prior = &recall.Pending{RequestID: in.PriorRequestID, Epoch: in.PriorEpoch,
+				Decision: native.Decision{Decision: "inject", References: in.Carry}}
+		}
+		value, err = service.Bootstrap(ctx, in.Binding, in.Query, prior, in.Prepared)
 	case "begin":
 		value, err = service.Begin(ctx, recall.BeginInput{Binding: in.Binding, Query: in.Query, Context: in.Context})
 	case "tool":

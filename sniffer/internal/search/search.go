@@ -5,6 +5,7 @@ package search
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -250,19 +251,47 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 	if limit > 100 {
 		return nil, errors.New("search limit exceeds 100")
 	}
+	q := normalize(query)
+	hits, err := rank(s, projectID, q, false)
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, err
+}
+
+func AlwaysOn(s model.Snapshot, projectID string) ([]model.Memory, error) {
+	hits, err := rank(s, projectID, "", true)
+	if err != nil {
+		return nil, err
+	}
+	var out []model.Memory
+	for _, hit := range hits {
+		if hit.Memory.AlwaysOn {
+			out = append(out, hit.Memory)
+		}
+	}
+	return out, nil
+}
+
+func rank(s model.Snapshot, projectID, q string, alwaysOn bool) ([]Hit, error) {
 	dist, err := distances(s, projectID)
 	if err != nil {
 		return nil, err
+	}
+	if alwaysOn && !slices.ContainsFunc(s.Memories, func(m model.Memory) bool { return m.AlwaysOn }) {
+		return nil, nil
 	}
 	memories, err := List(s, projectID, "")
 	if err != nil {
 		return nil, err
 	}
-	q := normalize(query)
-	if q == "" {
+	if q == "" && !alwaysOn {
 		return []Hit{}, nil
 	}
-	expanded := expansions(q, s.Glossary)
+	var expanded []string
+	if !alwaysOn {
+		expanded = expansions(q, s.Glossary)
+	}
 	type group struct {
 		chosen   model.Memory
 		score    float64
@@ -272,13 +301,23 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 	}
 	groups := map[string]*group{}
 	for _, m := range memories {
+		if alwaysOn && m.Key == "" && !m.AlwaysOn {
+			continue
+		}
 		key := "id:" + m.ID
 		if m.Key != "" {
 			key = "key:" + m.Key
 		}
-		score := textScore(m, q)
-		for _, term := range expanded {
-			score += 0.35 * textScore(m, term)
+		score := 0.0
+		if alwaysOn {
+			if m.AlwaysOn {
+				score = 1
+			}
+		} else {
+			score = textScore(m, q)
+			for _, term := range expanded {
+				score += 0.35 * textScore(m, term)
+			}
 		}
 		g := groups[key]
 		if g == nil {
@@ -302,7 +341,7 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 	out := []Hit{}
 	conflicts := []string{}
 	for _, g := range groups {
-		if g.score <= 0 {
+		if g.score <= 0 || (alwaysOn && len(g.tied) > 0) {
 			continue
 		}
 		// A stored conflict fails only the searches that reach its key.
@@ -328,8 +367,5 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 		}
 		return out[i].Memory.ID < out[j].Memory.ID
 	})
-	if len(out) > limit {
-		out = out[:limit]
-	}
 	return out, nil
 }

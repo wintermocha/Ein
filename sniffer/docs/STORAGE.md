@@ -78,6 +78,7 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 | `key` | 아니요 | 의미상 규칙 이름; 최대 256 bytes; 같은 범위 안에서 유일 |
 | `aliases` | 아니요 | 문자열 배열; 최대 32개, 항목당 최대 256 bytes |
 | `tags` | 아니요 | 문자열 배열; 최대 32개, 항목당 최대 256 bytes |
+| `always_on` | 아니요 | YAML 불리언. `true`이면 세션 시작 시 기본 기억 후보가 됩니다. 생략하거나 `false`로 저장하면 일반 기억으로 검색됩니다. |
 | `updated_at` | 아니요 | RFC 3339 시각 문자열 |
 | `expires` | 아니요 | 시간대가 있는 RFC 3339 시각. 해당 시각부터 만료되며, 없으면 만료되지 않음 |
 | `derived_from` | 아니요 | 원본 `id`와 Git blob `revision` 객체 |
@@ -87,6 +88,8 @@ Markdown 본문은 비어 있으면 안 됩니다. YAML frontmatter의 필드 �
 | `read_only` | 아니요 | 문자열 `"true"`만 허용. 사람 작성 기억과 같이 보호한다 |
 
 전체 입력 파일은 최대 96 KiB, frontmatter는 최대 16 KiB, 정규화된 본문은 최대 64 KiB까지 허용합니다. `description`, `body`, `key`는 Unicode NFC와 LF 줄바꿈을 기준으로 다룹니다.
+
+기존 기억을 기본 기억으로 지정하려면 `memory read --format markdown`으로 읽은 문서의 frontmatter에 `always_on: true`를 추가하고 현재 blob의 `revision`으로 `memory save`를 실행합니다. 해제하려면 `always_on: false`로 바꾸거나 필드를 지워 저장합니다. 이 설정만 바꾸면 `revision`은 달라지지만 `content_hash`와 교정 횟수 `n`은 유지됩니다. 기본 기억 후보에도 같은 범위·우선순위·만료·중복·출력 상한이 적용됩니다.
 
 - **YAML 제한**: 표준 YAML 파서를 쓰되 이 스키마에 정의된 형식만 받습니다. 중복 키, 알 수 없는 필드, 숫자로 된 `description`, 복잡한 객체 태그, 앵커, YAML 별칭(`*alias`), 다중 YAML 문서는 모두 거부합니다(검색용 `aliases` 문자열 배열은 지원합니다).
 - **경로·무결성 검사**: 파일 경로는 `scope_id`와 `id`로 계산한 경로와 정확히 일치해야 합니다. `../`, 절대 경로, 역슬래시, 잘못된 슬러그, 중복 ID, 범위 불일치, 심볼릭 링크·gitlink·실행 권한 비트가 붙은 커밋 항목은 거부합니다. 레지스트리와 용어집 JSON에서도 중복 키나 잘못된 구조는 허용하지 않습니다.

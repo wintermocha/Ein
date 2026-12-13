@@ -102,10 +102,11 @@ export class ReceiverState {
   consume(event: unknown, policy: Policy & BookmarkPolicy, transcribeVoice = true): RoutedEvent["track"] {
     const ownsThread = (channel: string, threadTs: string) => {
       const ownership = this.#threads.ownership(channel, threadTs);
-      if (ownership !== "tracked") return ownership === "owned";
+      // Directly queued attached work can own a live conversation before its first recorded event.
+      if (ownership === "owned" || this.inbox?.ownsThread(channel, threadTs)) return true;
+      if (ownership === "untracked") return false;
       // Orchestration accepts follow-ups as soon as a first mention queues, even before our reply.
       if (this.mode !== "listen" && this.voice.ownsThread(channel, threadTs)) return true;
-      if (this.inbox) return this.inbox.ownsThread(channel, threadTs);
       return this.mode === "orchestrate" && Boolean(this.#db.query(`SELECT 1 FROM jobs
         WHERE channel = ? AND threadTs = ? AND source IN ('mention', 'thread-mention') LIMIT 1`)
         .get(channel, threadTs));

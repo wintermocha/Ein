@@ -174,6 +174,27 @@ test.each(["voice", "attached"])("expired %s ownership ignores old mentions but 
     .toEqual(["m:CROOM:10.0", "m:CROOM:12.1", "m:CROOM:13.0", "m:CROOM:14.0"]);
 });
 
+test("a live delegated task routes follow-ups without thread history but its cancelled receipt cannot revive an expired thread", () => {
+  const { state, inbox, jobs } = attachedReceiver();
+  const receipt = inbox.enqueue({ key: "source", channel: mention.channel, threadTs: mention.ts, user: mention.user, text: "inspect" });
+  expect(inbox.claim(false)?.receipt).toBe(receipt);
+  const task = inbox.tasks.delegate(receipt, spec, "/", "codex");
+  const followUp = { ...mention, type: "message", thread_ts: mention.ts, ts: "11.0", text: "details" };
+  state.pruneHistory(expired);
+  state.consume(followUp, policy);
+  const request = inbox.claim(false);
+  expect(request?.text).toBe(followUp.text);
+  if (!request) throw new Error("Missing follow-up");
+  inbox.reply(request.receipt, "noted");
+  jobs.settleDelivery(claim(state), { kind: "sent", ts: "12.0" });
+  expect(inbox.tasks.cancelTask(task)).toBe(true);
+  jobs.settleDelivery(claim(state), { kind: "sent", ts: "13.0" });
+  state.pruneHistory(expired);
+  state.consume({ ...followUp, ts: "14.0" }, policy);
+  expect(state.threads()).toEqual([]);
+  expect(inbox.claim(false)).toBeUndefined();
+});
+
 test("pending controls keep DM approval threads until the command is settled", () => {
   const { state, db, inbox, jobs } = attachedReceiver();
   state.consume(dm, policy);

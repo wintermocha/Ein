@@ -42,6 +42,8 @@ ein memory read --id search-index-owner
 
 같은 프로젝트의 하위 폴더에서 실행해도 동일한 기억을 찾습니다. `memory read`는 기본적으로 본문과 현재 `revision`을 JSON으로 출력하며, Markdown 원문이 필요할 때는 `--format markdown` 옵션을 붙입니다.
 
+자동 회상은 짧은 기억도 저장한 설명(`description`)을 요약으로 전달합니다. 설명만으로 판단할 수 있도록 핵심 결론을 적어 두세요. 수치나 예외를 확인할 때는 같은 프로젝트에서 `ein memory read --id <받은 ID> --if-revision <받은 revision>`으로 해당 버전의 전문을 읽습니다. 조회에 실패하면 이전 요약을 근거로 삼지 말고 필요할 때 다시 검색하세요.
+
 - 기존 기억을 고칠 때는 `memory read`로 확인한 `revision`을 `--if-revision`에 넣고 새 `--request-id`를 지정하세요.
 - 같은 저장 작업을 네트워크나 프로세스 중단으로 다시 시도할 때는 처음 썼던 `--request-id`를 그대로 넘겨야 중복 저장을 막습니다.
 
@@ -100,7 +102,7 @@ ein delegate --cwd services/indexer -- ein run codex
 
 `sniffer doctor --host codex`를 실행하면 해당 CLI가 로컬에서 필요한 기능을 지원하는지 점검합니다(`claude`, `agy`도 동일). 로그인 상태, 모델 사용 권한, 실제 회상 결과는 각 제품 세션 안에서 확인하세요.
 
-회상 과정에서는 기억 에이전트가 검색어를 고르고 본문을 읽은 뒤 관련 기억의 ID와 revision만 돌려줍니다. 그러면 Go 엔진이 실제 본문을 주입하기 전에 최신 버전과 허용 범위, 이전 전달 여부를 다시 검사합니다. 기억을 새로 저장하거나 상위 범위로 승격하는 작업은 메인 모델이 별도 writer 도구 또는 명시적 CLI 명령으로 처리합니다. 한영 검색어 처리, Git 기반 충돌 감지, 중단된 쓰기 복구는 v0.4.0 공통 엔진이 담당합니다. [제품별 연결](docs/INTEGRATIONS.md) · [엔진 구조](docs/ARCHITECTURE.md) · [운영·복구](docs/OPERATIONS.md)
+회상 과정에서는 기억 에이전트가 검색어를 고르고 본문을 읽은 뒤 관련 기억의 ID와 revision만 돌려줍니다. Go 엔진은 요약과 출처를 전달하기 전에 최신 버전과 허용 범위, 이전 전달 여부를 다시 검사합니다. 기억을 새로 저장하거나 상위 범위로 승격하는 작업은 메인 모델이 별도 writer 도구 또는 명시적 CLI 명령으로 처리합니다. 한영 검색어 처리, Git 기반 충돌 감지, 중단된 쓰기 복구는 v0.4.0 공통 엔진이 담당합니다. [제품별 연결](docs/INTEGRATIONS.md) · [엔진 구조](docs/ARCHITECTURE.md) · [운영·복구](docs/OPERATIONS.md)
 
 ## 검증과 출처
 

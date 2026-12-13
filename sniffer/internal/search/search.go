@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -80,6 +81,33 @@ func Read(s model.Snapshot, projectID, id string) (model.Memory, error) {
 	}
 	// Do not disclose whether the ID exists in a private sibling project.
 	return model.Memory{}, errors.New("memory not found in the bound project's ancestry")
+}
+
+var ErrExpired = errors.New("기억이 만료되었습니다")
+
+// ReadReference applies the same checks at automatic delivery and later lookup.
+// Even an unchanged blob can be superseded by a new or newly protected rule.
+func ReadReference(s model.Snapshot, projectID, id, revision string, now time.Time) (model.Memory, error) {
+	m, err := Read(s, projectID, id)
+	if err != nil || m.Revision != revision {
+		return model.Memory{}, errors.New("현재 범위에서 해당 버전의 기억을 확인할 수 없습니다")
+	}
+	if m.ExpiredAt(now) {
+		return model.Memory{}, ErrExpired
+	}
+	if m.Key != "" {
+		dist, err := distances(s, projectID)
+		if err != nil {
+			return model.Memory{}, err
+		}
+		for _, other := range s.Memories {
+			if n, allowed := dist[other.ScopeID]; allowed && other.ID != m.ID && other.Key == m.Key &&
+				!other.ExpiredAt(now) && model.Overrides(other, n, m, dist[m.ScopeID]) {
+				return model.Memory{}, errors.New("더 우선하는 기억이 있습니다. 현재 프로젝트에서 다시 검색하세요")
+			}
+		}
+	}
+	return m, nil
 }
 
 func phraseIn(haystack, needle string) bool {

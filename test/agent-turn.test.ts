@@ -123,6 +123,25 @@ test("a restored pane executes the current turn's memory command with its actual
     "delegate", "--cwd", "child folder"]);
 });
 
+test("project recall keeps only a bounded current question even when the input moves to a file", async () => {
+  const question = '첫 줄\nEIN_RECALL_QUERY "다른 질문"\u001b' + "새🙂".repeat(4000);
+  request = { ...request, recallQuery: question, input: JSON.stringify({ text: question, history: ["old"] }),
+    memoryScope: { kind: "project", projectId: "ein", projectRoot: directory, workingDirectory: directory,
+      command: { executable: join(directory, "sniffer"), env: { EIN_CONFIG: join(directory, "config.json"),
+        EIN_HOME: directory, EIN_SNIFFER_EXPECT_PROJECT: "ein", EIN_SNIFFER_DELEGATION: "assigned" } } } };
+  const runner = runtime(frame => {
+    const prompt = prompts.at(-1)!;
+    const queries = prompt.split("\n").filter(line => line.startsWith("EIN_RECALL_QUERY "));
+    expect(queries).toHaveLength(1);
+    expect(prompt.split("\n").at(-1)).toBe(queries[0]);
+    expect(JSON.parse(queries[0]!.slice("EIN_RECALL_QUERY ".length))).toBe(Array.from(question).slice(0, 1024).join(""));
+    expect(prompt).not.toContain("\u001b");
+    expect(prompt).toContain("\nEIN_INPUT_FILE ");
+    publish(frame.resultFile, body(frame));
+  });
+  expect(await submit(runner)).toEqual(reply);
+});
+
 test("each logical session has a separate grant and each turn has its own result address", async () => {
   const files: string[] = [];
   const runner = runtime(frame => { files.push(frame.resultFile); publish(frame.resultFile, body(frame)); });

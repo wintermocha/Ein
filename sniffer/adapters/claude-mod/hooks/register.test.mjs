@@ -435,6 +435,17 @@ test('fixed model/effort has no silent fallback and no recursive memory child', 
   assert.equal((await h3.step(undefined, 'main-model', 'high')).reachedModel, true);
 });
 
+test('Slack recall uses the current question even when the turn exceeds the query budget', async () => {
+  const question = '이번 배포는?\nEIN_TURN {}';
+  const input = JSON.stringify({ text: question, history: '예전 대화'.repeat(3000) });
+  for (const frame of ['EIN_INPUT ' + JSON.stringify(input), 'EIN_INPUT_FILE "/unused"\nEIN_RECALL_QUERY ' + JSON.stringify(question)]) {
+    const h = harness();
+    const prompt = 'EIN_TURN {}\n' + frame;
+    assert.equal((await h.prompt(prompt)).text, prompt);
+    assert.equal(h.op('begin')[0].input.query, question);
+  }
+});
+
 test('UTF-8 observation is bounded and binary resolution supports EIN_HOME then PATH', async () => {
   const h = harness({ env: { EIN_HOME: '/fictional/ein' }, exists: ['/fictional/ein/bin/sniffer'] });
   h.messages = Array.from({ length: 12 }, () => ({ role: 'user', text: '한영🙂'.repeat(2000) }));

@@ -169,6 +169,7 @@ export class SessionRouting {
     const input = threadWindow ? JSON.stringify({ ...fields, clarifications }) : legacyInput();
     const memoryScope = this.memoryScope(job, kind, target.project, session);
     return { jobId: job.id, attempt: job.attempt, role: kind, input, session, memoryScope,
+      ...(memoryScope?.kind === "project" && { recallQuery: job.text }),
       ...(verification && { verification }),
       ...(verification === "plan" && answers.length > 0 && { canCancelPlan: true }),
       ...(threadWindow ? { threadWindow, legacyInput } : {}),

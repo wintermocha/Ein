@@ -111,7 +111,7 @@ func Decode(host string, raw []byte) (Event, error) {
 		}
 		switch e.Name {
 		case "UserPromptSubmit":
-			e.Query = field(m, "prompt")
+			e.Query = promptQuery(field(m, "prompt"))
 		case "PreToolUse", "PostToolUse":
 			// Tool observations supplement the main prompt; they must never
 			// replace it with a tool name or file path.
@@ -375,6 +375,33 @@ func resultText(raw json.RawMessage) string {
 	}
 	visit(value, 0)
 	return strings.Join(parts, "\n")
+}
+
+func promptQuery(prompt string) string {
+	if !strings.HasPrefix(prompt, "EIN_TURN ") {
+		return prompt
+	}
+	line := prompt[strings.LastIndexByte(prompt, '\n')+1:]
+	kind, encoded, ok := strings.Cut(line, " ")
+	var value string
+	if !ok || json.Unmarshal([]byte(encoded), &value) != nil {
+		return prompt
+	}
+	switch kind {
+	case "EIN_INPUT":
+		var input struct{ Text string }
+		if json.Unmarshal([]byte(value), &input) != nil {
+			return prompt
+		}
+		value = input.Text
+	case "EIN_RECALL_QUERY":
+	default:
+		return prompt
+	}
+	if value == "" {
+		return prompt
+	}
+	return contextClip(value, 8192)
 }
 
 var contextPrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)

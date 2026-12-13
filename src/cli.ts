@@ -156,6 +156,7 @@ async function main(args: string[], debug: boolean) {
   const config = loadConfig(configPath);
   switch (command) {
     case "check":
+      (await import("./setup/project-validation")).validateProjectRoots(config.projects);
       console.log("Ein 설정을 확인했습니다 (오프라인).");
       return;
     case "replay":

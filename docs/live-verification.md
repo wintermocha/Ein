@@ -411,7 +411,7 @@ Desktop의 Cue를 확인합니다. 기존 Herdr 터미널용 Cue의 [검증 기�
 - **R7** 2026-12-11~12 · macOS arm64 · Slack 설정과 수신
   - D1은 #265에서 첫 질문과 App ID 안내까지 확인했습니다. DM 수신과 소유자 확정 안내는 실제 화면에서 확인하지 못했습니다. D2는 `main-12`에서 형식 검사 통과, 실행하지 않은 herdr 서버만 실패로 보고했습니다.
   - D3은 #265에서 연결 표시, #266에서 `ein listen`의 일반 DM 수신을 확인했습니다. D4는 새 설정으로 `orchestrate` 4시간, `listen` 8분 동안 재수신이 없었습니다. 기존 수신 위치가 남은 `stateFile`을 재사용하면 실패했습니다(#261).
-- **R8** agy (2026-12-13, macOS arm64): Antigravity CLI 1.5.30, herdr 0.9.5, 배포본 `main-13-a6c47ce`(`origin/dev` `10a2196`과 `sniffer/`·`src/` 동일), 모델 `gemini-4-carbon`(Medium) / 기억 모델 `gemini-4-hydrogen-low`, CLI 경로(전용 `herdr --session ein-verify` 세션). 관련 결함은 [#301](https://github.com/wintermocha/Ein/issues/301)에 등록했습니다.
+- **R8** agy (2026-12-13, macOS arm64): Antigravity CLI 1.5.30, herdr 0.9.5, 배포본 `main-13-a6c47ce`(B1~C9 실측; E1은 로컬 `source` 설치본으로 실행), 모델 `gemini-4-carbon`(Medium) / 기억 모델 `gemini-4-hydrogen-low`, CLI 경로(전용 `herdr --session ein-verify` 세션). 관련 결함은 [#301](https://github.com/wintermocha/Ein/issues/301)에 등록했습니다.
   - 격리 설치(B1)와 CLI 프로젝트 격리(C1)를 확인했습니다.
   - B2는 `agy --help`가 `stderr`로만 출력되어 플래그 4개가 모두 `false`로 보고되고 `--configure`도 저장되지 않았습니다(#301).
   - B3은 `HOME="$V/home"`에서 OAuth 인증이 유지되지 않아, `CODEX_HOME`만 격리한 채 실제 `~/.gemini/config/hooks.json`에 임시 등록·복원해 메인 턴 훅 호출을 확인했습니다. 최초 실행 시 색상 테마·약관 동의, 새 폴더 신뢰 확인(`herdr` 상태 `blocked`)만 거쳤고 별도 hook 신뢰 창은 없었습니다.

@@ -40,6 +40,39 @@ test("redactCredentials keeps the key name and masks only the secret value", () 
   }
 });
 
+test("quoted assignments end only at an unescaped matching delimiter", () => {
+  const cases: [string, string][] = [
+    [`password="fixture'alpha"`, `password="[REDACTED]"`],
+    [`password='fixture"beta'`, `password='[REDACTED]'`],
+    [String.raw`password="fixture\"double\\tail"`, `password="[REDACTED]"`],
+    [String.raw`password='fixture\'single\\tail'`, `password='[REDACTED]'`],
+    [
+      String.raw`{"password":"fixture'one\\","user":"keep me","token":'fixture\\\'two'}`,
+      `{"password":"[REDACTED]","user":"keep me","token":'[REDACTED]'}`,
+    ],
+    [
+      String.raw`const password: string | undefined = "fixture'one\"two\\"; const token = readToken();`,
+      `const password: string | undefined = "[REDACTED]"; const token = readToken();`,
+    ],
+  ];
+  for (const [text, masked] of cases) expect(redactCredentials(text)).toBe(masked);
+});
+
+test("colon values keep embedded equals inside the masked field", () => {
+  expect(redactCredentials(`password: fixture, label = "keep me"`)).toBe(`password: [REDACTED], label = "keep me"`);
+  expect(redactCredentials(`password: abc=def, label = "keep me"`)).toBe(`password: [REDACTED], label = "keep me"`);
+  expect(redactCredentials("password: string=fake")).toBe("password: [REDACTED]");
+});
+
+test("unterminated quoted assignments mask through the end of the line", () => {
+  expect(redactCredentials(`password: ""\nconst label = "keep me";`)).toBe(`password: ""\nconst label = "keep me";`);
+  expect(redactCredentials(`password="unfinished`)).toBe(`password="[REDACTED]`);
+  expect(redactCredentials("password=\"unfinished\\\nconst label = \"keep me\";"))
+    .toBe("password=\"[REDACTED]\nconst label = \"keep me\";");
+  expect(redactCredentials("password='unfinished\\'\r\nconst label = 'keep me';"))
+    .toBe("password='[REDACTED]\r\nconst label = 'keep me';");
+});
+
 test("an explicit secret assignment is masked even when its value looks like code", () => {
   const cases: [string, string][] = [
     ["password: string", "password: [REDACTED]"],
@@ -56,6 +89,8 @@ test("an explicit secret assignment is masked even when its value looks like cod
     ["let token: string | undefined = 'abc123';", "let token: string | undefined = '[REDACTED]';"],
     ["private secret: string = s3cr3t-value;", "private secret: string = [REDACTED];"],
     ["password?: string = 42", "password?: string = [REDACTED]"],
+    ['password: string = "fixture"', 'password: string = "[REDACTED]"'],
+    ['const password: CustomType="fixture";', 'const password: CustomType="[REDACTED]";'],
   ];
   for (const [text, masked] of cases) expect(redactCredentials(text)).toBe(masked);
 });
@@ -74,6 +109,7 @@ test("redactCredentials leaves ordinary prose and code untouched", () => {
     "api_key: $API_KEY",
     "const token = await fetchToken();",
     "const token: string = readToken();",
+    "const token: CustomType=readToken();",
     "const password: string;",
     "const secret: typeof value = load();",
     "interface Login { password: string; token?: string }",

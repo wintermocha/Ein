@@ -57,6 +57,8 @@ ein desktop uninstall
 
 ## 소스에서 확인하기
 
+개발 후에는 [공통 테스트 목록과 실행 기록](VALIDATION.md)을 사용하세요. 저장소 루트에서 `bun scripts/desktop-checklist.ts claude`를 실행하면 Claude Code용 빈 실행표가 출력됩니다. 다른 제공자도 같은 목록에서 `codex`, `agy`, `omo`로 선택할 수 있습니다.
+
 저장소 루트에서 `bun install --frozen-lockfile`을 실행하세요. 설치된 Sniffer가 있는 환경에서는 `bun run ein desktop install`로 소스를 직접 연결할 수 있습니다. 이 경우 소스 폴더와 Bun이 계속 필요합니다. 배포 버전은 `bun run package`가 만드는 바이너리에 패널 파일을 포함합니다.
 
 ```sh

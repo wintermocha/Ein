@@ -70,6 +70,7 @@ Ein/
 | 영역 | 문서 | 다루는 내용 |
 | --- | --- | --- |
 | TypeScript CLI 코어 | [src/AGENTS.md](src/AGENTS.md) | `ein` 진입점, 모듈 경계, 공통 설정·상태·마스킹 규약 |
+| Herdr Desktop | [공통 테스트 목록](desktop/VALIDATION.md) | 데스크톱 결함은 제공자별 목록으로 나누지 않고 같은 행에 재현 조건과 제공자별 검증 결과를 기록한다. |
 | Slack 경계 | [src/slack/AGENTS.md](src/slack/AGENTS.md) | Socket Mode 수신, 복구, `DeliveryStore` 발송, store/worker 쌍 |
 | 오케스트레이터 | [src/orchestrator/AGENTS.md](src/orchestrator/AGENTS.md) | 작업 배정, 메인 턴 결과 파일 계약, 위임 워커·검수 파이프라인 |
 | 음성 입력 Cue | [src/cue/AGENTS.md](src/cue/AGENTS.md) | 녹음 → STT → 정리 → Herdr pane 입력 파이프라인 및 중단 가드 |

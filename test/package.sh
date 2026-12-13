@@ -30,6 +30,8 @@ for name in codemode ein-install ein-setup; do
   diff -r "$root/.agents/skills/$name" "$archive/.agents/skills/$name"
 done
 cmp "$root/docs/task-verification/README.md" "$archive/docs/task-verification/README.md"
+test -s "$archive/desktop/VALIDATION.md"
+grep -Fq '(VALIDATION.md)' "$archive/desktop/README.md"
 grep -Fq '(share/herdr-voice/README.md)' "$archive/README.md"
 grep -Fq '(../share/herdr-voice/README.md)' "$archive/docs/voice.md"
 if grep -Fq 'examples/herdr-voice/README.md' "$archive/README.md" "$archive/docs/voice.md"; then exit 1; fi

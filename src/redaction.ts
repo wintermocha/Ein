@@ -9,28 +9,37 @@ const secretKey = String.raw`(?:\b|_)(?:password|passwd|passphrase|secret|api[_ 
 /** A secret-like key with any value, code included. Memory import refuses these. */
 export const credentialAssignment = new RegExp(String.raw`${secretKey}\s*[:=]\s*["']?[^\s"']+`, "i");
 
-// Group 1 keeps the key and separator; group 3 is a quoted value, group 4 an
-// unquoted one. `==`, `===` and `=>` are comparisons and arrows, not assignments.
-const valuePattern = String.raw`(?:(["'])([^"'\n]+)\2|(\$\{[A-Za-z_]\w*\}|[^\s"',;{}\[\]<>]+))`;
-const assignment = new RegExp(String.raw`(${secretKey}\s*(?:=(?![=>])|\??:)\s*)${valuePattern}`, "gi");
-// `password: string = "..."`: the type stays, the initializer is checked like any assigned value.
-const typedInitializer = new RegExp(String.raw`(${secretKey}\s*\??:\s*[^=;\n"'(){}]+?\s*=(?![=>])\s*)${valuePattern}`, "gi");
+const declarationPrefix = String.raw`\b(?:const|let|var|readonly|private|public|protected|static)\s+[\w$]*`;
+const declaration = new RegExp(`${declarationPrefix}$`);
+const typeKeyword = "string|number|boolean|bigint|symbol|object|undefined|null|any|unknown|never";
+// Custom types need a declaration or optional-property marker. Without either,
+// only a known type keyword followed by a spaced initializer is unambiguous enough.
+const typeAtom = String.raw`(?:typeof[ \t]+)?[$\w]+(?:\.[$\w]+)*(?:<[^=;:\r\n"'(){}]+>)?(?:\[\])*`;
+const typedInitializer = String.raw`[ \t]*${typeAtom}(?:[ \t]*[|&][ \t]*${typeAtom})*[ \t]*=(?![=>])`;
+const typedKey = String.raw`${secretKey}[ \t]*:`;
+const declaredInitializer = String.raw`${typedKey}(?<=${declarationPrefix}${typedKey})${typedInitializer}`;
+const colonAssignment = String.raw`\?:(?:${typedInitializer})?|:(?:[ \t]*(?:${typeKeyword})[ \t]+=(?![=>]))?`;
+// `==`, `===` and `=>` are comparisons and arrows, not assignments.
+const assignmentPrefix = String.raw`(?:${declaredInitializer}|${secretKey}\s*(?:=(?![=>])|${colonAssignment}))`;
+// After group 1 (the prefix), capture the opener, body and optional closer.
+// A missing closer consumes through the line end, including a dangling backslash.
+const valuePattern = String.raw`(?:(["'])((?:\\[^\r\n]|(?!\2)[^\\\r\n])*\\?)(?:(\2)|(?=[\r\n]|$))|(\$\{[A-Za-z_]\w*\}|[^\s"',;{}\[\]<>]+))`;
+const assignment = new RegExp(String.raw`(${assignmentPrefix}\s*)${valuePattern}`, "gi");
 
 // An unquoted secret value is masked by default. It stays only when the
 // surrounding text shows it is code, never because of its shape alone.
-const declaration = /\b(?:const|let|var|readonly|private|public|protected|static)\s+[\w$]*$/;
 const listOpening = /[({,;<]\s*[\w$]*$/;
 const expression = /^(?:(?:await|new|typeof)$|[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\(.*)?$)/;
-const typeName = /^(?:string|number|boolean|bigint|symbol|object|undefined|null|any|unknown|never|typeof)$/;
+const typeName = new RegExp(`^(?:${typeKeyword}|typeof)$`);
 const reference = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[A-Za-z_]\w*\}|(?:process\.env|import\.meta\.env|Bun\.env)\.[A-Za-z_]\w*)$/;
 
 function isCode(separator: string, value: string, before: string, after: string): boolean {
   if (reference.test(value)) return true;
   const declared = declaration.test(before);
   if (separator.trimEnd().endsWith(":")) {
-    // A type annotation: ended by `;`, `|` or an initializer, or inside a declaration or parameter/type list.
+    // A type annotation: ended by `;` or `|`, or inside a declaration or parameter/type list.
     if (!typeName.test(value)) return false;
-    return /^\s*(?:[;|]|=(?![=>]))/.test(after) || declared ||
+    return /^\s*[;|]/.test(after) || declared ||
       (listOpening.test(before) && /^\s*[,)}>\]]/.test(after));
   }
   // `const token = readToken();` binds an expression; a literal secret in code would be quoted.
@@ -38,8 +47,8 @@ function isCode(separator: string, value: string, before: string, after: string)
 }
 
 function maskValue(match: string, key: string, quote: string | undefined, quoted: string | undefined,
-  bare: string | undefined, offset: number, input: string): string {
-  if (quoted !== undefined) return `${key}${quote}[REDACTED]${quote}`;
+  closer: string | undefined, bare: string | undefined, offset: number, input: string): string {
+  if (quote !== undefined) return quoted ? `${key}${quote}[REDACTED]${closer ?? ""}` : match;
   if (bare === undefined) return match;
   const after = input.slice(offset + match.length);
   return isCode(key, bare, input.slice(Math.max(0, offset - 64), offset), after) ? match : `${key}[REDACTED]`;
@@ -50,6 +59,5 @@ export function redactCredentials(text: string): string {
     .replace(slackToken, "[REDACTED]")
     .replace(bearer, "Bearer [REDACTED]")
     .replace(apiKey, "[REDACTED]")
-    .replace(typedInitializer, maskValue)
     .replace(assignment, maskValue);
 }

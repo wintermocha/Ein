@@ -16,18 +16,23 @@ const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 export function parseRequest(raw) {
   if (typeof raw !== 'string' || raw.length > 24000) throw Error('Invalid input');
   const x = JSON.parse(raw);
-  const keys = ['pr', 'head', 'base', 'thread', 'comments', 'body'];
-  if (!x || Object.keys(x).length !== keys.length || keys.some(k => !Object.hasOwn(x, k)) ||
+  // The comments snapshot is optional, as in the resolver: callers that
+  // cannot read comment node IDs (PRRC_...) omit it or pass [], and
+  // replyChecked verifies the thread from the GraphQL lookup alone.
+  const keys = ['pr', 'head', 'base', 'thread', 'body'];
+  const comments = x && Object.hasOwn(x, 'comments') ? x.comments : [];
+  if (!x || Object.keys(x).some(k => ![...keys, 'comments'].includes(k)) ||
+      keys.some(k => !Object.hasOwn(x, k)) ||
       !Number.isSafeInteger(x.pr) || x.pr < 1 ||
       typeof x.head !== 'string' || !sha.test(x.head) || typeof x.base !== 'string' || !sha.test(x.base) ||
       typeof x.thread !== 'string' || !/^PRRT_[A-Za-z0-9_-]{1,120}$/.test(x.thread) ||
       typeof x.body !== 'string' || !x.body.trim() || x.body.length > 8000 ||
       x.body.includes('ein-reply-3:') ||
-      !Array.isArray(x.comments) || x.comments.length < 1 || x.comments.length > 50 ||
-      x.comments.some(c => !c || Object.keys(c).length !== 2 ||
+      !Array.isArray(comments) || comments.length > 50 ||
+      comments.some(c => !c || Object.keys(c).length !== 2 ||
         typeof c.id !== 'string' || !commentId.test(c.id) ||
         typeof c.updatedAt !== 'string' || !timestamp.test(c.updatedAt)) ||
-      new Set(x.comments.map(c => c.id)).size !== x.comments.length) throw Error('Invalid reply snapshot');
+      new Set(comments.map(c => c.id)).size !== comments.length) throw Error('Invalid reply snapshot');
   return x;
 }
 
@@ -53,8 +58,12 @@ export async function replyChecked(x, graphql) {
       !isBot(observed[0]?.author)) throw Error('Thread or reviewed snapshot changed');
   if (observed.some(c => isBot(c.author) && typeof c.body === 'string' && c.body.includes(marker)))
     return 'already-replied-by-bot';
-  if (t.comments?.totalCount !== x.comments.length || observed.length !== x.comments.length ||
-      !x.comments.every((c, i) => observed[i]?.id === c.id && observed[i]?.updatedAt === c.updatedAt))
+  const snapshot = Array.isArray(x.comments) && x.comments.length > 0 ? x.comments : null;
+  if (snapshot
+      ? (t.comments?.totalCount !== snapshot.length || observed.length !== snapshot.length ||
+        !snapshot.every((c, i) => observed[i]?.id === c.id && observed[i]?.updatedAt === c.updatedAt))
+      // Without a snapshot, refuse when the lookup cannot see every comment.
+      : t.comments?.totalCount !== observed.length)
     throw Error('Thread or reviewed snapshot changed');
   const result = (await graphql(reply, { id: x.thread, body: x.body + '\n\n' + marker }))
     .addPullRequestReviewThreadReply?.comment;

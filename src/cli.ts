@@ -9,6 +9,8 @@ import { runSniffer } from "./memory/sniffer";
 
 const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기억
   ${einCommand} update
+  ${einCommand} desktop install|update|status|uninstall
+  ${einCommand} desktop cue [setup|status]
   ${cueInvocation} setup | enable | disable | status
   ${cueInvocation} demo | doctor | record | file | text [--help]
   ${einCommand} setup [--help]
@@ -37,7 +39,9 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} project add --id ID --path DIRECTORY
   ${einCommand} folder bind --path DIRECTORY [--project ID]
   ${einCommand} memory search --query TEXT
+  ${einCommand} memory read --id ID [--if-revision BLOB] [--format json|markdown]
   ${einCommand} history search --query TEXT
+  ${einCommand} eval-mcp --root ABSOLUTE_DIRECTORY
   ${einCommand} run claude|codex|agy [-- NATIVE_ARGUMENTS]
   ${einCommand} handoff [claude|codex|agy]
   ${einCommand} handoff prepare [--test-result TEXT] [--question TEXT] [--next TEXT]
@@ -94,6 +98,10 @@ async function main(args: string[], debug: boolean) {
     const { update } = await import("./update");
     return update(args.slice(1));
   }
+  if (command === "desktop") {
+    const { desktopCommand } = await import("../desktop/command");
+    return desktopCommand(args.slice(1));
+  }
   if (command === "service") {
     const { serviceCommand } = await import("./service");
     return serviceCommand(args.slice(1));
@@ -123,6 +131,7 @@ async function main(args: string[], debug: boolean) {
     return withShutdown(controller => projectConnect(configPath, args.slice(2), controller.signal));
   }
   if (command === "sniffer") return runSniffer(args.slice(1));
+  if (command === "eval-mcp") return runSniffer(args);
   if (["memory", "project", "group", "folder", "run", "delegate", "handoff"].includes(command)) {
     if (((command === "run" && ["claude", "codex", "agy"].includes(args[1] ?? "")) ||
         (command === "memory" && args[1] === "save" && !args.some(arg => arg === "--project" || arg.startsWith("--project=") || arg === "--global"))) &&

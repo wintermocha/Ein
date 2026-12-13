@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeliveryAmbiguousError, HerdrRunner, RunnerError, type SessionRef } from "../src/herdr/runners";
@@ -77,6 +77,14 @@ switch (command) {
     if (data.sessionAfterGet) data.nativeId = data.sessionAfterGet;
     break;
   }
+  case "agent rename": {
+    if (data.interruptRename) throw Error("Receiver interrupted");
+    const agent = data.agents.find(a => a.pane_id === args[0]);
+    if (!agent || agent.name) throw Error("No unnamed agent");
+    agent.name = args[1];
+    result = { agent };
+    break;
+  }
   case "agent prompt": {
     if (args.length !== 2 || args[1].startsWith("-")) throw Error("herdr expects one literal prompt argument");
     // Herdr accepts both bare pane IDs and names; a replacement keeps only the old pane ID.
@@ -113,11 +121,27 @@ switch (command) {
     result = { process_info: { pane_id: option("--pane"), shell_pid: 7, foreground_process_group_id: pid,
       foreground_processes: [{ pid, name: kind ?? "zsh", cwd: data.foregroundCwd ?? pane?.cwd,
         argv: data.foregroundArgv ?? [kind ?? "zsh", ...(data.launches.at(-1)?.nativeArgs ?? [])] }] } };
+    if (kind && agent.launcher) {
+      result.process_info.foreground_process_group_id = 42;
+      result.process_info.foreground_processes.push({ pid: 42, name: "sniffer", argv: agent.launcher });
+    }
     break;
   }
-  case "pane run":
+  case "pane run": {
     data.paneRuns.push(args[1]);
+    if (args[1].startsWith("exec ")) break;
+    const pane = data.panes.find(p => p.pane_id === args[0]);
+    const child = Bun.spawnSync(["/bin/sh", "-c", args[1]], { cwd: pane.cwd });
+    if (child.exitCode !== 0) throw Error("Failed project launch");
+    const { argv, binding } = JSON.parse(child.stdout.toString());
+    const [bin, run, kind, separator, ...nativeArgs] = argv;
+    if (run !== "run" || separator !== "--") throw Error("Unexpected Sniffer invocation");
+    data.binding = binding;
+    data.agents.push({ name: "", pane_id: pane.pane_id, agent: kind, agent_status: "idle",
+      reportsNativeId: true, launcher: data.wrongLauncher ? [bin, "run", "other"] : argv });
+    data.launches.push({ kind, target: pane.pane_id, nativeArgs });
     break;
+  }
   default: throw Error("Unexpected command: " + command);
 }
 if (command !== "api snapshot") writeFileSync(state, JSON.stringify(data));
@@ -136,6 +160,7 @@ type Data = {
   promptBarrier?: string; paginated?: boolean; launchShell?: boolean; replaceWriter?: boolean; foregroundPid?: number; foregroundCwd?: string; foregroundArgv?: string[];
   workspaces: { workspace_id: string; label: string }[];
   memory?: string[];
+  binding?: string[]; wrongLauncher?: boolean; interruptRename?: boolean;
   nativeId: string | null; busyReads: number; status: string; messages: string[][]; paneRuns: string[];
 };
 let dir: string;
@@ -219,6 +244,68 @@ test("a project pane inherits the assigned binding and a neutral pane clears amb
 
   await runner.ensure({ ...reservation(), id: "neutral" }, signal, nop);
   expect(load().memory?.slice(0, 2)).toEqual(["none", ""]);
+  expect(load().paneRuns).toEqual([]);
+});
+
+function installProjectLauncher() {
+  const home = join(realpathSync(dir), "Ein's home");
+  mkdirSync(join(home, "bin"), { recursive: true });
+  writeFileSync(join(home, "bin", "sniffer"), `#!${process.execPath}
+    const env = process.env;
+    console.log(JSON.stringify({ argv: process.argv.slice(1), binding: [
+      env.EIN_HOME, env.EIN_CONFIG, env.EIN_SNIFFER_EXPECT_PROJECT, env.EIN_SNIFFER_DELEGATION,
+      env.EIN_SNIFFER_ENDPOINT, env.EIN_SNIFFER_TOKEN_FILE,
+    ] }));
+  `, { mode: 0o700 });
+  return { EIN_HOME: home, EIN_CONFIG: join(dir, "registry $HOME"), EIN_SNIFFER_EXPECT_PROJECT: "ein",
+    EIN_SNIFFER_DELEGATION: "assigned" } as const;
+}
+
+test.each(["codex", "claude"] as const)("project %s starts and resumes through ein run and reuses its live pane", async kind => {
+  const binding = installProjectLauncher();
+  const runner = adapter();
+  const ref = reservation(kind);
+  const first = await runner.ensure(ref, signal, nop, binding);
+  expect(first.nativeId).toBe(nativeId);
+  expect(await runner.ensure(first, signal, nop, binding)).toEqual(first);
+  await runner.prompt(first, "follow-up", signal);
+  expect(load().messages).toEqual([["p1", "follow-up"]]);
+  expect(load().binding).toEqual([binding.EIN_HOME, binding.EIN_CONFIG, "ein", "assigned", "", ""]);
+  patch({ tabs: [], panes: [], agents: [] });
+  const resumed = await runner.ensure(first, signal, nop, binding);
+  expect(resumed).toMatchObject({ paneId: "p2", nativeId });
+  const settings = join(dir, load().tabs[0]!.label + ".claude-settings.json");
+  const output = kind === "codex" ? ["--add-dir", ref.resultDir] : ["--settings", settings];
+  const prefix = kind === "codex" ? ["--no-daemon"] : [];
+  expect(load().launches).toEqual([
+    { kind, target: "p1", nativeArgs: [...prefix, "--model", kind === "codex" ? "gpt-6.2-astra" : "claude-opus-5-5", ...output] },
+    { kind, target: "p2", nativeArgs: [...prefix, kind === "codex" ? "resume" : "--resume", nativeId, ...output] },
+  ]);
+  expect(load().paneRuns).toHaveLength(2);
+});
+
+test("a different foreground launcher cannot take the assigned name or receive input", async () => {
+  const binding = installProjectLauncher();
+  patch({ wrongLauncher: true });
+  await expect(adapter().ensure(reservation(), signal, nop, binding)).rejects.toThrow("verify the project launcher");
+  expect(load().agents[0]?.name).toBe("");
+  expect(load().messages).toEqual([]);
+});
+
+test("only the matching project can finish an interrupted launch without a second command", async () => {
+  const binding = installProjectLauncher();
+  let saved: SessionRef = reservation();
+  patch({ interruptRename: true });
+  await expect(adapter().ensure(saved, signal, ref => { saved = ref; }, binding)).rejects.toThrow("agent rename");
+  expect(saved.paneId).toBe("p1");
+  patch({ interruptRename: false });
+  await expect(adapter().ensure(saved, signal, nop, { ...binding, EIN_SNIFFER_EXPECT_PROJECT: "other" }))
+    .rejects.toThrow("pending project launch");
+  expect(load().agents[0]?.name).toBe("");
+  expect(await adapter().ensure(saved, signal, nop, binding)).toMatchObject({ paneId: "p1", nativeId });
+  expect(load().paneRuns).toHaveLength(1);
+  expect(load().messages).toHaveLength(0);
+  expect(readdirSync(dir).filter(name => name.endsWith(".launch"))).toHaveLength(0);
 });
 
 test("an exact persisted legacy ID resolves its prior namespace and label", async () => {
@@ -288,11 +375,18 @@ test.each(["codex", "claude"] as const)("%s resumes the exact saved native conve
   const resumed = await adapter().ensure(first, signal, nop);
   expect(resumed.paneId).toBe("p2");
   expect(load().panes.map(pane => pane.cwd)).toEqual([ref.cwd]);
+  // Claude would hold an --add-dir folder behind a trust dialog; its settings grant opens none.
+  const settings = join(dir, readdirSync(dir).find(name => name.endsWith(".claude-settings.json")) ?? "missing");
+  const resultArgs = kind === "codex" ? ["--add-dir", ref.resultDir] : ["--settings", settings];
   const prefix = kind === "codex" ? ["--no-daemon"] : [];
   expect(load().launches).toEqual([
-    { kind, target: "p1", nativeArgs: [...prefix, "--model", kind === "codex" ? "gpt-6.2-astra" : "claude-opus-5-5", "--add-dir", ref.resultDir] },
-    { kind, target: "p2", nativeArgs: [...prefix, kind === "codex" ? "resume" : "--resume", nativeId, "--add-dir", ref.resultDir] },
+    { kind, target: "p1", nativeArgs: [...prefix, "--model", kind === "codex" ? "gpt-6.2-astra" : "claude-opus-5-5", ...resultArgs] },
+    { kind, target: "p2", nativeArgs: [...prefix, kind === "codex" ? "resume" : "--resume", nativeId, ...resultArgs] },
   ]);
+  if (kind === "claude") {
+    expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({ permissions: { additionalDirectories: [ref.resultDir] } });
+    expect(statSync(settings).mode & 0o777).toBe(0o600);
+  }
 });
 
 function enableNamedCodex(cwd: string) {

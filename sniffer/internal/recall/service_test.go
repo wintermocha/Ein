@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ein.local/sniffer/internal/config"
 	"ein.local/sniffer/internal/model"
@@ -289,7 +290,7 @@ func TestRecallClaimsSuppressDuplicatesAndEpochAllowsRedelivery(t *testing.T) {
 	m := f.box.s.Memories[0]
 	b, _ := beginRecall(t, f, "one")
 	d := completeRecall(t, f.s, b, chooseRecall(m), "claimed")
-	if d.DeliveryID == "" || !strings.Contains(d.Context, m.Body) {
+	if d.DeliveryID == "" || !strings.Contains(d.Context, m.Description) || strings.Contains(d.Context, m.Body) {
 		t.Fatalf("missing claimed payload: %+v", d)
 	}
 	b2, _ := beginRecall(t, f, "two")
@@ -353,19 +354,55 @@ func TestRecallToolBudgetsCountFailuresAndBoundBytes(t *testing.T) {
 }
 
 func TestRecallDeliveryBudgetsAndDecisionValidation(t *testing.T) {
-	t.Run("oversized_only", func(t *testing.T) {
+	t.Run("summary_byte_boundary", func(t *testing.T) {
 		f := newRecallFixture(t)
-		f.box.change(func(s *model.Snapshot) { s.Memories[0].Body = strings.Repeat("x", 20000) })
+		f.box.change(func(s *model.Snapshot) {
+			s.Memories[0].Body = strings.Repeat("x", 20000)
+			s.Memories[0].Description = "한글 <요약> & \"예외\"\n참고"
+		})
+		size := len(Format(f.box.s.Memories[:1]))
+		f.s.Config.Recall.OutputBytes = size - 1
 		b, _ := beginRecall(t, f, "oversize")
 		completeRecall(t, f.s, b, chooseRecall(f.box.s.Memories[0]), "output_budget")
+		f.s.Config.Recall.OutputBytes = size
+		b, _ = beginRecall(t, f, "fits")
+		r := completeRecall(t, f.s, b, chooseRecall(f.box.s.Memories[0]), "claimed")
+		if len(r.Context) != size || size > config.Defaults().Recall.OutputBytes {
+			t.Fatalf("unexpected summary size: %d", len(r.Context))
+		}
 	})
-	t.Run("skip_oversized_but_deliver_small", func(t *testing.T) {
+	t.Run("long_and_short_summaries", func(t *testing.T) {
 		f := newRecallFixture(t)
-		f.box.change(func(s *model.Snapshot) { s.Memories[0].Body = strings.Repeat("x", 20000) })
+		f.box.change(func(s *model.Snapshot) {
+			s.Memories[0].Body = strings.Repeat("x", 20000)
+			s.Memories[0].Description = "가상 <문서>\n\"예외\""
+			s.Memories[0].Path = "/private/fixture"
+		})
 		b, _ := beginRecall(t, f, "mixed-size")
-		r := completeRecall(t, f.s, b, chooseRecall(f.box.s.Memories[0], f.box.s.Memories[1]), "claimed")
+		selected := f.box.s.Memories[:2]
+		decision := chooseRecall(selected...)
+		decision.Reason = "UNVERIFIED_MODEL_OUTPUT"
+		r := completeRecall(t, f.s, b, decision, "claimed")
+		_, data, ok := strings.Cut(r.Context, "\n")
+		var items []map[string]string
+		if !ok || len(r.Context) > f.s.Config.Recall.OutputBytes || strings.Contains(r.Context, decision.Reason) ||
+			json.Unmarshal([]byte(data), &items) != nil || len(items) != len(selected) {
+			t.Fatal("invalid summary delivery")
+		}
+		for i, m := range selected {
+			want := map[string]string{"id": m.ID, "scope": m.ScopeID, "revision": m.Revision, "summary": m.Description}
+			if !reflect.DeepEqual(items[i], want) {
+				t.Errorf("item %d does not match the committed summary and source", i)
+			}
+		}
+	})
+	t.Run("skip_oversized_summary_but_deliver_small", func(t *testing.T) {
+		f := newRecallFixture(t)
+		f.box.change(func(s *model.Snapshot) { s.Memories[0].Description = strings.Repeat("<", 2048) })
+		b, _ := beginRecall(t, f, "mixed-budget")
+		r := completeRecall(t, f.s, b, chooseRecall(f.box.s.Memories[:2]...), "claimed")
 		if len(r.Context) > f.s.Config.Recall.OutputBytes || !strings.Contains(r.Context, "m-team") || strings.Contains(r.Context, "m-local") {
-			t.Fatalf("invalid bound result: %+v", r)
+			t.Fatal("summary budget did not skip only the oversized item")
 		}
 	})
 	t.Run("configured_output_count", func(t *testing.T) {
@@ -389,12 +426,58 @@ func TestRecallDeliveryBudgetsAndDecisionValidation(t *testing.T) {
 	})
 }
 
+func TestBeginCannotOverwriteStateChangedDuringSnapshot(t *testing.T) {
+	for _, phase := range []string{"compact", "newer-request"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newRecallFixture(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			newer := f.binding
+			newer.EventID = "fresh"
+			f.s.Snapshot = func(ctx context.Context) (model.Snapshot, error) {
+				f.s.Snapshot = f.box.read
+				if phase == "compact" {
+					out, err := f.s.CancelContext(ctx, newer, true)
+					if err != nil || out.Epoch != 1 {
+						t.Fatalf("reset blocked by snapshot: %s %v", out.Status, err)
+					}
+				} else {
+					out, err := f.s.Begin(ctx, BeginInput{Binding: newer, Query: "new request"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					newer.RequestID = out.RequestID
+				}
+				return f.box.read(ctx)
+			}
+			older := f.binding
+			older.EventID = "slow"
+			if out, err := f.s.Begin(ctx, BeginInput{Binding: older, Query: "slow request"}); err == nil || out.RequestID != "" {
+				t.Fatalf("stale read registered a request: %s", out.Status)
+			}
+			if phase == "newer-request" {
+				callRecallTool(t, f.s, newer, "memory_context", `{}`)
+			}
+		})
+	}
+}
+
 func TestRecallStaleCancellationAndResetCannotAffectNewGeneration(t *testing.T) {
 	f := newRecallFixture(t)
 	old, first := beginRecall(t, f, "old")
 	current, second := beginRecall(t, f, "new")
 	if first.RequestID == second.RequestID {
 		t.Fatal("new observation reused request generation")
+	}
+	for _, event := range []string{old.EventID, current.EventID} {
+		b := old
+		if event == old.EventID {
+			b.TurnID = current.TurnID
+		}
+		r, err := f.s.CancelObservation(t.Context(), b, true, event)
+		if err != nil || r.Status != "stale" || r.Epoch != second.Epoch {
+			t.Fatalf("unrelated job or turn reset the current request: %s %v", r.Status, err)
+		}
 	}
 	for _, reset := range []bool{false, true} {
 		r, err := f.s.Cancel(old, reset)

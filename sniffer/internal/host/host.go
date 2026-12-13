@@ -111,7 +111,7 @@ func Decode(host string, raw []byte) (Event, error) {
 		}
 		switch e.Name {
 		case "UserPromptSubmit":
-			e.Query = field(m, "prompt")
+			e.Query = promptQuery(field(m, "prompt"))
 		case "PreToolUse", "PostToolUse":
 			// Tool observations supplement the main prompt; they must never
 			// replace it with a tool name or file path.
@@ -128,7 +128,7 @@ func Decode(host string, raw []byte) (Event, error) {
 		case "SessionStart":
 			e.EpochReset = field(m, "source") == "compact"
 		case "Stop", "Interrupt", "SessionEnd":
-			e.Cancel = true
+			e.Cancel = e.Name != "Stop"
 		case "PostModelRequest":
 			// Diagnostic only: it reports occupancy, never an injection point.
 			// Subagent requests carry the parent session ID, so they are skipped.
@@ -176,7 +176,7 @@ func Decode(host string, raw []byte) (Event, error) {
 		case "SessionStart":
 			// Observe binding only. The first PreInvocation carries the prompt.
 		case "Stop":
-			e.Cancel = true
+			e.Cancel = field(m, "terminationReason") != "model_stop" || !boolean(m, "fullyIdle")
 		case "PreCompact", "PostCompact":
 			// Not configured by the supplied adapter; explicit reset is available in
 			// Sniffer if a future CLI adds a documented compaction boundary.
@@ -375,6 +375,33 @@ func resultText(raw json.RawMessage) string {
 	}
 	visit(value, 0)
 	return strings.Join(parts, "\n")
+}
+
+func promptQuery(prompt string) string {
+	if !strings.HasPrefix(prompt, "EIN_TURN ") {
+		return prompt
+	}
+	line := prompt[strings.LastIndexByte(prompt, '\n')+1:]
+	kind, encoded, ok := strings.Cut(line, " ")
+	var value string
+	if !ok || json.Unmarshal([]byte(encoded), &value) != nil {
+		return prompt
+	}
+	switch kind {
+	case "EIN_INPUT":
+		var input struct{ Text string }
+		if json.Unmarshal([]byte(value), &input) != nil {
+			return prompt
+		}
+		value = input.Text
+	case "EIN_RECALL_QUERY":
+	default:
+		return prompt
+	}
+	if value == "" {
+		return prompt
+	}
+	return contextClip(value, 8192)
 }
 
 var contextPrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)

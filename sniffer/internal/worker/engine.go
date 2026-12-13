@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +41,6 @@ type job struct {
 	binding  recall.Binding
 	decision native.Decision
 	err      error
-	session  native.Session
 }
 type Engine struct {
 	Host, Project, Owner string
@@ -102,34 +102,34 @@ func (e *Engine) Close() {
 	}
 }
 
-func (e *Engine) validateEvent(v host.Event) error {
+var errWorkspaceChanged = errors.New("workspace binding changed")
+
+func (e *Engine) validateEvent(v host.Event) (string, error) {
 	if v.Host != e.Host || v.ConversationID == "" || len(v.Query) > 8192 || len(v.Context) > 32*1024 {
-		return errors.New("invalid event binding or budget")
+		return "", errors.New("invalid event binding or budget")
 	}
 	c, err := config.Load(e.Paths)
 	if err != nil {
-		return err
+		return "", err
 	}
 	id, err := c.ResolveWorkspaces(v.WorkspacePaths)
 	if err != nil {
-		return err
+		return "", errors.Join(errWorkspaceChanged, err)
 	}
-	if e.Core.ExpectedFolder != "" {
-		f, err := c.Folder(v.WorkspacePaths[0])
-		if err != nil {
-			return err
-		}
-		if !f.Bound || f.Scope() != e.Core.ExpectedFolder {
-			return errors.New("workspace folder changed")
-		}
+	f, err := c.Folder(v.WorkspacePaths[0])
+	if err != nil {
+		return "", err
+	}
+	if f.Bound != (e.Core.ExpectedFolder != "") || (f.Bound && f.Scope() != e.Core.ExpectedFolder) {
+		return "", errWorkspaceChanged
 	}
 	if id != e.Project {
-		return errors.New("workspace project changed")
+		return "", errWorkspaceChanged
 	}
 	if v.ProjectID != "" && strings.TrimPrefix(v.ProjectID, "project:") != e.Project {
-		return errors.New("wrong project binding")
+		return "", errors.New("wrong project binding")
 	}
-	return nil
+	return f.Root, nil
 }
 func canInject(h, event string) bool {
 	if h == "codex" {
@@ -211,7 +211,22 @@ func (e *Engine) handle(ctx context.Context, v host.Event, autoRecall bool) (Res
 	if err := ctx.Err(); err != nil {
 		return Response{}, err
 	}
-	if err := e.validateEvent(v); err != nil {
+	root, err := e.validateEvent(v)
+	if err != nil {
+		if errors.Is(err, errWorkspaceChanged) {
+			e.mu.Lock()
+			s := e.sessions[v.ConversationID]
+			e.mu.Unlock()
+			if s != nil && s.enter(ctx) == nil {
+				e.mu.Lock()
+				stopJob(s)
+				s.carryUntil = time.Time{}
+				s.prepared = nil
+				s.suspended = true
+				e.mu.Unlock()
+				s.leave()
+			}
+		}
 		return Response{}, err
 	}
 	if v.EventID == "" {
@@ -234,7 +249,7 @@ func (e *Engine) handle(ctx context.Context, v host.Event, autoRecall bool) (Res
 	if err := s.enter(ctx); err != nil {
 		return Response{}, err
 	}
-	current, out, err := e.prepare(ctx, s, v, autoRecall)
+	current, out, err := e.prepare(ctx, s, v, root, autoRecall)
 	s.leave()
 	if err != nil || current == nil {
 		return out, err
@@ -249,7 +264,7 @@ func (e *Engine) handle(ctx context.Context, v host.Event, autoRecall bool) (Res
 	}
 	defer s.leave()
 	e.mu.Lock()
-	if s.job != current {
+	if s.job != current || s.suspended {
 		e.mu.Unlock()
 		return Response{Status: "stale"}, nil
 	}
@@ -275,7 +290,7 @@ func (e *Engine) handle(ctx context.Context, v host.Event, autoRecall bool) (Res
 
 // prepare is serialized by the conversation gate. The engine mutex protects
 // shared state, but is released before factory or recall I/O.
-func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event, autoRecall bool) (*job, Response, error) {
+func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event, root string, autoRecall bool) (*job, Response, error) {
 	e.mu.Lock()
 	e.latest = v.ConversationID
 	isPrompt := v.Name == "UserPromptSubmit" || v.Name == "prompt.submit"
@@ -295,35 +310,87 @@ func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event, aut
 		e.mu.Unlock()
 		return nil, Response{Status: "stale_turn"}, nil
 	}
+	if v.Name == "Stop" && !v.EpochReset {
+		if slices.Contains(s.stops, v.EventID) || (e.Host == "agy" && !s.acceptAgyInvocation(v)) {
+			e.mu.Unlock()
+			return nil, Response{Status: "observed"}, nil
+		}
+		s.stops = rememberEvent(s.stops, v.EventID)
+	}
+	if v.Name == "Stop" && !v.Cancel && !v.EpochReset {
+		if !s.suspended {
+			s.carryUntil = time.Now().Add(time.Minute)
+		}
+		s.suspended = true
+		e.mu.Unlock()
+		return nil, Response{Status: "stopped"}, nil
+	}
 	if v.Cancel || v.EpochReset {
 		binding := s.binding
+		var startingEvent string
+		if s.job != nil && s.job.binding.EventID != binding.EventID {
+			startingEvent = s.job.binding.EventID
+		}
+		if binding.RequestID == "" {
+			// A background Begin may still be waiting to register this turn.
+			binding.TurnID = ""
+		}
 		binding.EventID = v.EventID
+		if v.Cancel && !v.EpochReset {
+			// Interrupt locally even when Begin holds a filesystem lock.
+			stopJob(s)
+			s.suspended = true
+			s.carryUntil = time.Time{}
+			s.prepared = nil
+		}
 		e.mu.Unlock()
-		result, err := e.Core.CancelContext(ctx, binding, v.EpochReset)
+		result, err := e.Core.CancelObservation(ctx, binding, v.EpochReset, startingEvent)
 		if err != nil || result.Status == "duplicate_reset" || result.Status == "stale" {
 			return nil, result, err
 		}
 		e.mu.Lock()
 		stopJob(s)
+		s.carryUntil = time.Time{}
+		s.prepared = nil
 		s.signature = ""
 		s.pending = ""
 		s.suspended = v.Cancel && !v.EpochReset
 		if v.EpochReset {
+			s.binding.RequestID = ""
 			s.pending = "The main session was compacted. Recheck the latest observation before selecting any memory.\n"
 		}
 		e.mu.Unlock()
+		if v.EpochReset && autoRecall && canInject(e.Host, v.Name) {
+			out, err := e.Core.Bootstrap(ctx, binding, "", nil, nil)
+			if err != nil || out.Context != "" {
+				return nil, out, err
+			}
+		}
 		return nil, result, nil
 	}
+	var prior *recall.Pending
 	if isPrompt {
+		if s.suspended && s.job != nil && s.root == root && time.Now().Before(s.carryUntil) {
+			select {
+			case <-s.job.done:
+				if s.job.err == nil && s.job.decision.Decision == "inject" {
+					prior = &recall.Pending{RequestID: s.job.binding.RequestID, Decision: s.job.decision}
+				}
+			default:
+			}
+		}
+		s.carryUntil = time.Time{}
 		stopJob(s)
 		s.rememberPrompt(v.EventID)
 		s.query = v.Query
+		s.root = root
+		s.binding.Cwd = v.WorkspacePaths[0]
 		s.binding.TurnID = v.TurnID
 		s.binding.RequestID = ""
 		s.signature = ""
 		s.suspended = false
 	}
-	if s.suspended {
+	if s.suspended && v.Name != "SessionStart" {
 		e.mu.Unlock()
 		return nil, Response{Status: "cancelled"}, nil
 	}
@@ -344,94 +411,150 @@ func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event, aut
 			s.pending = clipTail(s.pending+text, 24*1024)
 		}
 	}
+	firstInvocation := e.Host == "agy" && v.Name == "PreInvocation" && !s.invoked
+	if e.Host == "agy" && v.Name == "PreInvocation" {
+		s.acceptAgyInvocation(v)
+		s.invoked = true
+	}
+	if autoRecall && e.Host == "agy" && v.Name == "SessionStart" {
+		binding := s.binding
+		e.mu.Unlock()
+		out, err := e.Core.Prepare(ctx, binding)
+		if err != nil {
+			return nil, Response{}, err
+		}
+		e.mu.Lock()
+		s.prepared = out.References
+		e.mu.Unlock()
+		return nil, Response{Status: "observed"}, nil
+	}
 	if !canInject(e.Host, v.Name) || !autoRecall {
 		e.mu.Unlock()
 		return nil, Response{Status: "observed"}, nil
 	}
-	if e.Factory == nil {
+	binding := s.binding
+	binding.EventID = v.EventID
+	query := s.query
+	first := isPrompt || firstInvocation || v.Name == "SessionStart"
+	var bootstrap Response
+	if first {
+		prepared := s.prepared
+		s.prepared = nil
 		e.mu.Unlock()
-		return nil, Response{Status: "agent_unavailable"}, nil
+		var err error
+		bootstrap, err = e.Core.Bootstrap(ctx, binding, query, prior, prepared)
+		if v.Name == "SessionStart" {
+			return nil, bootstrap, err
+		}
+		if err != nil {
+			bootstrap = Response{}
+		}
+		e.mu.Lock()
 	}
-	if s.query == "" {
+	if e.Factory == nil || query == "" {
 		e.mu.Unlock()
-		return nil, Response{Status: "no_query"}, nil
+		if bootstrap.Context == "" {
+			bootstrap.Status = "no_query"
+			if e.Factory == nil {
+				bootstrap.Status = "agent_unavailable"
+			}
+		}
+		return nil, bootstrap, nil
 	}
 	current := s.job
 	if current == nil {
-		sha := sha256.Sum256([]byte(s.query + "\x00" + s.history))
+		sha := sha256.Sum256([]byte(query + "\x00" + s.history))
 		signature := hex.EncodeToString(sha[:])
 		if signature == s.signature {
 			e.mu.Unlock()
 			return nil, Response{Status: "already_considered"}, nil
 		}
-		// A restarted native transport is explicitly seeded from bounded main history.
-		observation, query, session := s.pending, s.query, s.session
+		observation, session := s.pending, s.session
 		if session == nil {
 			observation = "This is a new Sniffer conversation. Bounded main-session history follows.\n" + s.history
 		}
-		binding := s.binding
-		binding.EventID = v.EventID
-		e.mu.Unlock()
-		begin, err := e.Core.Begin(ctx, recall.BeginInput{Binding: binding, Query: query, Context: observation})
-		if err != nil {
-			return nil, Response{}, err
-		}
-		binding.RequestID = begin.RequestID
-		e.mu.Lock()
-		s.binding = binding
-		e.mu.Unlock()
-		var request native.Request
-		if err = json.Unmarshal([]byte(begin.Prompt), &request); err != nil {
-			return nil, Response{}, err
-		}
-		if ctx.Err() != nil {
-			return nil, Response{}, ctx.Err()
-		}
-		fresh := session == nil
-		if fresh {
-			session, err = e.Factory(v.ConversationID)
-			if err != nil {
-				return nil, Response{Status: "agent_unavailable"}, err
-			}
-		}
-		e.mu.Lock()
-		if ctx.Err() != nil || e.ctx.Err() != nil {
+		if e.ctx.Err() != nil {
 			e.mu.Unlock()
-			if fresh {
-				_ = session.Close()
-			}
-			return nil, Response{}, errors.Join(ctx.Err(), e.ctx.Err())
+			return nil, Response{}, e.ctx.Err()
 		}
-		s.session = session
 		jobCtx, cancel := context.WithTimeout(e.ctx, time.Duration(e.Limits.TimeoutSeconds)*time.Second)
-		current = &job{done: make(chan struct{}), cancel: cancel, binding: binding, session: s.session}
+		current = &job{done: make(chan struct{}), cancel: cancel, binding: binding}
 		s.job = current
 		s.signature = signature
 		s.pending = ""
 		e.wg.Add(1)
-		go func(j *job, state *conversation) {
-			defer e.wg.Done()
-			defer close(j.done)
-			defer j.cancel()
-			j.decision, j.err = j.session.Run(jobCtx, request, func(ctx context.Context, name string, args json.RawMessage) (any, error) {
-				return e.Core.Tool(ctx, j.binding, name, args)
-			})
-			if j.err == nil && jobCtx.Err() != nil {
-				j.err = jobCtx.Err()
-			}
-			if j.err != nil {
-				_ = j.session.Close()
-				e.mu.Lock()
-				if state.session == j.session {
-					state.session = nil
-				}
-				e.mu.Unlock()
-			}
-		}(current, s)
+		go e.run(jobCtx, s, current, session, query, observation)
 	}
+	noWait := first || v.Name == "UserPromptSubmit" || s.currentPrompt(v.EventID)
 	e.mu.Unlock()
+	if noWait {
+		if bootstrap.Context == "" {
+			bootstrap.Status = "pending"
+		}
+		return nil, bootstrap, nil
+	}
 	return current, Response{}, nil
 }
+
+// The producer owns its deadline, including the snapshot and transport setup.
+// Only this job may publish a transport back into the current conversation.
+func (e *Engine) run(ctx context.Context, s *conversation, j *job, session native.Session, query, observation string) {
+	defer e.wg.Done()
+	defer j.cancel()
+	defer func() {
+		e.mu.Lock()
+		if j.err == nil {
+			j.err = ctx.Err()
+		}
+		discard := session != nil && (j.err != nil || s.job != j)
+		if !discard {
+			close(j.done)
+			e.mu.Unlock()
+			return
+		}
+		if s.session == session {
+			s.session = nil
+		}
+		e.mu.Unlock()
+		_ = session.Close()
+		close(j.done)
+	}()
+	begin, err := e.Core.Begin(ctx, recall.BeginInput{Binding: j.binding, Query: query, Context: observation})
+	if err != nil {
+		j.err = err
+		return
+	}
+	j.binding.RequestID = begin.RequestID
+	var request native.Request
+	if err := json.Unmarshal([]byte(begin.Prompt), &request); err != nil {
+		j.err = err
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		j.err = err
+		return
+	}
+	if session == nil {
+		session, err = e.Factory(j.binding.ConversationID)
+		if err != nil {
+			j.err = err
+			return
+		}
+	}
+	e.mu.Lock()
+	if s.job != j || ctx.Err() != nil {
+		e.mu.Unlock()
+		j.err = context.Canceled
+		return
+	}
+	s.session = session
+	s.binding = j.binding
+	e.mu.Unlock()
+	j.decision, j.err = session.Run(ctx, request, func(ctx context.Context, name string, args json.RawMessage) (any, error) {
+		return e.Core.Tool(ctx, j.binding, name, args)
+	})
+}
+
 func (e *Engine) Acknowledge(a Ack) error {
 	return e.acknowledge(context.Background(), a)
 }

@@ -39,7 +39,7 @@ func budgetReply(t *testing.T, reply <-chan Response) Response {
 }
 
 func TestHookBudgetIncludesSnapshots(t *testing.T) {
-	for _, phase := range []string{"begin", "complete"} {
+	for _, phase := range []string{"bootstrap", "complete"} {
 		t.Run(phase, func(t *testing.T) {
 			started, proceed := make(chan struct{}), make(chan struct{})
 			var runs atomic.Int32
@@ -58,7 +58,7 @@ func TestHookBudgetIncludesSnapshots(t *testing.T) {
 			})
 			blockAt := int32(1)
 			if phase == "complete" {
-				blockAt = 2
+				blockAt = 3
 			}
 			var calls atomic.Int32
 			blocked, release := make(chan context.Context, 1), make(chan struct{})
@@ -78,6 +78,7 @@ func TestHookBudgetIncludesSnapshots(t *testing.T) {
 				done := currentJobDone(t, f.e, v.ConversationID)
 				close(proceed)
 				waitSignal(t, done)
+				v = drainEvent(v)
 			}
 			f.e.Limits.WaitMillis = 200
 			reply := startBudgetHook(f.e, v)
@@ -112,7 +113,7 @@ func TestHookBudgetZeroWaitObservesWithoutAutomaticRecall(t *testing.T) {
 		return native.Decision{}, context.Canceled
 	})
 	f.e.Limits.WaitMillis = 0
-	if r := handleOK(t, f.e, f.event("prompt", "retry")); r.Status != "observed" {
+	if r := handleHookOK(t, f.e, f.event("prompt", "retry")); r.Status != "observed" {
 		t.Fatalf("zero wait prompt was not observed: %+v", r)
 	}
 	out, err := f.e.Recall(context.Background(), RecallRequest{IDs: []string{"m-project"}, EventID: "manual"})
@@ -168,22 +169,22 @@ func TestHookBudgetRetriesCompletionCutOffByDeadline(t *testing.T) {
 	var calls atomic.Int32
 	cutOff := make(chan struct{})
 	f.e.Core.Snapshot = func(ctx context.Context) (model.Snapshot, error) {
-		// Begin reads the first snapshot; only the first completion runs out of budget.
-		if calls.Add(1) == 2 {
+		// Bootstrap and Begin read the first two snapshots; only the first completion runs out of budget.
+		if calls.Add(1) == 3 {
 			close(cutOff)
 			<-ctx.Done()
 			return model.Snapshot{}, ctx.Err()
 		}
 		return f.box.read(ctx)
 	}
-	// Finish the run outside the budget; the redelivered prompt then only revalidates.
+	// Finish the run outside the budget; the next tool callback then only revalidates.
 	prompt := f.event("prompt", "retry")
 	startRecall(t, f.e, prompt, started)
 	done := currentJobDone(t, f.e, prompt.ConversationID)
 	close(proceed)
 	waitSignal(t, done)
 	f.e.Limits.WaitMillis = pendingHookWaitMillis
-	if r := budgetReply(t, startBudgetHook(f.e, prompt)); r.Status != "pending" || r.Context != "" {
+	if r := budgetReply(t, startBudgetHook(f.e, drainEvent(prompt))); r.Status != "pending" || r.Context != "" {
 		t.Fatalf("cut-off completion did not fail open: %+v", r)
 	}
 	select {
@@ -197,7 +198,7 @@ func TestHookBudgetRetriesCompletionCutOffByDeadline(t *testing.T) {
 	unchanged := func(id string) Response {
 		v := f.event(id, "retry")
 		v.Name = "PreToolUse"
-		return handleOK(t, f.e, v)
+		return handleHookOK(t, f.e, v)
 	}
 	if r := unchanged("tool-1"); r.Status != "claimed" || r.Context == "" {
 		t.Fatalf("next hook dropped the finished result: %+v", r)

@@ -4,7 +4,8 @@ export type SocketOptions = {
   readonly appToken: string;
   readonly appId: string;
   readonly signal: AbortSignal;
-  readonly onEvent: (event: unknown, team: string, authorizations: unknown) => void;
+  /** A returned continuation runs only after the SDK has sent this envelope's acknowledgment. */
+  readonly onEvent: (event: unknown, team: string, authorizations: unknown) => void | (() => void);
   readonly onRateLimited: (minute: number, team: string) => void;
   readonly onReady: () => void;
   readonly onDisconnected?: () => void;
@@ -28,24 +29,24 @@ const rateLimit = z.object({
   team_id: z.string().min(1),
 });
 
-function dispatch(payload: unknown, options: SocketOptions): boolean {
+function dispatch(payload: unknown, options: SocketOptions): false | void | (() => void) {
   const tag = payloadType.safeParse(payload);
   if (!tag.success) return false;
-  if (tag.data.api_app_id !== options.appId) return true;
+  if (tag.data.api_app_id !== options.appId) return;
   switch (tag.data.type) {
     case "event_callback": {
       const item = callback.safeParse(payload);
       if (!item.success) return false;
-      if (item.data.team_id) options.onEvent(item.data.event, item.data.team_id, item.data.authorizations);
-      return true;
+      if (item.data.team_id) return options.onEvent(item.data.event, item.data.team_id, item.data.authorizations);
+      return;
     }
     case "app_rate_limited": {
       const notice = rateLimit.safeParse(payload);
       if (notice.success) options.onRateLimited(notice.data.minute_rate_limited, notice.data.team_id);
-      return true;
+      return;
     }
     default:
-      return true;
+      return;
   }
 }
 
@@ -90,9 +91,12 @@ export class SocketSession {
   async envelope({ type, envelope_id, body, ack }: SocketEnvelope): Promise<void> {
     if (this.#closed) return;
     if (!this.#ready || typeof envelope_id !== "string" || !envelope_id) return this.finish("invalid_socket_frame");
+    let afterAck: void | (() => void) = undefined;
     if (type === "events_api") {
       try {
-        if (!dispatch(body, this.options)) return this.finish("invalid_event_payload");
+        const result = dispatch(body, this.options);
+        if (result === false) return this.finish("invalid_event_payload");
+        afterAck = result;
       } catch (cause) {
         return this.finish("processing_failed", new SocketFailure("수신한 이벤트를 처리하지 못했습니다.", { cause }));
       }
@@ -101,6 +105,7 @@ export class SocketSession {
     // No async agent, recovery scan or stdout operation is awaited before acknowledging.
     try { await ack(); }
     catch { return this.finish("socket_ack_failed"); }
+    afterAck?.();
     if (!this.#closed && this.recordActivity()) this.finish("socket_liveness_gap");
   }
 

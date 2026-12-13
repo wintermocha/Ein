@@ -8,6 +8,7 @@ const dmId = z.string().regex(/^D[A-Z0-9]+$/);
 const identity = z.object({ ok: z.literal(true), team_id: z.string().regex(/^T[A-Z0-9]+$/), user_id: userId });
 const directMessage = z.object({
   type: z.literal("message"), channel_type: z.literal("im"), channel: dmId, user: userId, text: z.string(),
+  ts: z.string().optional(),
   subtype: z.never().optional(), bot_id: z.never().optional(), bot_profile: z.never().optional(), app_id: z.never().optional(),
   edited: z.never().optional(), hidden: z.never().optional(), thread_ts: z.never().optional(),
 });
@@ -43,8 +44,7 @@ type SetupSocket = {
 export async function waitForSetupDm(options: SetupSocket) {
   const done = new AbortController();
   const signal = AbortSignal.any([options.signal, done.signal, AbortSignal.timeout(5 * 60_000)]);
-  let owner: { ownerUser: string; ownerDm: string } | undefined;
-  let mismatch = false;
+  let matched: { dm: z.infer<typeof directMessage>; mismatch: boolean } | undefined;
   let ready = false;
   try {
     await listenSocket({
@@ -54,18 +54,18 @@ export async function waitForSetupDm(options: SetupSocket) {
         ready = true;
       },
       onEvent(event, team, authorizations) {
-        if (team !== options.team || signal.aborted || owner || mismatch) return;
+        if (team !== options.team || signal.aborted) return;
         const dm = directMessage.safeParse(event);
         if (!dm.success || dm.data.text !== options.code || dm.data.user === options.botUser) return;
-        const authorized = installations.safeParse(authorizations);
-        if (authorized.success && authorized.data.some(a =>
-          a.team_id === options.team && a.is_bot && a.user_id === options.botUser)) {
-          owner = { ownerUser: dm.data.user, ownerDm: dm.data.channel };
+        if (matched) {
+          if (matched.dm.ts !== dm.data.ts || matched.dm.channel !== dm.data.channel || matched.dm.user !== dm.data.user) return;
         } else {
-          mismatch = true;
+          const authorized = installations.safeParse(authorizations);
+          matched = { dm: dm.data, mismatch: !authorized.success || !authorized.data.some(a =>
+            a.team_id === options.team && a.is_bot && a.user_id === options.botUser) };
         }
-        // Let the SDK send its envelope acknowledgment before closing the connection.
-        queueMicrotask(() => done.abort());
+        // A redelivery can have a new envelope ID, but only its own ACK can end the wait.
+        return () => { if (!signal.aborted) done.abort(); };
       },
       onRateLimited() {}, onHealthy() {}, onIssue() {},
     });
@@ -74,7 +74,7 @@ export async function waitForSetupDm(options: SetupSocket) {
     throw new SetupError("Slack Socket Mode 연결을 완료하지 못했습니다.");
   }
   if (options.signal.aborted) throw new SetupError("Slack 연결 확인을 중단했습니다.");
-  if (mismatch) throw new SetupError("봇 토큰과 앱 토큰이 같은 Slack 앱과 워크스페이스에 속하는지 확인하세요.");
-  if (!owner) throw new SetupError("Slack DM 확인 시간이 지났습니다. 설정을 다시 실행하세요.");
-  return owner;
+  if (matched?.mismatch) throw new SetupError("봇 토큰과 앱 토큰이 같은 Slack 앱과 워크스페이스에 속하는지 확인하세요.");
+  if (!matched || !done.signal.aborted) throw new SetupError("Slack DM 확인 시간이 지났습니다. 설정을 다시 실행하세요.");
+  return { ownerUser: matched.dm.user, ownerDm: matched.dm.channel };
 }

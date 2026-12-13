@@ -57,6 +57,9 @@ func TestAgentCannotChangeHumanOwnedMemory(t *testing.T) {
 			partial := &Partial{New: model.Memory{SchemaVersion: 1, ID: "m-shared", ScopeID: "group:payments", Description: "공유", Body: "공유 본문"}, RemainingBody: "남은 본문"}
 			attempts := map[string]error{}
 			_, attempts["save"] = s.Save(ctx, changed, r.Revision, "agent-edit")
+			toggled := m
+			toggled.AlwaysOn = true
+			_, attempts["always-on"] = s.Save(ctx, toggled, r.Revision, "agent-toggle")
 			_, attempts["move"] = s.Promote(ctx, m.ID, "group:payments", r.Revision, "agent-move", nil, false)
 			_, attempts["split"] = s.Promote(ctx, m.ID, "group:payments", r.Revision, "agent-split", partial, false)
 			_, attempts["preview"] = s.Promote(ctx, m.ID, "group:payments", r.Revision, "agent-preview", nil, true)

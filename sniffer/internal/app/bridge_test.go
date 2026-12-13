@@ -57,8 +57,14 @@ func TestBridgeNativeAgentChoosesSearchAndMainAloneWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result["status"] != "claimed" || !strings.Contains(result["context"].(string), "4317") {
+	if result["status"] != "claimed" || !strings.Contains(result["context"].(string), m.Description) ||
+		!strings.Contains(result["context"].(string), m.Revision) || strings.Contains(result["context"].(string), "4317") {
 		t.Fatalf("bad delivery: %v", result)
+	}
+	t.Chdir(project)
+	full, err := cli(t, p.Home, "memory", "read", "--id", m.ID, "--if-revision", m.Revision)
+	if err != nil || !strings.Contains(full, "4317") {
+		t.Fatalf("cannot read the delivered revision: %v", err)
 	}
 	if _, err = bridgeCall(t, p, "ack", bridgeInput{Binding: binding, DeliveryID: result["delivery_id"].(string), Epoch: int(result["epoch"].(float64)), Outcome: "emitted"}); err != nil {
 		t.Fatal(err)
@@ -81,6 +87,14 @@ func TestBridgeNativeAgentChoosesSearchAndMainAloneWrites(t *testing.T) {
 		t.Fatal("reader role wrote memory")
 	}
 	writer.Role = "main"
+	bad := writer
+	bad.Arguments, _ = json.Marshal(map[string]any{"markdown": strings.Replace(markdown, "schema_version: 1\n", "", 1), "if_revision": "new", "request_id": "main-write-bad"})
+	if rejected, err := bridgeCall(t, p, "write", bad); err != nil || rejected["status"] != "invalid" || !strings.Contains(rejected["reason"].(string), "schema_version") {
+		t.Fatalf("the writer did not get its own note's validation reason: %v %v", rejected, err)
+	}
+	if after, _ = store.New(p.Store, p.State).Snapshot(context.Background()); after.Commit != before.Commit {
+		t.Fatal("an invalid note changed Git")
+	}
 	if _, err = bridgeCall(t, p, "write", writer); err != nil {
 		t.Fatal(err)
 	}

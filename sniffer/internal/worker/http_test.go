@@ -136,6 +136,13 @@ func TestNativeEventsThroughHTTPDeliveryAndAcknowledgement(t *testing.T) {
 			if err = client.Post(context.Background(), "/v1/event", v, &out); err != nil {
 				t.Fatal(err)
 			}
+			if out.Status != "pending" || out.Context != "" {
+				t.Fatalf("prompt blocked on native decision: %+v", out)
+			}
+			out = Response{}
+			if err = client.Post(context.Background(), "/v1/event", drainEvent(v), &out); err != nil {
+				t.Fatal(err)
+			}
 			if out.Status != "claimed" || out.Context == "" || out.DeliveryID == "" {
 				t.Fatalf("native event did not produce delivery: %+v", out)
 			}
@@ -143,7 +150,9 @@ func TestNativeEventsThroughHTTPDeliveryAndAcknowledgement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !json.Valid(encoded) || !bytes.Contains(encoded, []byte("m-project")) || bytes.Contains(encoded, []byte("PRIVATE_SIBLING_SENTINEL")) {
+			m := workerSnapshot().Memories[0]
+			if !json.Valid(encoded) || !bytes.Contains(encoded, []byte(m.ID)) || !bytes.Contains(encoded, []byte(m.Revision)) ||
+				!bytes.Contains(encoded, []byte(m.Description)) || bytes.Contains(encoded, []byte(m.Body)) || bytes.Contains(encoded, []byte("PRIVATE_SIBLING_SENTINEL")) {
 				t.Fatalf("invalid native output: %s", encoded)
 			}
 			var envelope map[string]json.RawMessage
@@ -171,6 +180,10 @@ func TestNativeEventsThroughHTTPDeliveryAndAcknowledgement(t *testing.T) {
 			out = Response{}
 			if err = client.Post(context.Background(), "/v1/event", v, &out); err != nil || out.Context != "" {
 				t.Fatalf("new prompt replayed memory: %+v %v", out, err)
+			}
+			out = Response{}
+			if err = client.Post(context.Background(), "/v1/event", drainEvent(v), &out); err != nil || out.Status != "duplicate" {
+				t.Fatalf("new turn failed to suppress delivered content: %+v %v", out, err)
 			}
 			beforeManual := calls.Load()
 			var forced Response

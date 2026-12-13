@@ -5,8 +5,10 @@ package search
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -80,6 +82,33 @@ func Read(s model.Snapshot, projectID, id string) (model.Memory, error) {
 	}
 	// Do not disclose whether the ID exists in a private sibling project.
 	return model.Memory{}, errors.New("memory not found in the bound project's ancestry")
+}
+
+var ErrExpired = errors.New("기억이 만료되었습니다")
+
+// ReadReference applies the same checks at automatic delivery and later lookup.
+// Even an unchanged blob can be superseded by a new or newly protected rule.
+func ReadReference(s model.Snapshot, projectID, id, revision string, now time.Time) (model.Memory, error) {
+	m, err := Read(s, projectID, id)
+	if err != nil || m.Revision != revision {
+		return model.Memory{}, errors.New("현재 범위에서 해당 버전의 기억을 확인할 수 없습니다")
+	}
+	if m.ExpiredAt(now) {
+		return model.Memory{}, ErrExpired
+	}
+	if m.Key != "" {
+		dist, err := distances(s, projectID)
+		if err != nil {
+			return model.Memory{}, err
+		}
+		for _, other := range s.Memories {
+			if n, allowed := dist[other.ScopeID]; allowed && other.ID != m.ID && other.Key == m.Key &&
+				!other.ExpiredAt(now) && model.Overrides(other, n, m, dist[m.ScopeID]) {
+				return model.Memory{}, errors.New("더 우선하는 기억이 있습니다. 현재 프로젝트에서 다시 검색하세요")
+			}
+		}
+	}
+	return m, nil
 }
 
 func phraseIn(haystack, needle string) bool {
@@ -222,19 +251,47 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 	if limit > 100 {
 		return nil, errors.New("search limit exceeds 100")
 	}
+	q := normalize(query)
+	hits, err := rank(s, projectID, q, false)
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, err
+}
+
+func AlwaysOn(s model.Snapshot, projectID string) ([]model.Memory, error) {
+	hits, err := rank(s, projectID, "", true)
+	if err != nil {
+		return nil, err
+	}
+	var out []model.Memory
+	for _, hit := range hits {
+		if hit.Memory.AlwaysOn {
+			out = append(out, hit.Memory)
+		}
+	}
+	return out, nil
+}
+
+func rank(s model.Snapshot, projectID, q string, alwaysOn bool) ([]Hit, error) {
 	dist, err := distances(s, projectID)
 	if err != nil {
 		return nil, err
+	}
+	if alwaysOn && !slices.ContainsFunc(s.Memories, func(m model.Memory) bool { return m.AlwaysOn }) {
+		return nil, nil
 	}
 	memories, err := List(s, projectID, "")
 	if err != nil {
 		return nil, err
 	}
-	q := normalize(query)
-	if q == "" {
+	if q == "" && !alwaysOn {
 		return []Hit{}, nil
 	}
-	expanded := expansions(q, s.Glossary)
+	var expanded []string
+	if !alwaysOn {
+		expanded = expansions(q, s.Glossary)
+	}
 	type group struct {
 		chosen   model.Memory
 		score    float64
@@ -244,13 +301,23 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 	}
 	groups := map[string]*group{}
 	for _, m := range memories {
+		if alwaysOn && m.Key == "" && !m.AlwaysOn {
+			continue
+		}
 		key := "id:" + m.ID
 		if m.Key != "" {
 			key = "key:" + m.Key
 		}
-		score := textScore(m, q)
-		for _, term := range expanded {
-			score += 0.35 * textScore(m, term)
+		score := 0.0
+		if alwaysOn {
+			if m.AlwaysOn {
+				score = 1
+			}
+		} else {
+			score = textScore(m, q)
+			for _, term := range expanded {
+				score += 0.35 * textScore(m, term)
+			}
 		}
 		g := groups[key]
 		if g == nil {
@@ -274,7 +341,7 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 	out := []Hit{}
 	conflicts := []string{}
 	for _, g := range groups {
-		if g.score <= 0 {
+		if g.score <= 0 || (alwaysOn && len(g.tied) > 0) {
 			continue
 		}
 		// A stored conflict fails only the searches that reach its key.
@@ -300,8 +367,5 @@ func Find(s model.Snapshot, projectID, query string, limit int) ([]Hit, error) {
 		}
 		return out[i].Memory.ID < out[j].Memory.ID
 	})
-	if len(out) > limit {
-		out = out[:limit]
-	}
 	return out, nil
 }

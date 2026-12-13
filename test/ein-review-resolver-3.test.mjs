@@ -28,7 +28,10 @@ function api(node, result = { id: snapshot.thread, isResolved: true, resolvedBy:
 test('strict request accepts exactly the reviewed snapshot', () => {
   assert.deepEqual(parseRequest(JSON.stringify(snapshot)), snapshot);
   for (const x of [{ ...snapshot, pr: '142' }, { ...snapshot, repo: 'other' },
-    { ...snapshot, comments: [] }, { ...snapshot, comments: [snapshot.comments[0], snapshot.comments[0]] }])
+    { ...snapshot, comments: null }, { ...snapshot, comments: [] },
+    { pr: snapshot.pr, head: snapshot.head, base: snapshot.base, thread: snapshot.thread },
+    { ...snapshot, comments: [{ id: 'x', updatedAt: date }] }, { ...snapshot, comments: [{ updatedAt: date }] },
+    { ...snapshot, comments: [snapshot.comments[0], snapshot.comments[0]] }])
     assert.throws(() => parseRequest(JSON.stringify(x)));
 });
 test('resolves exactly one bot-authored thread and verifies the bot identity', async () => {
@@ -73,5 +76,32 @@ test('never reports success for a wrong actor, wrong thread or unresolved respon
     const m = api(example(), output);
     await assert.rejects(resolveChecked(snapshot, m.call), /Cannot verify/);
     assert.equal(m.writes.length, 1);
+  }
+});
+
+test('author snapshots resolve without comment node IDs', async () => {
+  const byAuthor = { ...snapshot, comments: [
+    { author: 'ein-reviewer-3', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date }] };
+  assert.deepEqual(parseRequest(JSON.stringify(byAuthor)), byAuthor);
+  const m = api(example());
+  assert.equal(await resolveChecked(byAuthor, m.call), 'resolved-by-bot');
+  assert.deepEqual(m.writes, [snapshot.thread]);
+});
+test('author snapshots refuse a reply or edit after review', async () => {
+  const byAuthor = { ...snapshot, comments: [
+    { author: 'ein-reviewer-3', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date }] };
+  for (const mutate of [t => { t.comments.totalCount++;
+      t.comments.nodes.push({ id: 'PRRC_new', updatedAt: date, author: human }); },
+    t => t.comments.nodes[2].updatedAt = '2026-12-07T12:01:00Z',
+    t => t.comments.nodes[1].author = bot,
+    t => t.comments.totalCount = 51]) {
+    const t = example(); mutate(t);
+    const m = api(t);
+    await assert.rejects(resolveChecked(byAuthor, m.call), /snapshot changed/);
+    assert.equal(m.writes.length, 0);
   }
 });

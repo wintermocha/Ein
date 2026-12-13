@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, renameSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReceiverState } from "../src/state";
+import { receiverReady } from "../src/slack/live";
 
 let dir: string;
 let stateFile: string;
@@ -54,7 +55,7 @@ test("an orchestrator restart leaves unfinished listen stdout records available 
   let state = new ReceiverState(stateFile, base.team, base.botUser);
   state.consume(input, { ...base, blockedUsers: [], otherUserReplyRate: {} });
   state.close();
-  expect(await runService({ runner: "codex" })).toEqual({ code: 0, out: "", err: "" });
+  expect(await runService({ runner: "codex" })).toEqual({ code: 0, out: "", err: receiverReady.orchestrate + "\n" });
   state = new ReceiverState(stateFile, base.team, base.botUser);
   const emitted: string[] = [];
   try { state.drain(line => emitted.push(line)); }

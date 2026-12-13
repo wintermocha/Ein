@@ -78,6 +78,10 @@ func checkYAML(n *yaml.Node) error {
 	}
 	switch n.Tag {
 	case "!!map", "!!seq", "!!str", "!!int":
+	case "!!bool":
+		if n.Kind != yaml.ScalarNode {
+			return fmt.Errorf("YAML 불리언은 스칼라 값이어야 합니다")
+		}
 	default:
 		return fmt.Errorf("unsupported YAML tag %q", n.Tag)
 	}
@@ -118,6 +122,10 @@ func checkFields(n *yaml.Node) error {
 		case "expires":
 			if v.Kind != yaml.ScalarNode || v.Tag != "!!str" || v.Value == "" {
 				return fmt.Errorf("expires는 시간대가 포함된 RFC3339 시각이어야 합니다")
+			}
+		case "always_on":
+			if v.Kind != yaml.ScalarNode || v.Tag != "!!bool" {
+				return fmt.Errorf("always_on은 YAML 불리언 값이어야 합니다")
 			}
 		case "aliases", "tags":
 			if v.Kind != yaml.SequenceNode {

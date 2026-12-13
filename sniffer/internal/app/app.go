@@ -92,6 +92,10 @@ func Run(args []string, in io.Reader, out, errout io.Writer) error {
 		return a.doctor(args[1:])
 	case "mcp":
 		return a.mcp(args[1:])
+	case "eval-mcp":
+		return a.evalMCP(args[1:])
+	case evalWorkerCommand:
+		return a.evalWorker(args[1:])
 	case "bridge":
 		return a.bridge(args[1:])
 	case "agent-guard":
@@ -115,7 +119,7 @@ Usage: sniffer [--home DIRECTORY] COMMAND
   memory audit [--scope SCOPE] [--project app | --global]
   memory lessons list [--project app]
   memory lessons save --id ID --input lesson.md --request-id ID [--project app]
-  memory read --id MEMORY_ID [--format json|markdown] [--project app]
+  memory read --id MEMORY_ID [--if-revision BLOB] [--format json|markdown] [--project app]
   memory save --input memory.md --if-revision new|BLOB --request-id ID [--project app | --global]
   memory promote --id ID --to group:work --if-revision BLOB --request-id ID --dry-run|--apply
   memory recover --request-id ID | --list
@@ -127,8 +131,9 @@ Usage: sniffer [--home DIRECTORY] COMMAND
   handoff prepare [--test-result TEXT] [--question TEXT] [--next TEXT]
   delegate [--cwd DIRECTORY] [--project ID] [-- COMMAND ARG...]
   hook claude|codex|agy [--event NAME] (adapter only)
-  bridge begin|tool|complete|ack|cancel|reset|write (Claude mod JSON bridge)
+  bridge prepare|bootstrap|begin|tool|complete|ack|cancel|reset|write|handoff (Claude mod JSON bridge)
   mcp --role reader|writer --project app (main-session explicit tools)
+  eval-mcp --root ABSOLUTE_DIRECTORY (프로젝트 조회 일괄 실행, stdio)
 
 Default memory Git repository: ~/.ein/memory/store/
 Search/read are local and read-only. Save/promote are separate explicit writes.
@@ -204,6 +209,13 @@ func (a app) memory(args []string) error {
 		f := a.flags("memory " + args[0])
 		project := f.String("project", "", "registered project ID")
 		var global, expired bool
+		var revision string
+		if args[0] == "read" {
+			f.Func("if-revision", "현재 유효한 원본의 Git blob 버전이 일치할 때만 조회", func(value string) error {
+				revision = value
+				return required("--if-revision", value)
+			})
+		}
 		if args[0] == "list" {
 			f.BoolVar(&global, "global", false, "list only global memory")
 			f.BoolVar(&expired, "expired", false, "만료된 기억만 표시")
@@ -255,7 +267,12 @@ func (a app) memory(args []string) error {
 			if err = required("--id", *id); err != nil {
 				return err
 			}
-			m, err := search.Read(snap, pid, *id)
+			var m model.Memory
+			if revision != "" {
+				m, err = search.ReadReference(snap, pid, *id, revision, time.Now())
+			} else {
+				m, err = search.Read(snap, pid, *id)
+			}
 			if err != nil {
 				return err
 			}

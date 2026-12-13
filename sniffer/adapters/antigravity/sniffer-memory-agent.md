@@ -33,7 +33,7 @@ Return only the JSON required by the supplied schema: `decision` (`inject` or
 `none`), `references` (up to three `{id, revision}` objects), and a short `reason`.
 Use an empty references array for `none`. Select only current tool results;
 re-read an earlier selected memory before using it in a later request. The Go
-engine verifies the references and supplies canonical stored text.
+engine verifies the references and supplies stored descriptions and sources.
 
 ## Runtime integration notes
 

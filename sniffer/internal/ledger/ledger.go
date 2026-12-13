@@ -28,6 +28,9 @@ import (
 
 const maxStateBytes = 64 << 20
 
+// MaxCandidates bounds a single ledger lookup or delivery.
+const MaxCandidates = 1000
+
 var (
 	ErrStaleEpoch = errors.New("context epoch changed; discard the stale delivery")
 	ErrCorrupt    = errors.New("delivery ledger is invalid; automatic delivery stopped")
@@ -58,22 +61,16 @@ type Ledger struct {
 // a read-only command does not create a cache, lock, or session record.
 func New(dir string) *Ledger { return &Ledger{dir: filepath.Clean(dir), now: time.Now} }
 
-// Receipts intentionally omit descriptions, bodies, paths and authentication
-// data. Content hashes are recomputed from canonical memory content, rather than
-// trusting a possibly stale caller-supplied hash.
-type receipt struct {
-	ID   string `json:"id"`
-	Hash string `json:"content_hash"`
-}
 type record struct {
-	ID        string    `json:"id"`
-	Owner     string    `json:"owner"`
-	Event     string    `json:"event"`
-	Epoch     int       `json:"epoch"`
-	State     string    `json:"state"`
-	CreatedAt string    `json:"created_at"`
-	UpdatedAt string    `json:"updated_at"`
-	Memories  []receipt `json:"memories"`
+	ID          string    `json:"id"`
+	Owner       string    `json:"owner"`
+	Event       string    `json:"event"`
+	Epoch       int       `json:"epoch"`
+	State       string    `json:"state"`
+	CreatedAt   string    `json:"created_at"`
+	UpdatedAt   string    `json:"updated_at"`
+	Memories    []receipt `json:"memories"`
+	SummaryOnly bool      `json:"summary_only,omitempty"`
 }
 type state struct {
 	Version    int               `json:"schema_version"`
@@ -218,7 +215,7 @@ func validateState(s state, key string) error {
 		}
 	}
 	for id, r := range s.Deliveries {
-		if id != r.ID || len(id) != 34 || !strings.HasPrefix(id, "d-") || !validToken(r.Owner, 256) || !hexDigest(r.Event) || r.Epoch < 0 || r.Epoch > s.Epoch || len(r.Memories) == 0 || len(r.Memories) > 1000 {
+		if id != r.ID || len(id) != 34 || !strings.HasPrefix(id, "d-") || !validToken(r.Owner, 256) || !hexDigest(r.Event) || r.Epoch < 0 || r.Epoch > s.Epoch || len(r.Memories) == 0 || len(r.Memories) > MaxCandidates {
 			return ErrCorrupt
 		}
 		if _, err := hex.DecodeString(id[2:]); err != nil {
@@ -238,7 +235,7 @@ func validateState(s state, key string) error {
 		}
 		ids := map[string]bool{}
 		for _, m := range r.Memories {
-			if !validToken(m.ID, 256) || !hexDigest(m.Hash) || ids[m.ID] {
+			if !validToken(m.ID, 256) || !hexDigest(m.Hash) || (m.ReferenceHash != "" && !hexDigest(m.ReferenceHash)) || ids[m.ID] {
 				return ErrCorrupt
 			}
 			ids[m.ID] = true
@@ -344,43 +341,29 @@ func (l *Ledger) write(ctx context.Context, key string, s state) error {
 }
 
 func candidates(memories []model.Memory) ([]model.Memory, []receipt, error) {
-	if len(memories) > 1000 {
+	if len(memories) > MaxCandidates {
 		return nil, nil, errors.New("too many memories in one delivery request")
 	}
 	unique := []model.Memory{}
 	receipts := []receipt{}
-	ids := map[string]string{}
+	ids := map[string]receipt{}
 	for _, m := range memories {
 		if !validToken(m.ID, 256) {
 			return nil, nil, errors.New("memory ID is required for a delivery")
 		}
-		hash := model.HashMemory(m)
+		item := receipt{ID: m.ID, Hash: model.HashMemory(m), ReferenceHash: digest(m.Revision, m.ScopeID, m.Expires)}
 		if previous, ok := ids[m.ID]; ok {
-			if previous != hash {
+			if previous != item {
 				return nil, nil, errors.New("a delivery cannot contain two versions of one memory")
 			}
 			continue
 		}
-		ids[m.ID] = hash
-		m.ContentHash = hash
+		ids[m.ID] = item
+		m.ContentHash = item.Hash
 		unique = append(unique, m)
-		receipts = append(receipts, receipt{ID: m.ID, Hash: hash})
+		receipts = append(receipts, item)
 	}
 	return unique, receipts, nil
-}
-
-func seen(s state, epoch int) map[string]bool {
-	out := map[string]bool{}
-	for _, r := range s.Deliveries {
-		if r.Epoch != epoch {
-			continue
-		}
-		// claimed and uncertain both suppress retries, just as emitted does.
-		for _, m := range r.Memories {
-			out[digest(m.ID, m.Hash)] = true
-		}
-	}
-	return out
 }
 
 // FilterUnseen is a read-only optimization before a paid model invocation. Its
@@ -401,10 +384,10 @@ func (l *Ledger) FilterUnseen(session Session, memories []model.Memory) ([]model
 	if session.Epoch != s.Epoch {
 		return nil, ErrStaleEpoch
 	}
-	known := seen(s, session.Epoch)
+	known := seen(s, session.Epoch, false)
 	out := []model.Memory{}
 	for i, m := range unique {
-		if !known[digest(receipts[i].ID, receipts[i].Hash)] {
+		if !known.contains(receipts[i]) {
 			out = append(out, m)
 		}
 	}
@@ -431,12 +414,12 @@ func (l *Ledger) ClaimContext(ctx context.Context, session Session, owner, event
 
 // ClaimAutomatic excludes memories that have expired by the time the claim lock is held.
 func (l *Ledger) ClaimAutomatic(ctx context.Context, session Session, request ClaimRequest) (Delivery, error) {
-	return l.claim(ctx, session, request, claimPolicy{activeOnly: true})
+	return l.claim(ctx, session, request, claimPolicy{summaryOnly: true})
 }
 
 type claimPolicy struct {
-	force      bool
-	activeOnly bool
+	force       bool
+	summaryOnly bool
 }
 
 func (l *Ledger) claim(ctx context.Context, session Session, request ClaimRequest, policy claimPolicy) (Delivery, error) {
@@ -470,15 +453,17 @@ func (l *Ledger) claim(ctx context.Context, session Session, request ClaimReques
 		}
 		return Delivery{ID: id, State: s.Deliveries[id].State}, nil
 	}
-	known := seen(s, session.Epoch)
+	// Older receipts and explicit recalls represent full text. Summaries
+	// suppress automatic repeats but never consume the first full recall.
+	known := seen(s, session.Epoch, !policy.summaryOnly)
 	claimedAt := l.now()
 	selected := []model.Memory{}
 	chosen := []receipt{}
 	for i, m := range unique {
-		if policy.activeOnly && m.ExpiredAt(claimedAt) {
+		if policy.summaryOnly && m.ExpiredAt(claimedAt) {
 			continue
 		}
-		if !policy.force && known[digest(receipts[i].ID, receipts[i].Hash)] {
+		if !policy.force && known.contains(receipts[i]) {
 			continue
 		}
 		selected = append(selected, m)
@@ -500,7 +485,7 @@ func (l *Ledger) claim(ctx context.Context, session Session, request ClaimReques
 		return Delivery{}, errors.New("delivery ID collision")
 	}
 	now := claimedAt.UTC().Format(time.RFC3339Nano)
-	r := record{ID: id, Owner: request.Owner, Event: event, Epoch: session.Epoch, State: "claimed", CreatedAt: now, UpdatedAt: now, Memories: chosen}
+	r := record{ID: id, Owner: request.Owner, Event: event, Epoch: session.Epoch, State: "claimed", CreatedAt: now, UpdatedAt: now, Memories: chosen, SummaryOnly: policy.summaryOnly}
 	s.Events[event] = id
 	s.Deliveries[id] = r
 	if err = l.write(ctx, key, s); err != nil {

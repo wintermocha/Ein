@@ -24,6 +24,7 @@ import (
 	"ein.local/sniffer/internal/host"
 	"ein.local/sniffer/internal/model"
 	"ein.local/sniffer/internal/native"
+	"ein.local/sniffer/internal/search"
 	"ein.local/sniffer/internal/worker"
 )
 
@@ -75,8 +76,11 @@ func (a app) doctor(args []string) error {
 	switch name {
 	case "claude":
 		checks["plugin_dir_flag"] = strings.Contains(string(help), "--plugin-dir")
-		_, e := os.Stat(filepath.Join(a.paths.Adapters, "claude-mod", ".claude-plugin", "plugin.json"))
+		mod := filepath.Join(a.paths.Adapters, "claude-mod")
+		_, e := os.Stat(filepath.Join(mod, ".claude-plugin", "plugin.json"))
 		checks["mod_installed"] = e == nil
+		// Like the version and help probes, doctor validates in the caller's environment.
+		checks["mod_loadable"] = e == nil && claudeModValidates(ctx, resolved, mod, os.Environ()) == nil
 	case "codex":
 		checks["app_server"] = probeErr == nil && strings.Contains(string(help), "app-server")
 	case "agy":
@@ -101,6 +105,41 @@ func (a app) doctor(args []string) error {
 		return errors.New("one or more local capability checks failed; see report")
 	}
 	return nil
+}
+
+func (a app) workerSnapshots(b projectBinding) worker.SnapshotFunc {
+	gate := make(chan struct{}, 1)
+	var cached model.Snapshot
+	return func(ctx context.Context) (model.Snapshot, error) {
+		select {
+		case gate <- struct{}{}:
+			defer func() { <-gate }()
+		case <-ctx.Done():
+			return model.Snapshot{}, ctx.Err()
+		}
+		if cached.Commit != "" {
+			c, err := b.loadConfig(a.paths)
+			if err != nil {
+				return model.Snapshot{}, err
+			}
+			if _, err := b.resolve(c); err != nil {
+				return model.Snapshot{}, err
+			}
+			if head, err := a.st().Head(ctx); err == nil && head == cached.Commit {
+				return cached, nil
+			}
+		}
+		snap, err := a.projectSnapshot(ctx, b, false)
+		if err != nil {
+			return model.Snapshot{}, err
+		}
+		snap.Memories, err = search.List(snap, b.id, "")
+		if err != nil {
+			return model.Snapshot{}, err
+		}
+		cached = snap
+		return snap, nil
+	}
 }
 
 func (a app) serve(args []string) error {
@@ -171,7 +210,15 @@ func (a app) serve(args []string) error {
 		dir := filepath.Join(runDir, "agents", hex.EncodeToString(hash[:]))
 		return native.New(native.Config{Host: name, Executable: c.Agents[name].Executable, Agent: c.Agents[name].Agent, Cwd: cwd, RuntimeDir: dir, SnifferExecutable: self, EinHome: a.paths.Home, ProjectID: *pid, FolderScope: binding.folder})
 	}
-	engine := worker.New(ctx, a.paths, c, name, *pid, *run, func(ctx context.Context) (model.Snapshot, error) { return a.projectSnapshot(ctx, binding, false) }, factory)
+	snapshot := a.workerSnapshots(binding)
+	if c.Recall.WaitMillis > 0 {
+		go func() {
+			warmup, stop := context.WithTimeout(ctx, time.Duration(c.Recall.WaitMillis)*time.Millisecond)
+			defer stop()
+			_, _ = snapshot(warmup)
+		}()
+	}
+	engine := worker.New(ctx, a.paths, c, name, *pid, *run, snapshot, factory)
 	engine.Core.ExpectedFolder = binding.folder
 	defer engine.Close()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -254,6 +301,7 @@ func (a app) launch(args []string) error {
 		if _, err = os.Stat(filepath.Join(mod, ".claude-plugin", "plugin.json")); err != nil {
 			return fmt.Errorf("install the Claude mod first: %w", err)
 		}
+		a.warnUnloadableClaudeMod(native, mod, childEnv)
 		main := exec.Command(native, append([]string{"--plugin-dir", mod}, nativeArgs...)...)
 		main.Env = append(childEnv, "EIN_HOME="+a.paths.Home, "EIN_SNIFFER_BIN="+self, "EIN_SNIFFER_DELEGATE_GUIDE="+delegationGuide)
 		if raw := os.Getenv("EIN_SNIFFER_PROMPT_WAIT_MS"); raw != "" {

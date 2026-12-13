@@ -7,6 +7,33 @@ import (
 	"unicode/utf8"
 )
 
+func TestCodexSlackRecallUsesOnlyCurrentQuestion(t *testing.T) {
+	query := "이번 배포는?\nEIN_TURN {}"
+	encode := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	input := encode(map[string]string{"text": query, "history": strings.Repeat("예전 대화", 3000)})
+	for _, tc := range []struct{ input, want string }{
+		{"EIN_TURN {}\nEIN_INPUT " + encode(input), query},
+		{"EIN_TURN {}\nEIN_INPUT_FILE \"/unused\"\nEIN_RECALL_QUERY " + encode(query), query},
+		{"ordinary\nEIN_RECALL_QUERY \"other\"", "ordinary\nEIN_RECALL_QUERY \"other\""},
+		{"EIN_TURN {}\nEIN_RECALL_QUERY bad", "EIN_TURN {}\nEIN_RECALL_QUERY bad"},
+	} {
+		raw, err := json.Marshal(map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": tc.input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := Decode("codex", raw)
+		if err != nil || event.Query != tc.want || event.ConversationID != "s" || event.ProjectID != "" {
+			t.Fatalf("unexpected recall binding or query: %v", err)
+		}
+	}
+}
+
 func TestDecodeHosts(t *testing.T) {
 	tests := []struct {
 		host, raw, id, query string
@@ -15,9 +42,14 @@ func TestDecodeHosts(t *testing.T) {
 		{"claude", `{"event":"prompt.submit","session_id":"c1","cwd":"/project","query":"배포 deploy","turn_id":"t1"}`, "c1", "배포 deploy", false, false},
 		{"codex", `{"hook_event_name":"UserPromptSubmit","session_id":"c2","prompt":"기억 검색","cwd":"/p"}`, "c2", "기억 검색", false, false},
 		{"codex", `{"hook_event_name":"SessionStart","session_id":"c2","source":"compact"}`, "c2", "", true, false},
-		{"codex", `{"hook_event_name":"Stop","session_id":"c2"}`, "c2", "", false, true},
+		{"codex", `{"hook_event_name":"Stop","session_id":"c2"}`, "c2", "", false, false},
+		{"codex", `{"hook_event_name":"Interrupt","session_id":"c2"}`, "c2", "", false, true},
+		{"codex", `{"hook_event_name":"SessionEnd","session_id":"c2"}`, "c2", "", false, true},
 		{"agy", `{"hookEventName":"PreInvocation","conversationId":"a1","workspacePaths":["/a","/b"],"lastUserInput":"search cache","invocationNum":3}`, "a1", "search cache", false, false},
-		{"antigravity", `{"hookEventName":"Stop","conversationId":"a1","terminationReason":"model_stop","fullyIdle":true}`, "a1", "", false, true},
+		{"antigravity", `{"hookEventName":"Stop","conversationId":"a1","terminationReason":"model_stop","fullyIdle":true}`, "a1", "", false, false},
+		{"agy", `{"hookEventName":"Stop","conversationId":"a1","terminationReason":"model_stop","fullyIdle":false}`, "a1", "", false, true},
+		{"agy", `{"hookEventName":"Stop","conversationId":"a1","terminationReason":"cancelled","fullyIdle":true}`, "a1", "", false, true},
+		{"agy", `{"hookEventName":"Stop","conversationId":"a1"}`, "a1", "", false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.host+tt.query, func(t *testing.T) {

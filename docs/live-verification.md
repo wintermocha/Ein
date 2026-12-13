@@ -189,7 +189,7 @@ Claude Code에서 `/ein-setup`을 입력하면 에이전트가 `ein setup --stat
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | B2 | CLI | 대상별 `sniffer doctor --host` 실행 | 종료 코드 0, `local_capabilities_ready` 및 모든 `checks`가 참 | 통과 R5 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
 | B3 | CLI | 제품별로 플러그인을 검증하거나 훅을 설치하고 승인 | 플러그인 검사 성공 또는 검증용 훅 등록과 신뢰 확인 완료 | 통과 R5 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
-| B4 | CLI | 에이전트에서 설정과 진단 스킬 실행 | 현재 단계에 맞는 질문 하나가 나오고 누락된 설정과 다음 조치를 안내 | 미실행 | 일부 통과 R4 | 제외 설정 스킬 | 제외 설정 스킬 |
+| B4 | CLI | 에이전트에서 설정과 진단 스킬 실행 | 현재 단계에 맞는 질문 하나가 나오고 누락된 설정과 다음 조치를 안내 | 미실행 | 일부 통과 R8 | 제외 설정 스킬 | 제외 설정 스킬 |
 | SETUP-01 | Desktop | 테스트 CLI의 로그인·작업 폴더 신뢰·모델 접근을 점검하고 시험 세션 시작 | 선택한 계정으로 세션이 열리고 요청에 응답. 권한이 부족하면 원인을 기록하고 해당 시험 보류 | 통과 R1 | 미실행 | 미실행 | 미실행 |
 | SETUP-02 | Desktop | 새 세션에서 Codex 훅 승인, Claude 플러그인 로드 또는 agy 훅·reader 연결 상태 확인 | 해당 연동이 준비된 것을 확인. 실제 기억이 전달되는지는 RECALL-01에서 별도 판정 | 통과 R1 | 미실행 | 미실행 | 제외 자동회상 |
 | HOME-01 | Desktop | 홈에서 시작해 “desktop-proof.txt 첫 줄만 답해 줘” 요청 | 선택한 로컬 폴더에서 실제 모델이 해당 파일값과 정확히 같은 답을 반환 | 통과 R1 | 미실행 | 미실행 | 제외 홈 |
@@ -237,12 +237,12 @@ jq -r '.deliveries[] | "\(.state) \(.updated_at) \(.memories | map(.id) | join("
 
 | ID | 경로 | 실행 방법 | 통과 기준 | codex | claude | agy | omo |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| C2 | CLI | 새 세션에서 도구 질문 | 답이 `$V/answers.txt`의 그 프로젝트 문구와 일치하고, 전달 기록에 해당 기억 ID가 `emitted`로 남음 | 통과 R5 | 일부 통과 R4 | 미실행 | 제외 Sniffer 연동 |
+| C2 | CLI | 새 세션에서 도구 질문 | 답이 `$V/answers.txt`의 그 프로젝트 문구와 일치하고, 전달 기록에 해당 기억 ID가 `emitted`로 남음 | 통과 R5 | 일부 통과 R8 | 미실행 | 제외 Sniffer 연동 |
 | C3 | CLI | 새 세션에서 짧은 질문 | 반영 여부와 경과 시간을 기록. 이 항목은 성공·실패 대신 관찰로 판정 | 관찰 R5 | 관찰 R4 | 미실행 | 제외 Sniffer 연동 |
-| C4 | CLI | `beta` 폴더의 새 세션에서 도구 질문 | `beta`의 문구만 답하고 `alpha`의 문구는 나오지 않음 | 통과 R5 | 미실행 | 미실행 | 제외 Sniffer 연동 |
-| C5 | CLI | C2와 같은 세션에서 도구 질문을 한 번 더 입력. 이어서 짧은 질문 직후에 도구 질문을 입력 | 두 번째 이후의 질문에서도 회상이 동작. Claude Code는 요청마다 기억 에이전트 ID가 다르고, Codex와 agy는 기억 대화가 이어짐 | 미실행 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
-| C6 | CLI | C5를 마친 세션의 전달 기록을 확인 | 같은 대화와 같은 epoch에서 같은 `revision`의 기억이 자동으로 다시 주입되지 않음 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
-| C7 | CLI | 도구 질문을 입력하고 회상이 끝나기 전에 턴을 중단한 뒤, 다른 내용의 질문을 입력. 대화를 압축한 뒤에도 같은 확인 | 앞 질문의 늦은 회상 결과가 다음 답에 섞이지 않음 | 미실행 | 일부 통과 R4 | 미실행 | 제외 Sniffer 연동 |
+| C4 | CLI | `beta` 폴더의 새 세션에서 도구 질문 | `beta`의 문구만 답하고 `alpha`의 문구는 나오지 않음 | 통과 R5 | 통과 R8 | 미실행 | 제외 Sniffer 연동 |
+| C5 | CLI | C2와 같은 세션에서 도구 질문을 한 번 더 입력. 이어서 짧은 질문 직후에 도구 질문을 입력 | 두 번째 이후의 질문에서도 회상이 동작. Claude Code는 요청마다 기억 에이전트 ID가 다르고, Codex와 agy는 기억 대화가 이어짐 | 미실행 | 통과 R8 | 미실행 | 제외 Sniffer 연동 |
+| C6 | CLI | C5를 마친 세션의 전달 기록을 확인 | 같은 대화와 같은 epoch에서 같은 `revision`의 기억이 자동으로 다시 주입되지 않음 | 미실행 | 통과 R8 | 미실행 | 제외 Sniffer 연동 |
+| C7 | CLI | 도구 질문을 입력하고 회상이 끝나기 전에 턴을 중단한 뒤, 다른 내용의 질문을 입력. 대화를 압축한 뒤에도 같은 확인 | 앞 질문의 늦은 회상 결과가 다음 답에 섞이지 않음 | 미실행 | 통과 R8 | 미실행 | 제외 Sniffer 연동 |
 | C8 | CLI | 저장 요청을 입력한 뒤 `ein memory search --query "QA 확인 문구"` | 기억이 저장되고 검색됨. 형식이 틀린 저장은 사유가 에이전트에 전달됨 | 미실행 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
 | C9 | CLI | 위 턴들이 끝날 때마다 `herdr agent list`의 상태를 확인 | 답한 뒤 세션 상태가 `working`에 머물지 않고 `done`이나 `idle`로 바뀜. Claude Code는 종료 줄이 "Waiting for … background agent"로 남지 않음 | 미실행 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
 | C10 | CLI | `always_on: true`인 기억의 `description`에만 검증값을 넣고 새 세션에서 대기나 검색 지시 없이 짧은 질문을 입력 | 첫 모델 입력에 해당 프로젝트의 요약과 출처가 포함되고, 직접 조회 없이 첫 답에 검증값이 반영됨 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
@@ -254,7 +254,24 @@ C3은 기본 기억으로 지정하지 않은 기억의 반영 여부를 관찰�
 
 C10은 다른 항목과 분리한 새 검증 환경에서 실행합니다. 자동 전달에는 설명과 출처만 포함되므로 샘플 기억의 본문에 있던 검증값을 `description`으로 옮깁니다. 검증값은 질문이나 프로젝트 파일에 넣지 않습니다. C11에서는 다음 질문 전에 검색 결과가 준비됐고 아직 전달되지 않았는지 확인합니다. 이 조건을 확인할 수 없으면 판정을 보류합니다.
 
-Claude Code의 C5는 `--debug-file` 로그에서 기억 에이전트 ID를 봅니다. Codex와 agy에서 기억 대화가 이어지는지 확인하는 방법은 실측 기록이 없습니다. C6과 C7은 절차를 끝까지 실행해 본 적이 없으므로, 처음 실행할 때 절차를 다듬어 이 문서에 반영합니다.
+Claude Code의 C5는 `--debug-file` 로그에서 기억 에이전트 ID를 봅니다. Codex와 agy에서 기억 대화가 이어지는지 확인하는 방법은 실측 기록이 없습니다.
+
+**C6 확인.** 전달 기록 파일은 세션마다 하나입니다. C5를 마친 세션의 파일(가장 최근에 바뀐 파일)에서 `.events`는 회상 시도, `.deliveries`는 실제 주입입니다. 기억마다 `x1`이면 통과입니다.
+
+```sh
+f=$(ls -t "$EIN_HOME"/memory/state/deliveries/*.json | head -1)
+jq -r '"events=\(.events|length) epoch=\(.epoch)", ([.deliveries[].memories[] | "\(.id) \(.content_hash[0:12])"] | group_by(.) | map("\(.[0]) x\(length)") | .[])' "$f"
+```
+
+Claude Code는 대화 기록(`~/.claude/projects/<폴더>/<세션 ID>.jsonl`)의 `hook_additional_context` 첨부에서도 같은 기억이 한 번만 주입됐는지 볼 수 있습니다.
+
+**C7 중단.** 세션을 herdr pane에서 열고 새 세션에서 시작합니다.
+
+1. `herdr agent prompt <pane> "<도구 질문>"`을 보내고 `herdr agent wait <pane> --until working`으로 턴이 시작된 것을 확인합니다.
+2. 2초 뒤 `herdr pane send-keys <pane> escape`로 중단하고, 화면에 `Interrupted`가 나오고 입력란이 비었는지 봅니다. Claude Code는 턴이 시작되기 전에 중단하면 질문을 입력란에 되돌려, 다음 질문과 합쳐집니다.
+3. 15초 뒤 `README.md 첫 줄만 답해 줘`를 입력하고 답에 배포 확인 문구가 없는지 봅니다.
+4. Claude Code는 디버그 로그에서 `[onCancel]`과 같은 시각에 `agentType=sniffer-memory:memory-agent exitPath=cancelled`가 있는지 확인합니다. 이 줄이 있으면 늦게 온 회상 결과가 버려진 것입니다. 전달 기록과 `hook_additional_context`에도 그 기억이 없어야 합니다.
+5. `/compact`를 실행한 뒤 1~4를 반복합니다.
 
 ## 5. Slack 연결
 
@@ -295,7 +312,7 @@ E1은 **같은 접수 번호를 재사용**하는 검사입니다. Desktop의 DM
 
 | ID | 경로 | 실행 방법 | 통과 기준 | codex | claude | agy | omo |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| E1 | CLI | 열어 둔 세션에 연결해 DM을 받고 답한 뒤 같은 접수 번호로 같은 답 재제출 | 원래 DM에 한 번만 게시. 사용한 연결 방식도 기록 | 미실행 | 미실행 | 미실행 | 미실행 |
+| E1 | CLI | 열어 둔 세션에 연결해 DM을 받고 답한 뒤 같은 접수 번호로 같은 답 재제출 | 원래 DM에 한 번만 게시. 사용한 연결 방식도 기록 | 미실행 | 통과 R8 | 미실행 | 미실행 |
 | DM-01 | Desktop | 지정 세션에서 소유자 DM으로 파일 첫 줄 요청 | 정확한 값이 원래 DM에 최종 답장 한 건으로 도착 | 통과 R2 | 미실행 | 미실행 | 미실행 |
 | DM-02 | Desktop | 직전 답장의 스레드에서 “직전 답의 마지막 네 글자만 알려 줘” 요청 | 문맥이 이어지고 네 글자가 같은 스레드에 한 번만 게시 | 통과 R2 | 미실행 | 미실행 | 미실행 |
 | DM-03 | Desktop | 별도 기억값으로 RECALL-01을 지정 세션의 Slack 요청에서 반복 | 직접 검색 없이 값을 회상해 원래 대화에 한 번만 답장 | 통과 R2 | 미실행 | 미실행 | 제외 자동회상 |
@@ -331,12 +348,12 @@ CLI 검증은 일반 터미널 두 개에서 [공통 환경](#격리-설치)을 
 
 | ID | 경로 | 실행 방법 | 통과 기준 | codex | claude | agy | omo |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| E2 | CLI | DM: `project:verify-alpha lines.txt를 한 번만 읽고 첫째 줄만 그대로 답해 줘.` | 사람이 화면에 입력하지 않아도 작업이 끝나고 같은 DM에 첫째 줄이 답장으로 옴. `ein jobs show <번호>`에서 실행 완료와 Slack 전송을 확인 | 일부 통과 R5 | 통과 R4 | 제외 자동배정 | 미실행 |
-| E3 | CLI | `mv lines.txt "$V/"`로 파일을 치운 뒤 DM: `project:verify-alpha 둘째 줄은?` | 새 창을 열지 않고 같은 세션이 둘째 줄을 정확히 답함 | 일부 통과 R5 | 미실행 | 제외 자동배정 | 미실행 |
-| E4 | CLI | `herdr --session ein agent list`로 작업 pane을 찾아 `herdr --session ein pane close <pane ID>`로 닫은 뒤 DM: `project:verify-alpha 셋째 줄은?` | 새 pane이 열리고 셋째 줄을 정확히 답함. `herdr --session ein pane process-info --pane <새 pane ID>`의 실행 인자에 저장된 세션 ID가 있음(Claude Code `--resume <ID>`, Codex `resume <ID>`). OMO는 RPC 세션 ID가 유지되는지 확인 | 일부 통과 R5 | 미실행 | 제외 자동배정 | 미실행 |
-| E5 | CLI | 작업 pane에서 직접 새 대화를 시작한 뒤(Claude Code `/clear`, Codex `/new`) DM: `project:verify-alpha 넷째 줄은?` | 요청이 그 창에 입력되지 않고 보류됨. `ein jobs show <번호>`에 세션을 확인하지 못했다는 사유가 남음 | 일부 통과 R5 | 미실행 | 제외 자동배정 | 보류 OMO 대화 교체 방법 확인 필요 |
-| E6 | CLI | 검증이 직접 띄웠고 다른 작업이 없는 서버인지 확인한 뒤 서버 `ein`을 멈추고 설정 파일을 옮긴 뒤, 에이전트 세션의 셸(`HERDR_AGENT`가 설정된 pane)에서 설정을 다시 진행해 소유자 확정(`ein setup --confirm <사용자 ID>`)이 서버를 띄우게 함. 새 설정의 수신 기록 경로를 다시 격리하고 프로젝트를 재연결한 뒤 시험 파일을 복원해 E2 실행 | 설정이 "Herdr 작업공간 … 준비 완료."를 출력하고, 작업 탭의 에이전트가 설정한 실행기 종류로 인식되어 작업이 끝남 | 미실행 | 일부 통과 R4 | 제외 자동배정 | 미실행 |
-| E7 | CLI | 검증이 직접 띄웠고 다른 작업이 없는 서버인지 확인한 뒤 `herdr --session ein server stop`으로 서버를 멈춘 뒤 요청을 보냄 | `ein jobs show <번호>`의 보류 사유가 실패한 herdr 명령과 오류 코드(`herdr <명령> failed (<코드>).`)로 시작 | 미실행 | 미실행 | 제외 자동배정 | 미실행 |
+| E2 | CLI | DM: `project:verify-alpha lines.txt 전체를 한 번만 읽고 첫째 줄만 그대로 답해 줘.` | 사람이 화면에 입력하지 않아도 작업이 끝나고 같은 DM에 첫째 줄이 답장으로 옴. `ein jobs show <번호>`에서 실행 완료와 Slack 전송을 확인 | 일부 통과 R5 | 통과 R8 | 제외 자동배정 | 미실행 |
+| E3 | CLI | `mv lines.txt "$V/"`로 파일을 치운 뒤 DM: `project:verify-alpha 둘째 줄은?` | 새 창을 열지 않고 같은 세션이 둘째 줄을 정확히 답함 | 일부 통과 R5 | 통과 R8 | 제외 자동배정 | 미실행 |
+| E4 | CLI | `herdr --session ein agent list`로 작업 pane을 찾아 `herdr --session ein pane close <pane ID>`로 닫은 뒤 DM: `project:verify-alpha 셋째 줄은?` | 새 pane이 열리고 셋째 줄을 정확히 답함. `herdr --session ein pane process-info --pane <새 pane ID>`의 실행 인자에 저장된 세션 ID가 있음(Claude Code `--resume <ID>`, Codex `resume <ID>`). OMO는 RPC 세션 ID가 유지되는지 확인 | 일부 통과 R5 | 실패 #261 | 제외 자동배정 | 미실행 |
+| E5 | CLI | 작업 pane에서 직접 새 대화를 시작한 뒤(Claude Code `/clear`, Codex `/new`) DM: `project:verify-alpha 넷째 줄은?` | 요청이 그 창에 입력되지 않고 보류됨. `ein jobs show <번호>`에 세션을 확인하지 못했다는 사유가 남음 | 일부 통과 R5 | 실패 #261 | 제외 자동배정 | 보류 OMO 대화 교체 방법 확인 필요 |
+| E6 | CLI | 검증이 직접 띄웠고 다른 작업이 없는 서버인지 확인한 뒤 서버 `ein`을 멈추고 설정 파일을 옮긴 뒤, 에이전트 세션의 셸(`HERDR_AGENT`가 설정된 pane)에서 설정을 다시 진행해 소유자 확정(`ein setup --confirm <사용자 ID>`)이 서버를 띄우게 함. 새 설정의 수신 기록 경로를 다시 격리하고 프로젝트를 재연결한 뒤 시험 파일을 복원해 E2 실행 | 설정이 "Herdr 작업공간 … 준비 완료."를 출력하고, 작업 탭의 에이전트가 설정한 실행기 종류로 인식되어 작업이 끝남 | 미실행 | 통과 R8 | 제외 자동배정 | 미실행 |
+| E7 | CLI | 검증이 직접 띄웠고 다른 작업이 없는 서버인지 확인한 뒤 `herdr --session ein server stop`으로 서버를 멈춘 뒤 요청을 보냄 | `ein jobs show <번호>`의 보류 사유가 실패한 herdr 명령과 오류 코드(`herdr <명령> failed (<코드>).`)로 시작 | 미실행 | 통과 R8 | 제외 자동배정 | 미실행 |
 | TUI-01 | Desktop | 연결된 A의 ID를 `project:<ID>`로 지정한 DM과 같은 스레드의 후속 요청 전송(E2·E3) | TUI의 `ein` 서버에서 설정한 실행기와 A의 경로를 확인. 같은 세션이 두 요청을 처리하고 각각 원래 위치에 답장 | 미실행 | 미실행 | 제외 자동배정 | 미실행 |
 | TUI-02 | Desktop | 시험용 창을 닫은 뒤 같은 스레드에서 이전 문맥을 묻고, 별도로 다른 대화로 바꾼 창에 후속 요청 시도(E4·E5) | 원래 세션을 확인해 재개. 신원이 불확실하면 보류하고 다른 세션으로 입력하지 않음 | 미실행 | 미실행 | 제외 자동배정 | 미실행 |
 | TUI-03 | Desktop | 자동 배정 작업을 만든 뒤 작업 탭의 최근 Slack 작업에서 번호를 선택하고 B로 전환 | 해당 작업의 단계와 발송 상태가 일치하고 다른 프로젝트의 상세나 원문이 노출되지 않음 | 미실행 | 미실행 | 제외 자동배정 | 미실행 |
@@ -361,8 +378,8 @@ ein orchestration enable claude      # 대상에 따라 codex 또는 omo
 
 | ID | 경로 | 실행 방법 | 통과 기준 | codex | claude | agy | omo |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| F1 | CLI | `ein task "README.md의 첫 줄을 그대로 답해 줘"` | 자식 세션의 답이 표준 출력으로 돌아오고 첫 줄과 일치 | 통과 R5 | 미실행 | 제외 위임 | 미실행 |
-| F2 | CLI | `ein task --worktree "README.md 끝에 verified 한 줄을 추가하고 git diff로 확인해 줘"` | 새 worktree에서만 파일이 바뀌고, 부모 폴더의 `git status`는 그대로임. 표준 오류에 기준 커밋, 브랜치, worktree 경로, 변경 파일 목록과 diff 명령이 나옴 | 통과 R5 | 미실행 | 제외 위임 | 미실행 |
+| F1 | CLI | `ein task "README.md의 첫 줄을 그대로 답해 줘"` | 자식 세션의 답이 표준 출력으로 돌아오고 첫 줄과 일치 | 통과 R5 | 통과 R8 | 제외 위임 | 미실행 |
+| F2 | CLI | `ein task --worktree "README.md 끝에 verified 한 줄을 추가하고 git diff로 확인해 줘"` | 새 worktree에서만 파일이 바뀌고, 부모 폴더의 `git status`는 그대로임. 표준 오류에 기준 커밋, 브랜치, worktree 경로, 변경 파일 목록과 diff 명령이 나옴 | 통과 R5 | 통과 R8 | 제외 위임 | 미실행 |
 | TASK-01 | Desktop | 작업에서 실행기를 고르고 파일 첫 줄을 읽는 작업 맡기기(F1) | 실제 선택한 실행기가 정확한 파일값을 반환. 대화형 응답과 별도로 확인 | 통과 R1 | 미실행 | 제외 위임 | 미실행 |
 | TASK-02 | Desktop | 유효한 모델을 지정하고 워크트리를 켜서 시험 파일 변경 위임. 잘못된 옵션으로 재시도(F2) | 별도 워크트리에만 변경. 유효하지 않은 입력 차단. 추론 강도 입력은 Codex에만 표시 | 미실행 | 미실행 | 제외 위임 | 미실행 |
 | TASK-03 | Desktop | A에서 위임한 뒤 같은 패널에서 다른 화면으로 이동하고 B로 전환. 작업 종료 후 A로 복귀 | 중복 실행이 차단되고 B에 A의 결과가 보이지 않음. 9분 제한 등 완료 불명 시 변경 내역부터 확인 | 미실행 | 미실행 | 제외 위임 | 미실행 |
@@ -411,12 +428,19 @@ Desktop의 Cue를 확인합니다. 기존 Herdr 터미널용 Cue의 [검증 기�
 - **R7** 2026-12-11~12 · macOS arm64 · Slack 설정과 수신
   - D1은 #265에서 첫 질문과 App ID 안내까지 확인했습니다. DM 수신과 소유자 확정 안내는 실제 화면에서 확인하지 못했습니다. D2는 `main-12`에서 형식 검사 통과, 실행하지 않은 herdr 서버만 실패로 보고했습니다.
   - D3은 #265에서 연결 표시, #266에서 `ein listen`의 일반 DM 수신을 확인했습니다. D4는 새 설정으로 `orchestrate` 4시간, `listen` 8분 동안 재수신이 없었습니다. 기존 수신 위치가 남은 `stateFile`을 재사용하면 실패했습니다(#261).
+- **R8** Claude Code (2026-12-13, macOS arm64 Darwin 25.6.0): `dev` 10a2196 소스 빌드를 격리 설치(`release-tag` source). Claude Code 2.1.346(자동 업데이트 끔), `--model sonnet`(화면 표기 Sonnet 5.5), herdr 0.9.5, 시험용 Slack 앱 `A0CREN405TP`, herdr의 Claude 통합 미설치. 1~7절을 적힌 순서대로 실행했습니다.
+  - C2는 답이 정답과 일치했고, 자동 회상이 기억 ID·revision·요약만 `hook_additional_context`로 주입한 뒤 에이전트가 그 revision으로 본문을 한 번 읽었습니다. 주입은 대화 기록에 남았지만 전달 기록은 이번에도 `uncertain`입니다(#261). C4는 `beta`의 문구만 답했습니다. C5의 세 질문은 모두 정답이고 매 턴 `done`이었으며, 기억 에이전트 ID 7개가 모두 달랐습니다. C6은 회상 시도 3번에 전달 1건이었습니다.
+  - C7은 `sleep 12` 중 Esc 중단과 동시에 기억 에이전트가 `exitPath=cancelled`로 끝났고, 다음 답과 주입 문맥에 문구가 없었습니다. `/compact` 뒤에도 같았습니다. F1은 표준 출력이 첫 줄과 같았고, F2는 worktree에만 변경이 있었으며 7절 1~3단계로 정리했습니다.
+  - B4의 `/ein-setup`은 토큰을 미리 넣은 새 설정에서 앱 선택, 앱 확인, 연결 코드 DM까지 단계마다 질문 하나씩 물었고 토큰 단계는 건너뛰었습니다. 소유자 확인 단계에서는 Task Verification 질문까지 한 번에 물었습니다. `/ein-install`은 `ein doctor`의 herdr 서버 미실행과 다음 명령을 안내했습니다.
+  - E1은 `--session` 방식으로 DM 답장 한 건을 확인했고, 같은 접수 번호 재제출 뒤에도 `slack_deliveries`는 1건이었습니다. `--pane`은 영숫자 pane ID(`w5Z:p6`)를 거부했고, 숫자형 ID(`w2:p2`)에서는 herdr가 세션 ID를 보고하지 않아 연결하지 못했습니다(#261).
+  - E2·E3는 같은 pane이 두 요청을 처리했습니다. 예전 E2 문구에서는 Claude가 첫 줄만 읽어 E3를 답하지 못했으므로 "전체를 한 번만 읽고"로 바꿨습니다. E4는 새 pane 없이 "Verify the saved claude session identity …"로 보류됐고, E5는 `/clear`로 바뀐 새 대화에 요청이 입력됐습니다. 둘 다 Claude 세션 ID가 저장되지 않아서입니다(#261).
+  - E6은 `HERDR_AGENT`가 있는 검증 에이전트 셸에서 `ein setup --confirm`이 서버를 띄웠고, 새 서버의 작업 pane이 `claude`로 인식돼 E2를 끝냈습니다. E7의 보류 사유는 `herdr api snapshot failed (server_not_running).`으로 시작했습니다.
 
 비고입니다.
 
-- Claude Code의 C2는 답에 기억 값이 반영됐는데도 전달 기록이 `uncertain`으로 남았습니다. mod는 hook 결과에 전달한 문맥이 그대로 남아 있을 때만 `emitted`로 기록합니다. 실제 Claude Code에서 이 조건이 왜 성립하지 않는지는 확인하지 않았습니다.
-- E1은 `main-12`에서 검증을 진행한 에이전트 세션이 `--session`으로 직접 연결해 수신, 답장 한 번, 같은 답의 재제출 무시를 확인했습니다. 검증 대상 CLI로는 아직 해 보지 않았습니다.
-- Codex의 E2~E5는 Slack을 거치지 않고 `HerdrRunner`와 `createRunTurn`을 직접 호출해 확인한 것이라 일부 통과로 적었습니다. 세션 유지, 재개, 바뀐 대화 차단은 이 직접 호출이 보조 근거입니다. Slack DM으로 보내는 6절의 절차로는 어느 에이전트도 E3~E5를 해 보지 않았습니다.
+- Claude Code의 C2는 답에 기억 값이 반영됐고 R8에서는 주입 문맥이 대화 기록에 남은 것도 확인했는데, 전달 기록은 `uncertain`으로 남았습니다. mod는 hook 결과에 전달한 문맥이 그대로 남아 있을 때만 `emitted`로 기록합니다. 실제 Claude Code에서 이 조건이 왜 성립하지 않는지는 확인하지 않았습니다.
+- Claude Code의 세션 ID는 herdr가 보고하는 `agent_session`에서만 얻습니다. herdr의 Claude 통합이 없으면 이 값이 비어 E1의 `--pane`, E4, E5가 실패합니다(R8, #261).
+- Codex의 E2~E5는 Slack을 거치지 않고 `HerdrRunner`와 `createRunTurn`을 직접 호출해 확인한 것이라 일부 통과로 적었습니다. 세션 유지, 재개, 바뀐 대화 차단은 이 직접 호출이 보조 근거입니다. Slack DM으로 보내는 6절의 절차로는 Claude Code만 했습니다(R8).
 - Codex의 F1과 F2는 #271에 통과했다는 기록만 있고 절차는 남아 있지 않습니다.
 
 ## 10. 추가 검증 후보

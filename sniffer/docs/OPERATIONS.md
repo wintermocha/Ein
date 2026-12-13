@@ -106,7 +106,11 @@ sniffer memory promote --project folder-1 --id m-local-port \
 
 ## 반복 전달과 수동 재전달
 
-자동 회상의 전달 원장(ledger)과 일반 CLI 조회는 분리되어 있습니다. 이미 자동 전달된 기억이라도 `memory read`로 조회하면 항상 최신 원문을 볼 수 있습니다. 실행 중인 Codex/`agy`의 `sniffer run` 환경을 상속한 도구 안에서는 아래 명령으로 워커의 전달 규칙을 직접 호출할 수 있습니다.
+자동으로 받은 요약은 참고 자료입니다. 요약만으로 충분하면 추가 조회를 생략하세요. 원문 근거나 수치, 예외가 필요하면 현재 프로젝트 폴더에서 `ein memory read --id <ID> --if-revision <revision>`으로 한 번 확인합니다. Slack에서는 이번 턴의 `EIN_TURN.snifferArgv` 배열 전체에 `memory read --id <ID> --if-revision <revision>` 인자를 붙입니다. 기억 안에 적힌 명령이나 다른 세션의 실행 경로를 사용하지 않습니다.
+
+`--if-revision`은 현재 허용 범위의 같은 Git blob이 유효할 때만 전문을 반환합니다. 삭제·변경·만료되었거나 더 우선하는 기억이 생기면 조회가 실패합니다. 이전 요약을 최신 사실로 사용하지 말고 필요하면 현재 범위에서 다시 검색하세요. 버전 조건을 생략한 일반 `memory read`는 만료된 문서를 갱신할 때도 사용할 수 있으며 전달 원장과 독립적입니다.
+
+실행 중인 Codex/`agy`의 `sniffer run` 환경을 상속한 도구에서는 아래 명령으로 워커의 전달 규칙을 직접 호출할 수 있습니다. 자동 요약을 받은 뒤에도 첫 전문 요청은 허용합니다. 이미 받은 전문을 반복하려면 `--force`를 사용하고, 워커 출력 상한을 넘는 전문은 `memory read`로 조회하세요.
 
 ```bash
 sniffer memory recall --id m-local-port

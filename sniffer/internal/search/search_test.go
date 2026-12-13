@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"ein.local/sniffer/internal/model"
 	"golang.org/x/text/unicode/norm"
@@ -75,6 +76,31 @@ func TestScopeFilteringBeforeSearch(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(ids(global), []string{"m-global"}) {
 		t.Fatalf("global filter = %v, %v", ids(global), err)
 	}
+}
+
+func TestReadReferenceRechecksScopePrecedenceAndExpiry(t *testing.T) {
+	s := fixture()
+	m := &s.Memories[2]
+	m.Key, m.Revision = "payment", strings.Repeat("a", 40)
+	end := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	m.Expires = end.Format(time.RFC3339)
+	read := func(project string, now time.Time, want bool) {
+		t.Helper()
+		got, err := ReadReference(s, project, m.ID, m.Revision, now)
+		if (err == nil) != want || (want && got.Body != m.Body) || (!want && got.Body != "") {
+			t.Fatalf("reference visibility in %s: expected %t, error %v", project, want, err)
+		}
+	}
+	before := end.Add(-time.Second)
+	read("folder-1", before, true)
+	read("folder-3", before, false)
+	read("folder-1", end, false)
+	s.Memories[3].Key = m.Key
+	read("folder-1", before, false)
+	s.Memories[3].Expires = before.Format(time.RFC3339)
+	read("folder-1", before, true)
+	s.Memories = s.Memories[:2]
+	read("folder-1", before, false)
 }
 
 func TestBilingualGlossaryAliasesAndUnicode(t *testing.T) {

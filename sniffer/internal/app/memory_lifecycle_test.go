@@ -49,6 +49,9 @@ func TestCLIListsAndRenewsExpiredMemory(t *testing.T) {
 	if len(list) != 1 || list[0].ID != m.ID || list[0].Expires != old {
 		t.Fatalf("expired list = %+v", list)
 	}
+	if out, err := cli(t, p.Home, "memory", "read", "--project", "app", "--id", m.ID, "--if-revision", list[0].Revision); err == nil || out != "" {
+		t.Fatal("a matching revision allowed an expired reference")
+	}
 	save(strings.Replace(md, old, future, 1), list[0].Revision, "renew-port")
 	if got := expired(); len(got) != 0 {
 		t.Fatalf("renewed memory remains expired: %+v", got)
@@ -56,6 +59,38 @@ func TestCLIListsAndRenewsExpiredMemory(t *testing.T) {
 	hits := memoryCommand(t, p.Home, "", "search", "--project", "app", "--query", "development port")
 	if !strings.Contains(hits, `"m-port"`) {
 		t.Fatalf("renewed memory did not return to search: %s", hits)
+	}
+}
+
+func TestCLIReadReferenceChecksCurrentBindingAndVersion(t *testing.T) {
+	p, project, m := fixture(t)
+	t.Chdir(project)
+	lookup := func(id, revision string) (string, error) {
+		return cli(t, p.Home, "memory", "read", "--id", id, "--if-revision", revision, "--format", "markdown")
+	}
+	if out, err := lookup(m.ID, m.Revision); err != nil || !strings.Contains(out, m.Body) {
+		t.Fatalf("matching reference did not return full Markdown: %v", err)
+	}
+	for _, ref := range [][2]string{{"missing", m.Revision}, {m.ID, ""}, {m.ID, "new"}} {
+		if out, err := lookup(ref[0], ref[1]); err == nil || out != "" {
+			t.Fatal("unavailable reference returned content")
+		}
+	}
+	t.Setenv("EIN_SNIFFER_EXPECT_PROJECT", "other")
+	if out, err := lookup(m.ID, m.Revision); err == nil || out != "" {
+		t.Fatal("a different turn binding allowed a read")
+	}
+	t.Setenv("EIN_SNIFFER_EXPECT_PROJECT", "app")
+	m.Body = "Updated port 4201."
+	if _, err := store.New(p.Store, p.State).Save(context.Background(), m, m.Revision, "change-port"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := lookup(m.ID, m.Revision); err == nil || out != "" {
+		t.Fatal("old revision returned new content")
+	}
+	out := memoryCommand(t, p.Home, "", "read", "--id", m.ID)
+	if got := parseCommand[model.Memory](t, out); got.Body != m.Body || got.Revision == m.Revision {
+		t.Fatal("ordinary read did not return the updated memory")
 	}
 }
 

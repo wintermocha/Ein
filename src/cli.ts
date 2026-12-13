@@ -39,6 +39,7 @@ const help = `Ein (아인) — Slack 오케스트레이션과 프로젝트 기�
   ${einCommand} project add --id ID --path DIRECTORY
   ${einCommand} folder bind --path DIRECTORY [--project ID]
   ${einCommand} memory search --query TEXT
+  ${einCommand} memory read --id ID [--if-revision BLOB] [--format json|markdown]
   ${einCommand} history search --query TEXT
   ${einCommand} eval-mcp --root ABSOLUTE_DIRECTORY
   ${einCommand} run claude|codex|agy [-- NATIVE_ARGUMENTS]

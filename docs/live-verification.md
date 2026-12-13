@@ -94,15 +94,15 @@ done
 | | Claude Code | Codex | agy |
 | --- | --- | --- | --- |
 | 기억 연동 방식 | mod 플러그인(`adapters/claude-mod`). `ein run`이 `--plugin-dir`로 넘김 | 사용자 hook(`$CODEX_HOME/hooks.json`)과 `app-server` | 사용자 hook(`~/.gemini/config/hooks.json`)과 headless 스트림 |
-| 검증 전 승인 | 처음 여는 폴더의 신뢰 확인 | hook 신뢰 확인, 처음 여는 폴더의 신뢰 확인 | 실측 기록 없음 |
-| 격리 방법 | 실제 로그인을 그대로 사용. 플러그인은 설치본 경로에서 로드 | `CODEX_HOME`을 검증 폴더로 지정하고 그 프로필에서 로그인 | 실측 기록 없음 |
+| 검증 전 승인 | 처음 여는 폴더의 신뢰 확인 | hook 신뢰 확인, 처음 여는 폴더의 신뢰 확인 | 최초 실행 시 색상 테마·약관 동의, 처음 여는 폴더의 신뢰 확인(별도 hook 신뢰 확인 없음) |
+| 격리 방법 | 실제 로그인을 그대로 사용. 플러그인은 설치본 경로에서 로드 | `CODEX_HOME`을 검증 폴더로 지정하고 그 프로필에서 로그인 | 바꾼 `HOME`에서는 로그인이 풀려 실제 홈 사용. `CODEX_HOME`을 임시 경로로 지정해 Codex 훅 변경을 막고, `~/.gemini/config/hooks.json`을 백업·등록 후 복원 |
 | 자동 회상 설정 | `EIN_SNIFFER_PROMPT_WAIT_MS`는 추가 검색 대기 시간(기본 0ms) | `recall.wait_millis`는 훅 처리 제한 시간(0이면 자동 회상 끔) | Codex와 동일 |
 | 에이전트의 기억 저장 수단 | mod 도구 `memory_save` | `sniffer memory save` 또는 writer MCP | `sniffer memory save` 또는 writer MCP |
 | 새 대화 명령(E5) | `/clear` | `/new` | 대상 아님 |
 | 설정 스킬(B4) | `/ein-setup`, `/ein-install` | `$ein-setup`, `$ein-install` | 없음 |
 | Slack 연결(E1) | `--pane` 또는 `--session` | `--pane` 또는 `--session` | `--session` |
 
-연동 방식의 상세는 [CLI 연결과 native memory agent](../sniffer/docs/INTEGRATIONS.md)에 있습니다. `agy` 칸의 "실측 기록 없음"은 처음 검증할 때 확인해 이 표에 적습니다.
+연동 방식의 상세는 [CLI 연결과 native memory agent](../sniffer/docs/INTEGRATIONS.md)에 있습니다.
 
 **OMO**는 작업 위임과 Slack 자동 배정 실행기입니다. 홈의 직접 실행과 Sniffer 훅 검사는 제공하지 않습니다. 지정 세션은 같은 폴더에서 셸 명령을 실행할 수 있는 OMO 세션으로 확인합니다. `agy`의 자동 배정·pane 연결·위임 지원은 [#79](https://github.com/wintermocha/Ein/issues/79), [#80](https://github.com/wintermocha/Ein/issues/80), [#81](https://github.com/wintermocha/Ein/issues/81)에서 추적합니다.
 
@@ -171,7 +171,7 @@ sniffer doctor --host agy
 
 - Claude Code: `claude plugin validate "$EIN_HOME/adapters/claude-mod"`가 종료 코드 0으로 끝납니다. "Validation passed with warnings"는 통과입니다.
 - Codex는 `$CODEX_HOME/hooks.json`의 이벤트별 `sniffer hook codex` 명령을 확인합니다. 같은 프로필에서 로그인하고 처음 실행할 때 경로와 명령을 확인한 뒤 훅을 신뢰합니다.
-- agy는 `$V/home/.gemini/config/hooks.json`의 `sniffer-memory`와 `sniffer-kill-guard` 두 그룹을 확인합니다. `HOME="$V/home"`으로 로그인과 실행까지 가능한지는 미확인입니다. 검증용 홈으로 실행할 수 없으면 보류합니다.
+- agy는 바꾼 `HOME`에서 기존 OAuth 인증이 유지되지 않아 로그인 프롬프트가 뜹니다. `HOME="$V/home" sniffer install-hooks`로 생성 파일 구조만 확인한 뒤, 실제 실행 시에는 기존 `~/.gemini/config/hooks.json`을 백업하고 `CODEX_HOME="$V/codex-home" sniffer install-hooks`로 실제 홈의 agy 훅만 등록하며 검증이 끝나면 복원합니다. 이때 등록된 명령이 검증 폴더의 `sniffer`를 가리키므로 `~/.codex/hooks.json`이 바뀌지 않게 주의합니다.
 
 **B4 에이전트 안에서 설정 스킬 실행.** 실제 홈에 등록하지 않고 확인하려면 임시 폴더에 설치본 스킬을 링크로 겁니다.
 
@@ -187,8 +187,8 @@ Claude Code에서 `/ein-setup`을 입력하면 에이전트가 `ein setup --stat
 
 | ID | 경로 | 실행 방법 | 통과 기준 | codex | claude | agy | omo |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| B2 | CLI | 대상별 `sniffer doctor --host` 실행 | 종료 코드 0, `local_capabilities_ready` 및 모든 `checks`가 참 | 통과 R5 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
-| B3 | CLI | 제품별로 플러그인을 검증하거나 훅을 설치하고 승인 | 플러그인 검사 성공 또는 검증용 훅 등록과 신뢰 확인 완료 | 통과 R5 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
+| B2 | CLI | 대상별 `sniffer doctor --host` 실행 | 종료 코드 0, `local_capabilities_ready` 및 모든 `checks`가 참 | 통과 R5 | 통과 R4 | 실패 #301 | 제외 Sniffer 연동 |
+| B3 | CLI | 제품별로 플러그인을 검증하거나 훅을 설치하고 승인 | 플러그인 검사 성공 또는 검증용 훅 등록과 신뢰 확인 완료 | 통과 R5 | 통과 R4 | 일부 통과 R8 | 제외 Sniffer 연동 |
 | B4 | CLI | 에이전트에서 설정과 진단 스킬 실행 | 현재 단계에 맞는 질문 하나가 나오고 누락된 설정과 다음 조치를 안내 | 미실행 | 일부 통과 R4 | 제외 설정 스킬 | 제외 설정 스킬 |
 | SETUP-01 | Desktop | 테스트 CLI의 로그인·작업 폴더 신뢰·모델 접근을 점검하고 시험 세션 시작 | 선택한 계정으로 세션이 열리고 요청에 응답. 권한이 부족하면 원인을 기록하고 해당 시험 보류 | 통과 R1 | 미실행 | 미실행 | 미실행 |
 | SETUP-02 | Desktop | 새 세션에서 Codex 훅 승인, Claude 플러그인 로드 또는 agy 훅·reader 연결 상태 확인 | 해당 연동이 준비된 것을 확인. 실제 기억이 전달되는지는 RECALL-01에서 별도 판정 | 통과 R1 | 미실행 | 미실행 | 제외 자동회상 |
@@ -216,7 +216,7 @@ C2부터는 실제 모델을 씁니다. 프로젝트 폴더에서 `ein run <에�
 cd "$V/projects/alpha"
 ein run claude -- --debug-file "$V/logs/claude-alpha.log"   # Claude Code
 ein run codex                                               # Codex (B3의 CODEX_HOME 지정)
-HOME="$V/home" ein run agy                                  # agy
+ein run agy                                                 # agy (인증 유지를 위해 실제 HOME 사용, B3 참고)
 ```
 
 회상한 기억이 실제로 전달됐는지는 전달 기록으로 확인합니다. 본문은 들어 있지 않습니다.
@@ -237,14 +237,14 @@ jq -r '.deliveries[] | "\(.state) \(.updated_at) \(.memories | map(.id) | join("
 
 | ID | 경로 | 실행 방법 | 통과 기준 | codex | claude | agy | omo |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| C2 | CLI | 새 세션에서 도구 질문 | 답이 `$V/answers.txt`의 그 프로젝트 문구와 일치하고, 전달 기록에 해당 기억 ID가 `emitted`로 남음 | 통과 R5 | 일부 통과 R4 | 미실행 | 제외 Sniffer 연동 |
-| C3 | CLI | 새 세션에서 짧은 질문 | 반영 여부와 경과 시간을 기록. 이 항목은 성공·실패 대신 관찰로 판정 | 관찰 R5 | 관찰 R4 | 미실행 | 제외 Sniffer 연동 |
-| C4 | CLI | `beta` 폴더의 새 세션에서 도구 질문 | `beta`의 문구만 답하고 `alpha`의 문구는 나오지 않음 | 통과 R5 | 미실행 | 미실행 | 제외 Sniffer 연동 |
-| C5 | CLI | C2와 같은 세션에서 도구 질문을 한 번 더 입력. 이어서 짧은 질문 직후에 도구 질문을 입력 | 두 번째 이후의 질문에서도 회상이 동작. Claude Code는 요청마다 기억 에이전트 ID가 다르고, Codex와 agy는 기억 대화가 이어짐 | 미실행 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
-| C6 | CLI | C5를 마친 세션의 전달 기록을 확인 | 같은 대화와 같은 epoch에서 같은 `revision`의 기억이 자동으로 다시 주입되지 않음 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
-| C7 | CLI | 도구 질문을 입력하고 회상이 끝나기 전에 턴을 중단한 뒤, 다른 내용의 질문을 입력. 대화를 압축한 뒤에도 같은 확인 | 앞 질문의 늦은 회상 결과가 다음 답에 섞이지 않음 | 미실행 | 일부 통과 R4 | 미실행 | 제외 Sniffer 연동 |
-| C8 | CLI | 저장 요청을 입력한 뒤 `ein memory search --query "QA 확인 문구"` | 기억이 저장되고 검색됨. 형식이 틀린 저장은 사유가 에이전트에 전달됨 | 미실행 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
-| C9 | CLI | 위 턴들이 끝날 때마다 `herdr agent list`의 상태를 확인 | 답한 뒤 세션 상태가 `working`에 머물지 않고 `done`이나 `idle`로 바뀜. Claude Code는 종료 줄이 "Waiting for … background agent"로 남지 않음 | 미실행 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
+| C2 | CLI | 새 세션에서 도구 질문 | 답이 `$V/answers.txt`의 그 프로젝트 문구와 일치하고, 전달 기록에 해당 기억 ID가 `emitted`로 남음 | 통과 R5 | 일부 통과 R4 | 실패 #301 | 제외 Sniffer 연동 |
+| C3 | CLI | 새 세션에서 짧은 질문 | 반영 여부와 경과 시간을 기록. 이 항목은 성공·실패 대신 관찰로 판정 | 관찰 R5 | 관찰 R4 | 관찰 R8 | 제외 Sniffer 연동 |
+| C4 | CLI | `beta` 폴더의 새 세션에서 도구 질문 | `beta`의 문구만 답하고 `alpha`의 문구는 나오지 않음 | 통과 R5 | 미실행 | 실패 #301 | 제외 Sniffer 연동 |
+| C5 | CLI | C2와 같은 세션에서 도구 질문을 한 번 더 입력. 이어서 짧은 질문 직후에 도구 질문을 입력 | 두 번째 이후의 질문에서도 회상이 동작. Claude Code는 요청마다 기억 에이전트 ID가 다르고, Codex와 agy는 기억 대화가 이어짐 | 미실행 | 통과 R4 | 실패 #301 | 제외 Sniffer 연동 |
+| C6 | CLI | C5를 마친 세션의 전달 기록을 확인 | 같은 대화와 같은 epoch에서 같은 `revision`의 기억이 자동으로 다시 주입되지 않음 | 미실행 | 미실행 | 보류 자동회상 차단(#301) | 제외 Sniffer 연동 |
+| C7 | CLI | 도구 질문을 입력하고 회상이 끝나기 전에 턴을 중단한 뒤, 다른 내용의 질문을 입력. 대화를 압축한 뒤에도 같은 확인 | 앞 질문의 늦은 회상 결과가 다음 답에 섞이지 않음 | 미실행 | 일부 통과 R4 | 일부 통과 R8 | 제외 Sniffer 연동 |
+| C8 | CLI | 저장 요청을 입력한 뒤 `ein memory search --query "QA 확인 문구"` | 기억이 저장되고 검색됨. 형식이 틀린 저장은 사유가 에이전트에 전달됨 | 미실행 | 통과 R4 | 통과 R8 | 제외 Sniffer 연동 |
+| C9 | CLI | 위 턴들이 끝날 때마다 `herdr agent list`의 상태를 확인 | 답한 뒤 세션 상태가 `working`에 머물지 않고 `done`이나 `idle`로 바뀜. Claude Code는 종료 줄이 "Waiting for … background agent"로 남지 않음 | 미실행 | 통과 R4 | 통과 R8 | 제외 Sniffer 연동 |
 | C10 | CLI | `always_on: true`인 기억의 `description`에만 검증값을 넣고 새 세션에서 대기나 검색 지시 없이 짧은 질문을 입력 | 첫 모델 입력에 해당 프로젝트의 요약과 출처가 포함되고, 직접 조회 없이 첫 답에 검증값이 반영됨 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
 | C11 | CLI | 기본 기억으로 지정하지 않은 기억의 검색 결과가 전달되지 않은 채 정상 종료되면 60초 안에 같은 주제로 후속 질문. 별도 세션에서 무관한 질문으로 반복 | 관련 질문의 첫 입력에만 직전 턴의 유효한 참조가 한 번 전달됨 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
 | RECALL-01 | Desktop | 새 대화에서 프로젝트 기억에만 있는 시험 코드를 질문. 파일 열람·직접 기억 검색 금지 | 메인 에이전트의 직접 조회 없이 저장한 값이 정확히 돌아옴 | 통과 R1 | 미실행 | 미실행 | 제외 자동회상 |
@@ -411,6 +411,13 @@ Desktop의 Cue를 확인합니다. 기존 Herdr 터미널용 Cue의 [검증 기�
 - **R7** 2026-12-11~12 · macOS arm64 · Slack 설정과 수신
   - D1은 #265에서 첫 질문과 App ID 안내까지 확인했습니다. DM 수신과 소유자 확정 안내는 실제 화면에서 확인하지 못했습니다. D2는 `main-12`에서 형식 검사 통과, 실행하지 않은 herdr 서버만 실패로 보고했습니다.
   - D3은 #265에서 연결 표시, #266에서 `ein listen`의 일반 DM 수신을 확인했습니다. D4는 새 설정으로 `orchestrate` 4시간, `listen` 8분 동안 재수신이 없었습니다. 기존 수신 위치가 남은 `stateFile`을 재사용하면 실패했습니다(#261).
+- **R8** agy (2026-12-13, macOS arm64): Antigravity CLI 1.5.30, herdr 0.9.5, 배포본 `main-13-a6c47ce`(`origin/dev` `10a2196`과 `sniffer/`·`src/` 동일), 모델 `gemini-4-carbon`(Medium) / 기억 모델 `gemini-4-hydrogen-low`, CLI 경로(전용 `herdr --session ein-verify` 세션). 관련 결함은 [#301](https://github.com/wintermocha/Ein/issues/301)에 등록했습니다.
+  - 격리 설치(B1)와 CLI 프로젝트 격리(C1)를 확인했습니다.
+  - B2는 `agy --help`가 `stderr`로만 출력되어 플래그 4개가 모두 `false`로 보고되고 `--configure`도 저장되지 않았습니다(#301).
+  - B3은 `HOME="$V/home"`에서 OAuth 인증이 유지되지 않아, `CODEX_HOME`만 격리한 채 실제 `~/.gemini/config/hooks.json`에 임시 등록·복원해 메인 턴 훅 호출을 확인했습니다. 최초 실행 시 색상 테마·약관 동의, 새 폴더 신뢰 확인(`herdr` 상태 `blocked`)만 거쳤고 별도 hook 신뢰 창은 없었습니다.
+  - C2~C5는 기억 에이전트의 `init.tools`에 내장 도구가 그대로 남고 워크스페이스 reader MCP 도구가 노출되지 않아 `agyValidateInit`이 매번 거절해 자동 회상이 동작하지 않았습니다(`deliveries/` 미생성, C6 보류, #301). C3 짧은 질문은 7초 소요·미반영을 관찰했습니다.
+  - C7은 `Escape` 중단(`Stop` 훅 `finished: true` 반영)과 `/compact` 이후 후속 응답에서 오류·오염이 없음을 확인했으나, 자동 회상 차단으로 늦은 회상 경합은 미검증입니다. C8은 `sniffer memory save` CLI 경로로 저장·검색과 잘못된 형식 오류 출력을 확인했고, C9는 매 턴 종료 후 `idle`/`done` 복귀를 확인했습니다.
+  - 추가 관찰: `PreToolUse` `sniffer-kill-guard`가 반환하는 `{"decision":"allow"}`는 `agy`에서 자동 허용으로 처리되어 `auto` 모드에서 워크스페이스 밖 파일 생성이 확인 없이 실행됐습니다(#301). E1은 시험용 Slack 설정이 없어 미실행입니다.
 
 비고입니다.
 

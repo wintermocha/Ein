@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { einCommand } from "../cli-invocation";
 import { configSnapshot, projectId, slackRunner, SetupError, watchChannelId } from "../config";
 import { directory } from "./folders";
+import { validateProjectRoots } from "./project-validation";
 import { askSetup, hasSetupTerminal } from "./prompt";
 import { SetupStore } from "./store";
 
@@ -72,9 +73,10 @@ export async function projectConnect(file: string, args: string[], signal: Abort
   signal.throwIfAborted();
   const config = snapshot.config;
   const watchChannels = channel && !config.watchChannels.includes(channel) ? [...config.watchChannels, channel] : config.watchChannels;
+  const candidate = { ...config.projects, [id]: { path, channels: selected } };
+  validateProjectRoots(candidate);
   new SetupStore(file).updateConfig(snapshot.contents, JSON.stringify({
-    ...config, runner: runner.data, watchChannels,
-    projects: { ...config.projects, [id]: { path, channels: selected } },
+    ...config, runner: runner.data, watchChannels, projects: candidate,
   }, null, 2) + "\n");
   if (channel) console.log(`전용 채널 ${channel}에 Ein을 초대하세요.`);
   console.log(`실행 중인 Slack 수신기를 Ctrl-C로 종료한 뒤 ${einCommand} orchestrate를 실행하세요.\nEin에게 보낼 첫 DM:\nproject:${id} 테스트 결과를 확인해 줘`);

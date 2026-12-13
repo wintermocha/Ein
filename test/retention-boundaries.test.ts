@@ -35,6 +35,17 @@ function claim(state: ReceiverState) {
   return delivery.id;
 }
 
+test.each([false, true])("missing verification history does not roll back retention (attached: %s)", attached => {
+  const { state, db, jobs } = receiver(attached);
+  const id = jobs.schedules.create({ project: "ein", prompt: "inspect", firstAt: 1, cadence: { kind: "once" } }, 0);
+  jobs.schedules.cancel(id, 100);
+  if (attached) state.consume(mention, policy);
+  db.exec("DROP TABLE verified_tasks");
+  state.pruneHistory(expired);
+  expect(db.query("SELECT prompt FROM schedules WHERE id = ?").get(id)).toEqual({ prompt: "" });
+  if (attached) expect(state.threads()).toEqual([{ channel: mention.channel, threadTs: mention.ts }]);
+});
+
 test("schedule prompts expire at final claim or cancellation, not creation or due time", () => {
   const { state, db, jobs } = receiver(false);
   const store = jobs.schedules;

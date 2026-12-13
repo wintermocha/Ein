@@ -13,6 +13,20 @@ const policy: Policy = {
   botUser: "UBOT", ownerUser: "UOWNER", watchChannels: [], blockedUsers: [], otherUserReplyRate: {},
 };
 
+for (const mode of ["listen", "orchestrate"] as const) {
+  test(`a new ${mode} receiver prunes expired history without an attached session`, () => {
+    const state = new ReceiverState(":memory:", "TTEAM", policy.botUser, mode);
+    try {
+      state.consume({ type: "message", bot_id: "BONE", user: "UBOT", channel: "CROOM", ts: root, text: "reply" }, policy);
+      expect(state.threads()).toEqual([{ channel: "CROOM", threadTs: root }]);
+      state.pruneHistory(cutoff);
+      expect(state.threads()).toEqual([]);
+    } finally {
+      state.close();
+    }
+  });
+}
+
 test("retention deletes only expired terminal history and keeps recovery anchors for unfinished work", () => {
   const dir = mkdtempSync(join(tmpdir(), "ein-retention-"));
   const path = join(dir, "state.sqlite");

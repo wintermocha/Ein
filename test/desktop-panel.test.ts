@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { panelHarness } from "./fixtures/desktop";
 
 const root = "/tmp/Ein user’s 'demo' $HOME; $(false)";
@@ -76,6 +76,41 @@ test("launch is local, project-bound and literal, with a separate choice for eve
   expect(h.actions.at(-1)?.args.argv.slice(-3)).toEqual(["desktop", "slack-agent", "name-1"]);
   h.view.openTerminal();
   expect(h.actions.at(-1)?.args.argv.slice(-2)).toEqual(["desktop", "terminal"]);
+});
+
+test("a Cue shortcut broadcast opens one terminal across panel copies and a later press works", async () => {
+  const h = setup();
+  const second = new h.mod.default();
+  second.init({}, h.cx);
+  await h.idle();
+  const clock = spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    h.broadcast("cue");
+    await h.idle();
+    expect(h.actions).toHaveLength(1);
+    expect(h.actions[0]).toMatchObject({ name: "tab.new", args: { name: "Ein Cue", folder: root } });
+    expect(h.actions[0]?.args.argv.slice(-2)).toEqual(["desktop", "cue"]);
+
+    clock.mockReturnValue(1499);
+    h.broadcast("cue");
+    await h.idle();
+    expect(h.actions).toHaveLength(1);
+
+    clock.mockReturnValue(1500);
+    h.view.loading = true;
+    second.select({ id: "demo", root: "/another" }, h.cx);
+    h.broadcast("cue");
+    await h.idle();
+    expect(h.actions).toHaveLength(2);
+    expect(h.actions[1]?.args.folder).toBe("/another");
+
+    h.view.loading = false;
+    h.click("cue");
+    expect(h.actions).toHaveLength(3);
+    expect(h.actions[2]?.args.folder).toBe(root);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test("never launch on a remote space and never silently redirect a vanished selection", async () => {

@@ -19,6 +19,10 @@ const row = () => h_flex().items_center().gap(6);
 const column = () => v_flex().w_full().gap(8);
 const line = () => div().h(1).w_full().bg(theme().border).flex_shrink_0();
 
+// Herdr shares this module across views and delivers the same shortcut to each
+// visible copy without an event ID. Claim the launch before opening a new tab.
+let lastCueShortcut = -Infinity;
+
 function argvFor(args, project) {
   const scope = project && !(args[0] === "project" && args[1] === "connect");
   const env = scope ? ["EIN_SNIFFER_EXPECT_PROJECT=" + project.id] : [];
@@ -53,7 +57,7 @@ export default class Ein extends View {
         const action = await nextCommand();
         if (Object.hasOwn(pages, action)) this.navigate(action, cx);
         else if (action === "refresh") this.load(cx);
-        else if (action === "cue") this.launch(["desktop", "cue"], "Ein Cue", this.project);
+        else if (action === "cue") this.cueShortcut();
         else if (Object.hasOwn(runners, action) && this.project) this.start(action);
       }
     });
@@ -122,6 +126,17 @@ export default class Ein extends View {
 
   launch(args, name, project) {
     this.open(argvFor(args, project), name, project);
+  }
+
+  cueShortcut() {
+    if (this.loading || this.registering) return;
+    const now = Date.now();
+    if (now >= lastCueShortcut && now - lastCueShortcut < 500) {
+      this.dismiss();
+      return;
+    }
+    lastCueShortcut = now;
+    this.launch(["desktop", "cue"], "Ein Cue", this.project);
   }
 
   startSlackAgent(name) {

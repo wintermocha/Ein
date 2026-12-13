@@ -171,6 +171,15 @@ func writeActive(path string, a active) error {
 	return config.AtomicWrite(path, b, 0600)
 }
 
+func (s *Service) readGeneration(path string, base ledger.Session) (active, int, error) {
+	a, err := readActive(path)
+	if err != nil && !os.IsNotExist(err) {
+		return active{}, 0, err
+	}
+	epoch, err := s.Ledger.Epoch(base)
+	return a, epoch, err
+}
+
 func (s *Service) Begin(ctx context.Context, in BeginInput) (Response, error) {
 	project, key, base, err := s.resolve(in.Binding)
 	if err != nil {
@@ -183,14 +192,20 @@ func (s *Service) Begin(ctx context.Context, in BeginInput) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	defer unlock()
-	epoch, err := s.Ledger.Epoch(base)
+	before, startEpoch, err := s.readGeneration(path, base)
+	unlock()
 	if err != nil {
 		return Response{}, err
 	}
-	if old, e := readActive(path); e == nil && in.EventID != "" && old.EventID == in.EventID && old.Epoch == epoch && !old.Finished && old.Expires > time.Now().Unix() {
-		p, _ := json.Marshal(old.Request)
-		return Response{Status: "active", RequestID: old.Request.RequestID, ProjectID: project, ConversationID: in.ConversationID, Epoch: epoch, Prompt: string(p), SystemPrompt: native.SystemPrompt}, nil
+	replay := func(a active) (Response, bool) {
+		if in.EventID == "" || a.EventID != in.EventID || a.Epoch != startEpoch || a.Finished || a.Expires <= time.Now().Unix() {
+			return Response{}, false
+		}
+		p, _ := json.Marshal(a.Request)
+		return Response{Status: "active", RequestID: a.Request.RequestID, ProjectID: project, ConversationID: in.ConversationID, Epoch: startEpoch, Prompt: string(p), SystemPrompt: native.SystemPrompt}, true
+	}
+	if out, ok := replay(before); ok {
+		return out, nil
 	}
 	snap, err := s.Snapshot(ctx)
 	if err != nil {
@@ -199,6 +214,24 @@ func (s *Service) Begin(ctx context.Context, in BeginInput) (Response, error) {
 	anc, err := snap.AccessChain(project)
 	if err != nil {
 		return Response{}, err
+	}
+	path, unlock, err = s.lock(ctx, key)
+	if err != nil {
+		return Response{}, err
+	}
+	defer unlock()
+	current, epoch, err := s.readGeneration(path, base)
+	if err != nil {
+		return Response{}, err
+	}
+	if epoch != startEpoch {
+		return Response{}, ledger.ErrStaleEpoch
+	}
+	if current.Request.RequestID != before.Request.RequestID {
+		if out, ok := replay(current); ok {
+			return out, nil
+		}
+		return Response{}, errors.New("memory request changed during snapshot")
 	}
 	req := native.Request{ConversationID: in.ConversationID, RequestID: ID(), TurnID: in.TurnID, Query: in.Query, Context: in.Context}
 	a := active{Request: req, Project: project, Epoch: epoch, Ancestors: anc, Expires: time.Now().Add(3 * time.Minute).Unix(), EventID: in.EventID}
@@ -398,6 +431,10 @@ func (s *Service) Cancel(b Binding, reset bool) (Response, error) {
 }
 
 func (s *Service) CancelContext(ctx context.Context, b Binding, reset bool) (Response, error) {
+	return s.CancelObservation(ctx, b, reset, "")
+}
+
+func (s *Service) CancelObservation(ctx context.Context, b Binding, reset bool, startingEvent string) (Response, error) {
 	project, key, base, err := s.resolve(b)
 	if err != nil {
 		return Response{}, err
@@ -407,15 +444,15 @@ func (s *Service) CancelContext(ctx context.Context, b Binding, reset bool) (Res
 		return Response{}, err
 	}
 	defer unlock()
-	a, e := readActive(path)
-	epoch, err := s.Ledger.Epoch(base)
+	a, epoch, err := s.readGeneration(path, base)
 	if err != nil {
 		return Response{}, err
 	}
-	if e != nil && !os.IsNotExist(e) {
-		return Response{}, e
-	}
-	if (e != nil && b.RequestID != "") || (e == nil && ((b.RequestID != "" && b.RequestID != a.Request.RequestID) || (b.TurnID != "" && b.TurnID != a.Request.TurnID))) {
+	hasRequest := a.Request.RequestID != ""
+	differentRequest := b.RequestID != "" && b.RequestID != a.Request.RequestID
+	starting := startingEvent != "" && startingEvent == a.EventID
+	differentTurn := hasRequest && b.TurnID != "" && b.TurnID != a.Request.TurnID
+	if (differentRequest && !starting) || differentTurn {
 		return Response{Status: "stale", ProjectID: project, ConversationID: b.ConversationID, Epoch: epoch}, nil
 	}
 	if reset {
@@ -431,7 +468,7 @@ func (s *Service) CancelContext(ctx context.Context, b Binding, reset bool) (Res
 	if err != nil {
 		return Response{}, err
 	}
-	if e == nil {
+	if hasRequest {
 		a.Finished = true
 		if err = writeActive(path, a); err != nil {
 			return Response{}, err

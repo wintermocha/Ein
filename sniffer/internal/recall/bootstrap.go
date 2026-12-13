@@ -64,8 +64,7 @@ func carried(path string, epoch int, prior *Pending, snap model.Snapshot, projec
 		return nil
 	}
 	a, err := readActive(path)
-	if err != nil || a.Request.RequestID != prior.RequestID || a.Project != project ||
-		a.Epoch != epoch || a.Expires <= time.Now().Unix() {
+	if err != nil || a.Request.RequestID != prior.RequestID || a.Project != project || a.Epoch != epoch {
 		return nil
 	}
 	if prior.Epoch != nil {

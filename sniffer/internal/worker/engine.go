@@ -327,6 +327,10 @@ func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event, roo
 	}
 	if v.Cancel || v.EpochReset {
 		binding := s.binding
+		var startingEvent string
+		if s.job != nil && s.job.binding.EventID != binding.EventID {
+			startingEvent = s.job.binding.EventID
+		}
 		if binding.RequestID == "" {
 			// A background Begin may still be waiting to register this turn.
 			binding.TurnID = ""
@@ -340,7 +344,7 @@ func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event, roo
 			s.prepared = nil
 		}
 		e.mu.Unlock()
-		result, err := e.Core.CancelContext(ctx, binding, v.EpochReset)
+		result, err := e.Core.CancelObservation(ctx, binding, v.EpochReset, startingEvent)
 		if err != nil || result.Status == "duplicate_reset" || result.Status == "stale" {
 			return nil, result, err
 		}
@@ -352,6 +356,7 @@ func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event, roo
 		s.pending = ""
 		s.suspended = v.Cancel && !v.EpochReset
 		if v.EpochReset {
+			s.binding.RequestID = ""
 			s.pending = "The main session was compacted. Recheck the latest observation before selecting any memory.\n"
 		}
 		e.mu.Unlock()
@@ -438,8 +443,11 @@ func (e *Engine) prepare(ctx context.Context, s *conversation, v host.Event, roo
 		e.mu.Unlock()
 		var err error
 		bootstrap, err = e.Core.Bootstrap(ctx, binding, query, prior, prepared)
-		if err != nil || v.Name == "SessionStart" {
+		if v.Name == "SessionStart" {
 			return nil, bootstrap, err
+		}
+		if err != nil {
+			bootstrap = Response{}
 		}
 		e.mu.Lock()
 	}

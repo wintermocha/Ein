@@ -47,7 +47,7 @@ export class ThreadStore {
     if (owned) this.db.query("INSERT OR IGNORE INTO bot_posts (channel, ts, threadTs) VALUES (?, ?, ?)").run(channel, ts, threadTs);
   }
 
-  /** Only tracked threads can inherit pre-reply ownership from session-scoped work. */
+  /** Recorded Slack activity only; live attached work can exist without a thread row. */
   ownership(channel: string, threadTs: string): "untracked" | "tracked" | "owned" {
     const row = this.db.query<{ owned: number }, [string, string]>(
       "SELECT owned FROM threads WHERE channel = ? AND threadTs = ?").get(channel, threadTs);

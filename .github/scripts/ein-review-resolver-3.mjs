@@ -16,16 +16,22 @@ const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 export function parseRequest(raw) {
   if (typeof raw !== 'string' || raw.length > 12000) throw Error('Invalid input');
   const x = JSON.parse(raw);
-  const keys = ['pr', 'head', 'base', 'thread', 'comments'];
-  if (!x || Object.keys(x).length !== keys.length || keys.some(k => !Object.hasOwn(x, k)) ||
+  // The comments snapshot is optional: callers that cannot read comment node
+  // IDs (PRRC_...) omit it or pass [], and resolveChecked then verifies the
+  // thread from the GraphQL lookup alone. A provided snapshot is still
+  // compared exactly.
+  const keys = ['pr', 'head', 'base', 'thread'];
+  const comments = x && Object.hasOwn(x, 'comments') ? x.comments : [];
+  if (!x || Object.keys(x).some(k => ![...keys, 'comments'].includes(k)) ||
+      keys.some(k => !Object.hasOwn(x, k)) ||
       !Number.isSafeInteger(x.pr) || x.pr < 1 ||
       typeof x.head !== 'string' || !sha.test(x.head) || typeof x.base !== 'string' || !sha.test(x.base) ||
       typeof x.thread !== 'string' || !/^PRRT_[A-Za-z0-9_-]{1,120}$/.test(x.thread) ||
-      !Array.isArray(x.comments) || x.comments.length < 1 || x.comments.length > 50 ||
-      x.comments.some(c => !c || Object.keys(c).length !== 2 ||
+      !Array.isArray(comments) || comments.length > 50 ||
+      comments.some(c => !c || Object.keys(c).length !== 2 ||
         typeof c.id !== 'string' || !commentId.test(c.id) ||
         typeof c.updatedAt !== 'string' || !timestamp.test(c.updatedAt)) ||
-      new Set(x.comments.map(c => c.id)).size !== x.comments.length) throw Error('Invalid review snapshot');
+      new Set(comments.map(c => c.id)).size !== comments.length) throw Error('Invalid review snapshot');
   return x;
 }
 
@@ -40,11 +46,15 @@ export async function resolveChecked(x, graphql) {
   const { node: t } = await graphql(query, vars);
   const pr = t?.pullRequest;
   const observed = t?.comments?.nodes;
+  const snapshot = Array.isArray(x.comments) && x.comments.length > 0 ? x.comments : null;
   if (t?.id !== x.thread || pr?.repository?.nameWithOwner !== repo || pr?.number !== x.pr ||
       pr.state !== 'OPEN' || pr.isDraft !== false || pr.headRefOid !== x.head || pr.baseRefOid !== x.base ||
-      t.comments?.totalCount !== x.comments.length || !Array.isArray(observed) ||
-      observed.length !== x.comments.length || !isBot(observed[0]?.author) ||
-      !x.comments.every((c, i) => observed[i]?.id === c.id && observed[i]?.updatedAt === c.updatedAt)) throw Error('Thread or reviewed snapshot changed');
+      !Array.isArray(observed) || observed.length < 1 ||
+      // Refuse when the lookup cannot see every comment in the thread.
+      t.comments?.totalCount !== observed.length || !isBot(observed[0]?.author) ||
+      (snapshot && (observed.length !== snapshot.length ||
+        !snapshot.every((c, i) => observed[i]?.id === c.id && observed[i]?.updatedAt === c.updatedAt))))
+    throw Error('Thread or reviewed snapshot changed');
   if (t.isResolved === true) return isBot(t.resolvedBy) ? 'already-resolved-by-bot' : 'already-resolved';
   if (t.isResolved !== false) throw Error('Invalid resolution state');
   const result = (await graphql(resolve, vars)).resolveReviewThread?.thread;

@@ -1044,6 +1044,72 @@ func TestWorkerOwnerExitCancelsActiveAgent(t *testing.T) {
 	}
 }
 
+func TestSlackObservationAtNativeSession(t *testing.T) {
+	for _, h := range []string{"codex", "agy"} {
+		t.Run(h, func(t *testing.T) {
+			f := newEngineFixture(t, h, noneDecision)
+			v := f.event("prompt", "retry")
+			handleOK(t, f.e, v)
+			input := map[string]string{"path": "safe.go", "query": "xoxe.xoxb-fake_one.123"}
+			text := "useful diagnostic xapp-1-fake-two xoxb-fake-three xoxe.xapp-1-fake-four xoxe-1-fake-five"
+			payload := map[string]any{"hook_event_name": "PostToolUse", "session_id": v.ConversationID, "cwd": f.alpha,
+				"tool_name": "read", "tool_input": input, "tool_response": map[string]string{"stdout": text}}
+			if h == "agy" {
+				payload = map[string]any{"hookEventName": "PostToolUse", "conversationId": v.ConversationID, "workspacePaths": v.WorkspacePaths,
+					"toolCall": map[string]any{"name": "read", "args": input}, "error": text}
+			}
+			raw, _ := json.Marshal(payload)
+			event, err := host.Decode(h, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handleHookOK(t, f.e, event)
+			if h == "agy" {
+				handleHookOK(t, f.e, f.event("next", v.Query))
+			}
+			_, runs := f.agents.observations()
+			if len(runs) != 2 {
+				t.Fatalf("got %d runs", len(runs))
+			}
+			got := runs[1].Request
+			if got.Query != v.Query || !strings.Contains(got.Context, "safe.go") || !strings.Contains(got.Context, "useful diagnostic") {
+				t.Fatal("lost nonsecret observation or original query")
+			}
+			for _, fragment := range []string{"xapp-", "xoxb-", "xoxe", "fake", "_one.123"} {
+				if strings.Contains(got.Context, fragment) {
+					t.Fatal("Slack credential reached native context")
+				}
+			}
+		})
+	}
+}
+
+func TestPromptBudgetNative(t *testing.T) {
+	for name, q := range map[string]string{
+		"8192": strings.Repeat("a", 8192), "8193": strings.Repeat("a", 8193),
+		"korean": strings.Repeat("한", 8192), "escaped": strings.Repeat(`"`, 24*1024),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newEngineFixture(t, "codex", noneDecision)
+			raw, _ := json.Marshal(map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "s", "event_id": "p", "cwd": f.alpha, "prompt": q})
+			v, err := host.Decode("codex", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out := handleOK(t, f.e, v); out.Status != "none_selected" {
+				t.Fatal(out.Status)
+			}
+			_, runs := f.agents.observations()
+			if len(runs) != 1 || runs[0].Request.Query != q {
+				t.Fatal("native session did not receive exact query")
+			}
+			if b, err := json.Marshal(runs[0].Request); err != nil || len(b) > 64*1024 {
+				t.Fatal("request exceeds native envelope")
+			}
+		})
+	}
+}
+
 func TestWorkerBindingAndObservationBudgetsFailBeforeNativeRun(t *testing.T) {
 	f := newEngineFixture(t, "codex", oneDecision)
 	cases := []struct {
@@ -1056,7 +1122,8 @@ func TestWorkerBindingAndObservationBudgetsFailBeforeNativeRun(t *testing.T) {
 		{"mixed_roots", func(v *host.Event) { v.WorkspacePaths = []string{f.alpha, f.beta} }},
 		{"missing_root", func(v *host.Event) { v.WorkspacePaths = nil }},
 		{"missing_conversation", func(v *host.Event) { v.ConversationID = "" }},
-		{"large_query", func(v *host.Event) { v.Query = strings.Repeat("x", 8193) }},
+		{"large_query", func(v *host.Event) { v.Query = strings.Repeat("x", 24*1024+1) }},
+		{"invalid_query", func(v *host.Event) { v.Query = "\xff" }},
 		{"large_context", func(v *host.Event) { v.Context = strings.Repeat("x", 32*1024+1) }},
 	}
 	for _, tc := range cases {

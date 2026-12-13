@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { SetupError } from "../src/config";
 import { AttachedInbox } from "../src/slack/attached-inbox";
 import { DeliveryStore } from "../src/slack/delivery-store";
 import { storedTaskSpec, taskSpec, taskSpecTooLarge } from "../src/orchestrator/task-spec";
@@ -29,10 +30,14 @@ test("upgrade and restart preserve both pre-existing tasks and the main model of
   using db = new Database(":memory:", { strict: true });
   const deliveries = new DeliveryStore(db);
   let inbox = new AttachedInbox(db, deliveries, "lead");
-  inbox.tasks.delegate(request(inbox, "legacy"), spec, "/", "codex");
+  const legacyReceipt = request(inbox, "legacy");
+  const legacyId = inbox.tasks.delegate(legacyReceipt, spec, "/", "codex");
   db.exec("ALTER TABLE verified_tasks DROP COLUMN mainSession");
   inbox = new AttachedInbox(db, deliveries, "lead");
-  expect(inbox.tasks.claim()?.main).toBeNull();
+  expect(inbox.tasks.delegate(legacyReceipt, { ...spec, mode: "write" }, "/", "codex")).toBe(legacyId);
+  const legacy = inbox.tasks.claim();
+  expect(legacy?.main).toBeNull();
+  expect(legacy?.spec.mode).toBeUndefined();
   const receipt = request(inbox, "new");
   const main = { runner: "claude", model: "opus[1m]" } as const;
   const id = inbox.tasks.delegate(receipt, spec, "/", "codex", main);
@@ -42,6 +47,32 @@ test("upgrade and restart preserve both pre-existing tasks and the main model of
   expect(first.main).toEqual(main);
   reopened.tasks.retry(first, "try again");
   expect(reopened.tasks.claim()?.main).toEqual(main);
+});
+
+test("re-delegating a receipt cannot replace its read mode with write access", () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const receipt = request(inbox, "inspect");
+  const read = { ...spec, mode: "read" } as const;
+  const id = inbox.tasks.delegate(receipt, read, "/", "codex");
+  expect(inbox.tasks.delegate(receipt, read, "/", "codex")).toBe(id);
+  expect(() => inbox.tasks.delegate(receipt, spec, "/", "codex")).toThrow(SetupError);
+  expect(() => inbox.tasks.delegate(receipt, { ...spec, mode: "write" }, "/", "codex")).toThrow(SetupError);
+  expect(inbox.tasks.claim()).toMatchObject({ id, spec: { mode: "read" } });
+});
+
+test("replaying a legacy read receipt without a mode does not rewrite its task", () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const receipt = request(inbox, "legacy read");
+  const id = inbox.tasks.delegate(receipt, spec, "/", "codex");
+  db.query("UPDATE verified_tasks SET spec = json_set(spec, '$.mode', 'read') WHERE id = ?").run(id);
+  const reopened = new AttachedInbox(db, deliveries, "lead");
+  expect(reopened.tasks.delegate(receipt, spec, "/", "codex")).toBe(id);
+  expect(() => reopened.tasks.delegate(receipt, { ...spec, goal: "A different task" }, "/", "codex")).toThrow(SetupError);
+  expect(() => reopened.tasks.delegate(receipt, { ...spec, mode: "write" }, "/", "codex")).toThrow(SetupError);
+  expect(reopened.tasks.claim()).toMatchObject({ id, spec: { mode: "read" } });
 });
 
 test("a task stored before the specification byte budget is still claimed, re-delegated and escalated without blocking the queue", () => {

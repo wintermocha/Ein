@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ky from "ky";
+import { JobQueue } from "../src/orchestrator/job-queue";
 import { DeliveryStore, type DeliverySettlement, type OutgoingDelivery } from "../src/slack/delivery-store";
 import { deliverNext, runSender } from "../src/slack/sender";
 
@@ -53,6 +54,50 @@ test("posts to the original thread or top-level DM and records the acknowledged 
       event_payload: { delivery_id: "71abe31e793bcc3cd4e2eba2a3cf781a32e638facb414d783a35289200ee6b7c" },
     });
     expect(f.outcomes).toEqual([{ kind: "sent", ts: posted }]);
+  }
+});
+
+test("quoted passwords are absent from the persisted job answer and serialized Slack request", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ein-sender-test-"));
+  const db = new Database(join(dir, "state.sqlite"), { strict: true });
+  try {
+    const queue = new JobQueue(db);
+    queue.enqueue({
+      key: "credential-fixture", conversation: "conv", channel: reply.channel, threadTs: reply.threadTs,
+      ts: "100.000002", source: "mention", user: "owner", text: "마스킹 확인",
+    });
+    const [job] = queue.ready();
+    if (!job) throw new Error("queued job is missing");
+    const code = "const token = readToken();";
+    const answer = `${String.raw`const password: string = "fakeHead'fakeMiddle\"fakeTail\\";`}\n${code}`;
+    const masked = `const password: string = "[REDACTED]";\n${code}`;
+    const bodies: string[] = [];
+    const f = fixture(reply, async request => {
+      bodies.push(await request.text());
+      return Response.json({ ok: true, channel: reply.channel, ts: posted });
+    });
+
+    queue.answer(job.id, job.attempt, answer);
+    const persisted = db.query<{ answer: string }, [number]>("SELECT answer FROM jobs WHERE id = ?").get(job.id);
+    expect(await deliverNext({ ...f.options, queue })).toBe(true);
+
+    expect(bodies).toHaveLength(1);
+    const [body = ""] = bodies;
+    expect({
+      persisted: persisted?.answer,
+      outgoing: JSON.parse(body),
+      leakedFragments: ["fakeHead", "fakeMiddle", "fakeTail"].filter(
+        fragment => persisted?.answer.includes(fragment) || body.includes(fragment),
+      ),
+    }).toMatchObject({
+      persisted: masked,
+      outgoing: { channel: reply.channel, thread_ts: reply.threadTs, text: masked },
+      leakedFragments: [],
+    });
+    expect(db.query("SELECT status, slackTs FROM slack_deliveries").get()).toEqual({ status: "sent", slackTs: posted });
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

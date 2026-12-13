@@ -105,7 +105,7 @@ func (e *Engine) Close() {
 var errWorkspaceChanged = errors.New("workspace binding changed")
 
 func (e *Engine) validateEvent(v host.Event) (string, error) {
-	if v.Host != e.Host || v.ConversationID == "" || len(v.Query) > 8192 || len(v.Context) > 32*1024 {
+	if v.Host != e.Host || v.ConversationID == "" || !host.ValidQuery(v.Query) || len(v.Context) > 32*1024 {
 		return "", errors.New("invalid event binding or budget")
 	}
 	c, err := config.Load(e.Paths)

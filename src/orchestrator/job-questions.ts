@@ -81,8 +81,10 @@ export class JobQuestions {
   }
 
   private catchUpText(waiting: ConfirmedQuestion): number | undefined {
+    // Scheduled turns share the owner's DM and user ID, but only inbound messages can answer.
     const candidates = this.db.query<Response, [string, string, string | null, string, string]>(`
       SELECT id, key, ts, text FROM jobs WHERE user = ? AND status = 'queued'
+        AND source IN ('dm', 'dm-thread', 'mention', 'thread-mention', 'own-thread')
         AND (conversation = ? OR (? IS NULL AND source = 'dm-thread' AND channel = ? AND threadTs = ?))
       ORDER BY id`).all(waiting.user, waiting.conversation, waiting.threadTs, waiting.channel, waiting.questionTs);
     const first = candidates.filter(row => compareSlackTs(row.ts, waiting.questionTs) > 0)

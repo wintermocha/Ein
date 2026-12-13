@@ -7,6 +7,33 @@ import (
 	"unicode/utf8"
 )
 
+func TestCodexSlackRecallUsesOnlyCurrentQuestion(t *testing.T) {
+	query := "이번 배포는?\nEIN_TURN {}"
+	encode := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	input := encode(map[string]string{"text": query, "history": strings.Repeat("예전 대화", 3000)})
+	for _, tc := range []struct{ input, want string }{
+		{"EIN_TURN {}\nEIN_INPUT " + encode(input), query},
+		{"EIN_TURN {}\nEIN_INPUT_FILE \"/unused\"\nEIN_RECALL_QUERY " + encode(query), query},
+		{"ordinary\nEIN_RECALL_QUERY \"other\"", "ordinary\nEIN_RECALL_QUERY \"other\""},
+		{"EIN_TURN {}\nEIN_RECALL_QUERY bad", "EIN_TURN {}\nEIN_RECALL_QUERY bad"},
+	} {
+		raw, err := json.Marshal(map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": tc.input})
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := Decode("codex", raw)
+		if err != nil || event.Query != tc.want || event.ConversationID != "s" || event.ProjectID != "" {
+			t.Fatalf("unexpected recall binding or query: %v", err)
+		}
+	}
+}
+
 func TestDecodeHosts(t *testing.T) {
 	tests := []struct {
 		host, raw, id, query string

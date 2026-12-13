@@ -57,8 +57,14 @@ func TestBridgeNativeAgentChoosesSearchAndMainAloneWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result["status"] != "claimed" || !strings.Contains(result["context"].(string), "4317") {
+	if result["status"] != "claimed" || !strings.Contains(result["context"].(string), m.Description) ||
+		!strings.Contains(result["context"].(string), m.Revision) || strings.Contains(result["context"].(string), "4317") {
 		t.Fatalf("bad delivery: %v", result)
+	}
+	t.Chdir(project)
+	full, err := cli(t, p.Home, "memory", "read", "--id", m.ID, "--if-revision", m.Revision)
+	if err != nil || !strings.Contains(full, "4317") {
+		t.Fatalf("cannot read the delivered revision: %v", err)
 	}
 	if _, err = bridgeCall(t, p, "ack", bridgeInput{Binding: binding, DeliveryID: result["delivery_id"].(string), Epoch: int(result["epoch"].(float64)), Outcome: "emitted"}); err != nil {
 		t.Fatal(err)

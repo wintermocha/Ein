@@ -57,18 +57,18 @@ flowchart TD
   Child <-->|"memory_search · read · context"| Bridge["Go JSON Bridge"]
   Bridge <-->|"committed HEAD 읽기"| Store[("Git Markdown 저장소")]
   Child -->|"Decision 보고 (ID + revision)"| Mod
-  Mod <-->|"agent.report 소비 후<br/>범위·revision 재검증 및 원문 조립"| Bridge
-  Mod -->|"검증된 원문 주입<br/>(prompt / tool.run 경계)"| Main
+  Mod <-->|"agent.report 소비 후<br/>범위·revision 재검증"| Bridge
+  Mod -->|"저장된 설명과 출처 전달<br/>(prompt / tool.run 경계)"| Main
   Main -->|"명시적 save / promote<br/>(권한 확인 후 tool.run)"| Bridge
   Bridge -->|"원자적 Git 커밋"| Store
 ```
 
 1. 세션이 시작되면 mod가 reader 도구 3개, writer 도구 2개, 비공개 에이전트 타입을 등록합니다. 동시에 `bridge prepare`로 현재 범위의 `always_on: true` 기억 ID와 revision을 준비합니다.
-2. 사용자 프롬프트의 `bridge bootstrap`이 현재 범위와 HEAD에서 기본 기억을 다시 확인하고, 유효한 원문을 첫 모델 요청의 컨텍스트에 담습니다. 이어서 `bridge begin`과 자식의 추가 검색을 백그라운드에서 시작합니다.
+2. 사용자 프롬프트의 `bridge bootstrap`이 현재 범위와 HEAD에서 기본 기억을 다시 확인하고, 유효한 기억의 설명과 출처를 첫 모델 요청의 컨텍스트에 담습니다. 이어서 `bridge begin`과 자식의 추가 검색을 백그라운드에서 시작합니다.
 3. 회상 요청마다 `$.agent.spawn`으로 새 자식을 시작합니다. Claude Code 2.1.346에서는 자식을 재개하면 호스트가 요청을 코디네이터 메시지로 감싸 전달했고, 재개한 자식이 정해진 JSON 대신 일반 문장으로 보고해 기억이 주입되지 않는 사례가 있었습니다. 같은 턴에서 새 도구 결과로 다시 회상할 때도 자식을 재사용하지 않습니다.
 4. 자식 에이전트는 한국어·영어 검색어를 직접 정해 검색하고, 결과가 부족하면 다른 표현으로 다시 검색하거나 `memory_read`의 `offset`/`limit`으로 긴 본문을 나눠 읽습니다. Go가 먼저 몇 개 후보를 고정해 그 안에서만 고르게 하는 방식은 아닙니다.
 5. 자식 에이전트는 `inject` 또는 `none` 결정과 기억 ID·`revision`만 호스트의 보고 도구 `SubagentHandback`으로 보고합니다. mod는 현재 요청을 맡은 자식에게만 이 도구를 허용하고, 호스트의 `agent.report` 검토를 거친 뒤 보고서를 소비하므로, 원시 JSON이나 에이전트가 임의로 지어낸 문장이 주 세션에 그대로 들어가지는 않습니다.
-6. 다음 안전한 주입 시점에서 `bridge complete`가 프로젝트, 요청, epoch, 기억 `revision`을 다시 검증하고, 통과한 기억의 **저장소에 커밋된 본문**만 추가 컨텍스트로 전달합니다.
+6. 다음 안전한 주입 시점에서 `bridge complete`가 프로젝트, 요청, epoch, 기억 `revision`을 다시 검증하고, 통과한 기억의 저장된 설명과 출처를 전달합니다. 세부 내용이 필요하면 주 세션이 [원문 조회 절차](OPERATIONS.md)를 따릅니다.
 7. 전달한 컨텍스트가 실제 hook 결과에 남아 있으면 `ack emitted`, 제거되거나 취소·오류로 전달 여부를 확인할 수 없으면 `ack uncertain`을 기록합니다(이는 전달 시도 기록이지 모델이 읽고 이해했다는 뜻은 아닙니다).
 
 주 세션이 Codex인지 Claude인지에 따라 서로 다른 제품의 인증을 섞지 않습니다. Claude 기억 에이전트는 `claude-haiku-5-5`, effort `medium`을 고정으로 사용합니다. 호스트의 `Agent` 도구는 모델 별칭만 받으므로 `haiku`로 시작하고, mod의 `agent.spawn` hook이 이를 `claude-haiku-5-5`로 고정합니다. 시작 결과와 매 step의 모델·effort를 검사해 다른 모델로 조용히 바뀌지 않도록 막으며, 계정이나 호스트 정책상 이 모델을 쓸 수 없으면 회상을 건너뛰고 주 세션만 계속 진행합니다.

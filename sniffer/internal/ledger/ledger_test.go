@@ -92,7 +92,7 @@ func TestReadOnlyOperationsDoNotCreateOrChangeState(t *testing.T) {
 	}
 }
 
-func TestClaimsRemainSuppressedAcrossRestartsAndCommitChanges(t *testing.T) {
+func TestFullClaimsRemainSuppressedAcrossRestartsAndReferenceChanges(t *testing.T) {
 	dir := privateDir(t)
 	s := sampleSession()
 	m := sampleMemory()
@@ -106,13 +106,15 @@ func TestClaimsRemainSuppressedAcrossRestartsAndCommitChanges(t *testing.T) {
 	}
 	l = New(dir)
 	for _, tc := range []struct {
-		name   string
-		change func(*model.Memory)
+		name       string
+		change     func(*model.Memory)
+		wantUnseen int
 	}{
-		{"unchanged", func(m *model.Memory) {}},
-		{"unrelated-commit", func(m *model.Memory) { m.Revision = "blob-same-or-refreshed" }},
-		{"whole-promotion", func(m *model.Memory) { m.ScopeID = "global"; m.Path = "global/m-sample.md" }},
-		{"timestamp-only", func(m *model.Memory) { m.UpdatedAt = "2027-01-01T00:00:00Z" }},
+		{"unchanged", func(m *model.Memory) {}, 0},
+		{"new-blob", func(m *model.Memory) { m.Revision = "new-blob" }, 1},
+		{"whole-promotion", func(m *model.Memory) { m.ScopeID = "global"; m.Path = "global/m-sample.md" }, 1},
+		{"expiry", func(m *model.Memory) { m.Expires = "9999-01-01T00:00:00Z" }, 1},
+		{"timestamp-only", func(m *model.Memory) { m.UpdatedAt = "2027-01-01T00:00:00Z" }, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			changed := m
@@ -121,8 +123,8 @@ func TestClaimsRemainSuppressedAcrossRestartsAndCommitChanges(t *testing.T) {
 			if len(got.Memories) != 0 {
 				t.Fatalf("metadata change redelivered %+v", got)
 			}
-			if unseen, err := l.FilterUnseen(s, []model.Memory{changed}); err != nil || len(unseen) != 0 {
-				t.Fatalf("metadata caused model candidates: %+v, %v", unseen, err)
+			if unseen, err := l.FilterUnseen(s, []model.Memory{changed}); err != nil || len(unseen) != tc.wantUnseen {
+				t.Fatalf("automatic candidates = %d, want %d, err = %v", len(unseen), tc.wantUnseen, err)
 			}
 		})
 	}
@@ -359,6 +361,7 @@ func TestPrivateReceiptsAndCorruptionFailClosed(t *testing.T) {
 	m := sampleMemory()
 	m.Body = "PRIVATE_MEMORY_BODY_SENTINEL"
 	m.Description = "PRIVATE_DESCRIPTION_SENTINEL"
+	m.Expires = "9999-01-01T00:00:00Z"
 	_ = mustClaim(t, l, s, "owner", "event", []model.Memory{m}, false)
 	key, _ := baseKey(s)
 	path := filepath.Join(dir, key+".json")
@@ -366,7 +369,7 @@ func TestPrivateReceiptsAndCorruptionFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{m.Body, m.Description, m.Path, s.ConversationID} {
+	for _, secret := range []string{m.Body, m.Description, m.Path, m.Revision, m.ScopeID, m.Expires, s.ConversationID} {
 		if strings.Contains(string(b), secret) {
 			t.Fatalf("ledger leaked %q", secret)
 		}

@@ -12,13 +12,15 @@ export const credentialAssignment = new RegExp(String.raw`${secretKey}\s*[:=]\s*
 const declarationPrefix = String.raw`\b(?:const|let|var|readonly|private|public|protected|static)\s+[\w$]*`;
 const declaration = new RegExp(`${declarationPrefix}$`);
 const typeKeyword = "string|number|boolean|bigint|symbol|object|undefined|null|any|unknown|never";
-// Custom types need a declaration or optional-property marker. Without either,
-// only a known type keyword followed by a spaced initializer is unambiguous enough.
 const typeAtom = String.raw`(?:typeof[ \t]+)?[$\w]+(?:\.[$\w]+)*(?:<[^=;:\r\n"'(){}]+>)?(?:\[\])*`;
-const typedInitializer = String.raw`[ \t]*${typeAtom}(?:[ \t]*[|&][ \t]*${typeAtom})*[ \t]*=(?![=>])`;
+const typeExpression = String.raw`[ \t]*${typeAtom}(?:[ \t]*[|&][ \t]*${typeAtom})*`;
+const typedInitializer = String.raw`${typeExpression}[ \t]*=(?![=>])`;
 const typedKey = String.raw`${secretKey}[ \t]*:`;
 const declaredInitializer = String.raw`${typedKey}(?<=${declarationPrefix}${typedKey})${typedInitializer}`;
-const colonAssignment = String.raw`\?:(?:${typedInitializer})?|:(?:[ \t]*(?:${typeKeyword})[ \t]+=(?![=>]))?`;
+// A bare field or parameter has no declaration keyword. Require a separated
+// equals or a quoted initializer so "password: abc=def" stays one secret.
+const fieldInitializer = String.raw`${typeExpression}(?:[ \t]+=(?![=>])|=(?=[ \t]*["']))`;
+const colonAssignment = String.raw`\?:(?:${typedInitializer})?|:(?:${fieldInitializer})?`;
 // `==`, `===` and `=>` are comparisons and arrows, not assignments.
 const assignmentPrefix = String.raw`(?:${declaredInitializer}|${secretKey}\s*(?:=(?![=>])|${colonAssignment}))`;
 // After group 1 (the prefix), capture the opener, body and optional closer.

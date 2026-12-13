@@ -255,7 +255,7 @@ test("로컬 --at은 달력과 DST 공백을 검사하고 윤일의 초까지 �
 });
 
 test("자격 증명이 포함된 예약은 원문을 출력하거나 저장하지 않는다", async () => {
-  for (const prompt of ["확인 xoxb-fixture", "password=fixture-only"]) {
+  for (const prompt of ["확인 xoxb-fixture", "password=fixture-only", 'password: string | null = "fixture-only"']) {
     const { code, output } = await ein("create", "--project", "ein", "--in", "5m", prompt);
     expect(output).not.toContain("fixture");
     expect(code).toBe(1);

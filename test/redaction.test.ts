@@ -64,6 +64,19 @@ test("colon values keep embedded equals inside the masked field", () => {
   expect(redactCredentials("password: string=fake")).toBe("password: [REDACTED]");
 });
 
+test("typed fields and parameter defaults mask the initializer without masking the type", () => {
+  for (const input of [
+    `password: string | null = "fixture"`,
+    `class X { password: MyType = 'fixture' }`,
+    `password: string[] = "fixture"`,
+    `function login(password: Auth.Key="fixture", user = "keep") {}`,
+    `token: Array<string> | undefined = "fixture"`,
+    `secret: string | number = 12345`,
+  ]) {
+    expect(redactCredentials(input)).toBe(input.replace(/fixture|12345/, "[REDACTED]"));
+  }
+});
+
 test("unterminated quoted assignments mask through the end of the line", () => {
   expect(redactCredentials(`password: ""\nconst label = "keep me";`)).toBe(`password: ""\nconst label = "keep me";`);
   expect(redactCredentials(`password="unfinished`)).toBe(`password="[REDACTED]`);

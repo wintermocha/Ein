@@ -147,6 +147,32 @@ func completeRecall(t *testing.T, s *Service, b Binding, d native.Decision, want
 	return r
 }
 
+func TestPromptBudgetBegin(t *testing.T) {
+	f := newRecallFixture(t)
+	q := strings.Repeat("한", 8192)
+	for _, bad := range []string{q + "x", "\xff", strings.Repeat("<", 24*1024)} {
+		if _, err := f.s.Begin(t.Context(), BeginInput{Binding: f.binding, Query: bad}); err == nil {
+			t.Fatal("invalid or unrepresentable request accepted")
+		}
+	}
+	out, err := f.s.Begin(t.Context(), BeginInput{Binding: f.binding, Query: q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := f.binding
+	b.RequestID = out.RequestID
+	if callRecallTool(t, f.s, b, "memory_context", `{}`).(native.Request).Query != q {
+		t.Fatal("stored query changed")
+	}
+	next := f.binding
+	next.EventID = "next"
+	p := &Pending{RequestID: b.RequestID, Decision: chooseRecall(f.box.s.Memories[0])}
+	carried, err := f.s.Bootstrap(t.Context(), next, "retry "+q[6:], p, nil)
+	if err != nil || !strings.Contains(carried.Context, "m-local") {
+		t.Fatalf("long prompt lost relevant carry: %s %v", carried.Status, err)
+	}
+}
+
 func TestRecallIndependentSearchPagingAndGitReadOnly(t *testing.T) {
 	f := newRecallFixture(t)
 	st := store.New(f.s.Paths.Store, f.s.Paths.State)

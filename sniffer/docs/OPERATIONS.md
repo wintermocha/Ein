@@ -141,6 +141,10 @@ sniffer memory recall --id m-local-port --force
 
 Codex/`agy`의 사용자 요청은 로컬에서 `always_on: true`인 기본 기억을 확인하고 추가 검색을 백그라운드에서 시작합니다. `wait_millis`는 로컬 조회·검증·전달 예약을 포함한 훅 처리 예산입니다. 사용자 프롬프트는 추가 검색 모델의 완료를 기다리지 않습니다. 진행 중인 턴의 후속 주입 훅은 남은 예산 안에서 검색 결과를 받을 수 있습니다. `wait_millis`를 0으로 설정해도 수동 `sniffer memory recall`은 쓸 수 있습니다.
 
+Sniffer가 훅에서 받는 검색용 프롬프트의 상한은 UTF-8 기준 24 KiB(24,576바이트)입니다. Codex의 Ein 턴 프레임에서는 추출한 사용자 텍스트에 같은 한도를 적용합니다. Sniffer는 한도를 넘은 입력을 잘라 쓰지 않고 거부합니다. 단, Claude mod는 아직 브리지에 보내기 전에 프롬프트를 8 KiB 이내로 줄입니다. 회상 요청 JSON의 별도 상한은 64 KiB로, 이를 맞추기 위해 이전 문맥부터 줄이고 그래도 넘으면 요청을 거부합니다.
+
+Codex와 `agy`의 도구 관찰은 이름과 일부 인자, 결과 또는 오류의 발췌만 회상 문맥에 넣습니다. Slack 앱 토큰(`xapp-…`)을 포함해 감지한 자격 증명은 발췌를 자르기 전에 마스킹합니다. 마스킹은 이 관찰 발췌에 적용되며 원본 프롬프트나 제품 자체 기록을 정리하지는 않습니다.
+
 `handoff` 임계치는 세션 누적 토큰이 아니라 **가장 최근 메인 모델 요청이 차지한 입력 토큰**으로 판정하므로, 압축 직후에는 다시 작아진 값으로 계산합니다. 조건 중 하나라도 넘으면 같은 세션에서 한 번만 사용자에게 `ein handoff` 실행을 안내하며, 안내문은 모델 문맥에 넣지 않습니다. 제품별로 판정에 쓰는 값은 다음과 같습니다.
 
 | 제품 | 사용하는 값 | 안내 위치 |
@@ -175,6 +179,8 @@ sniffer mcp --role writer --project folder-1
 | `reader` | `memory_search`, `memory_list`, `memory_read` |
 | `writer` | `memory_save`, `memory_promote` |
 | `agent-reader` | `memory_search`, `memory_read`, `memory_context` (`agy` 어댑터가 비공개 context 파일과 함께 생성) |
+
+자동 회상 에이전트의 `memory_search`는 훅 프롬프트와 별개로 UTF-8 검색어를 최대 4 KiB까지 받고, 결과는 기본 8건·최대 20건입니다. 일반 `reader` MCP의 `memory_search`는 CLI의 `memory search`와 같은 검색 한도(검색어 8 KiB, 결과 최대 100건)를 적용합니다.
 
 `reader` 역할로 띄운 서버에서는 도구 이름을 바꿔 불러도 저장·승격 권한이 생기지 않으며, 인자로 다른 프로젝트를 지정할 수도 없습니다. `writer` 도구에는 `markdown`, `if_revision`, `request_id`, 승격의 경우 `apply` 인자가 필요합니다. 자동 회상용 기억 에이전트의 MCP에는 `writer`를 붙이지 마세요. 부분 승격, 범위 등록, 트랜잭션 복구는 CLI 명령으로 진행합니다.
 

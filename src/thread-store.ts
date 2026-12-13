@@ -47,8 +47,11 @@ export class ThreadStore {
     if (owned) this.db.query("INSERT OR IGNORE INTO bot_posts (channel, ts, threadTs) VALUES (?, ?, ?)").run(channel, ts, threadTs);
   }
 
-  owns(channel: string, threadTs: string): boolean {
-    return Boolean(this.db.query("SELECT 1 FROM threads WHERE channel = ? AND threadTs = ? AND owned = 1").get(channel, threadTs));
+  /** Recorded Slack activity only; live attached work can exist without a thread row. */
+  ownership(channel: string, threadTs: string): "untracked" | "tracked" | "owned" {
+    const row = this.db.query<{ owned: number }, [string, string]>(
+      "SELECT owned FROM threads WHERE channel = ? AND threadTs = ?").get(channel, threadTs);
+    return !row ? "untracked" : row.owned ? "owned" : "tracked";
   }
 
   parentOf(channel: string, ts: string): string | undefined {

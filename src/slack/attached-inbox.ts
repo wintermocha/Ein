@@ -23,6 +23,15 @@ export type AttachedMessage = Incoming & {
   readonly receipt: string;
 };
 
+// Cancelled and escalated tasks leave the original receipt unhashed. After handoff only a
+// pending review or a question still bound to it needs the original destination.
+export const liveAttachedReceipt = `a.answerHash IS NULL AND NOT EXISTS (
+  SELECT 1 FROM verified_tasks v LEFT JOIN attached_inbox review ON review.receipt = v.escalation
+  WHERE v.receipt = a.receipt AND v.session = a.session AND (v.phase IN ('approved','cancelled')
+    OR (v.phase = 'escalated' AND review.answerHash IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM slack_choice_prompts p WHERE p.sourceReceipt = v.escalation
+        AND p.targetKind = 'attached' AND p.targetId = v.session AND p.status IN ('queued','pending','held')))))`;
+
 export class AttachedInbox {
   readonly tasks: VerificationStore;
   readonly sessionId: string;
@@ -108,8 +117,12 @@ export class AttachedInbox {
   }
 
   ownsThread(channel: string, threadTs: string): boolean {
-    return Boolean(this.db.query("SELECT 1 FROM attached_inbox WHERE session = ? AND channel = ? AND threadTs = ? LIMIT 1")
-      .get(this.session, channel, threadTs));
+    // Confirmed posts belong to ThreadStore. Answer hashes alone are permanent dedup records.
+    return Boolean(this.db.query(`SELECT 1 FROM attached_inbox a
+      WHERE a.session = ? AND a.channel = ? AND a.threadTs = ? AND (
+        (${liveAttachedReceipt})
+        OR EXISTS (SELECT 1 FROM slack_deliveries d WHERE d.id IN ('attached:' || a.receipt, 'attached-ask:' || a.receipt)
+          AND d.status != 'sent' AND d.terminal = 0)) LIMIT 1`).get(this.session, channel, threadTs));
   }
 
   read(receipt: string): AttachedMessage {

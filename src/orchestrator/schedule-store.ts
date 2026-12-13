@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
-import type { Config } from "../config";
+import { SetupError, type Config } from "../config";
+import { redactCredentials } from "../redaction";
 import { StateError } from "../state-file";
+import { jobWatermarkSchema, nextJobIdSql } from "./job-schema";
 
 export type Cadence =
   | { readonly kind: "once" }
@@ -23,6 +25,7 @@ type ScheduleRow = Pick<ScheduleSummary, "id" | "project" | "kind" | "everyMs" |
 };
 
 export const schedulesSchema = `
+  ${jobWatermarkSchema}
   CREATE TABLE IF NOT EXISTS schedules (
     id INTEGER PRIMARY KEY, project TEXT NOT NULL, prompt TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('once', 'interval', 'cron')),
@@ -43,6 +46,8 @@ export const schedulesSchema = `
 `;
 
 export const occurrenceJobKey = (occurrence: string) => "schedule:" + occurrence;
+const credentialReason = "예약 프롬프트에 자격 증명 포함";
+const hasCredentials = (prompt: string) => redactCredentials(prompt) !== prompt;
 
 function cadence(row: ScheduleRow): Cadence {
   switch (row.kind) {
@@ -83,6 +88,7 @@ export class ScheduleStore {
 
   create(input: ScheduleInput, now: number): number {
     const { project, prompt, cadence: value, firstAt } = input;
+    if (hasCredentials(prompt)) throw new SetupError("예약 프롬프트에서 자격 증명을 제거하세요.");
     return Number(this.db.query(`INSERT INTO schedules (project, prompt, kind, everyMs, cron, nextAt, createdAt)
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(project, prompt, value.kind, value.kind === "interval" ? value.everyMs : null,
         value.kind === "cron" ? value.cron : null, firstAt, now).lastInsertRowid);
@@ -141,10 +147,11 @@ export class ScheduleStore {
     Pick<Occurrence, "status" | "jobKey" | "reason"> {
     const key = occurrenceJobKey(occurrence);
     if (this.db.query("SELECT 1 FROM jobs WHERE key = ?").get(key)) return { status: "delivered", jobKey: key, reason: null };
+    if (hasCredentials(row.prompt)) return { status: "failed", jobKey: null, reason: credentialReason };
     if (!Object.hasOwn(target.projects, row.project)) return { status: "failed", jobKey: null, reason: "등록되지 않은 프로젝트" };
     if (!target.ownerDm) return { status: "failed", jobKey: null, reason: "설정 파일에 ownerDm 없음" };
-    this.db.query(`INSERT INTO jobs (key, conversation, channel, threadTs, ts, source, user, text, project)
-      VALUES (?, ?, ?, NULL, ?, 'schedule', ?, ?, ?)`).run(key, JSON.stringify([target.team, target.ownerDm, null]),
+    this.db.query(`INSERT INTO jobs (id, key, conversation, channel, threadTs, ts, source, user, text, project)
+      VALUES (${nextJobIdSql}, ?, ?, ?, NULL, ?, 'schedule', ?, ?, ?)`).run(key, JSON.stringify([target.team, target.ownerDm, null]),
         target.ownerDm, slackTs(now), target.ownerUser, row.prompt, row.project);
     return { status: "delivered", jobKey: key, reason: null };
   }

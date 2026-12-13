@@ -388,6 +388,6 @@ Codex는 연결할 프로젝트에서 한 번 직접 실행해 로그인과 폴�
 
 이때 `Native session identity could not be verified`로 보류되면 Ein과 Codex의 `CODEX_HOME`, 프로젝트 경로, 현재 전경 프로세스를 확인하세요. 아인은 전경 Codex가 연 `thread-writer-locks/<ID>.lock` 파일을 macOS에서는 `/usr/sbin/lsof`, Linux에서는 `/proc/<PID>/fd`로 확인합니다. ID를 하나로 특정할 수 없거나 현재 대화가 바뀌면 입력을 중단합니다.
 
-Codex 0.174.0은 실제 모델로 네 번 대화하며 창을 닫은 뒤 같은 세션으로 재개하는 동작을 검증했습니다. OMO 5.1.59와 Codex 0.140.0은 로컬 모델 대역으로 재개와 결과 파일 회수를 확인했습니다. 실제 Slack 워크스페이스에서 모델까지 연결하는 왕복은 별도 검증이 필요합니다. [실행기별 검증 범위](components.html#verification)
+Codex 0.174.0은 실제 모델로 네 번 대화하며 창을 닫은 뒤 같은 세션으로 재개하는 동작을 검증했습니다. OMO 5.1.59와 Codex 0.140.0은 로컬 모델 대역으로 재개와 결과 파일 회수를 확인했습니다. 실제 Slack 워크스페이스에서 모델까지 연결하는 왕복은 Claude Code 2.1.346만 시험용 앱으로 확인했고, Codex는 아직 확인하지 못했습니다. [실행기별 검증 범위](components.html#verification) · [에이전트별 실사용 검증](live-verification.md)
 
 `herdr`는 별도의 Apache-2.0 라이선스 프로젝트입니다. [herdr v0.9.5](https://github.com/herdrdev/herdr/tree/v0.9.5) · [라이선스](https://github.com/herdrdev/herdr/blob/v0.9.5/LICENSE)

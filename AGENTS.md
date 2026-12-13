@@ -90,6 +90,7 @@ Ein/
 | `sniffer` CLI | `sniffer/cmd/sniffer/main.go` → `app.Run` | Go 진입점과 하위 명령 분기 |
 | Claude mod hook | `sniffer/adapters/claude-mod/hooks/register.ts` | 샌드박스 규약은 [sniffer/AGENTS.md](sniffer/AGENTS.md) 참고 |
 | 에이전트 프롬프트 원칙 | `docs/AGENT-PRINCIPLES.md` | 수정 시 런타임 시스템 프롬프트에 바로 반영됨 |
+| 실제 에이전트 CLI로 동작 확인 | `docs/live-verification.md` | Claude Code·Codex·`agy` 공통 검증 항목, 절차, 실행 기록 |
 | 릴리스·자가 업데이트 | `scripts/package.sh`, `src/update.ts`, `.github/workflows/release.yml` | 릴리스 워크플로는 `main` 브랜치 전용 |
 
 ## 코드 맵

@@ -19,6 +19,7 @@ type Host = {
 export function panelHarness(name: string, page: string, props: Partial<Host> = {}, modules: Record<string, any> = {}) {
   const pending: Promise<void>[] = [];
   let waitingForCommand = false;
+  let command = Promise.withResolvers<string>();
   const cx = {
     notify() {},
     spawn(task: (cx: Context) => Promise<void>) {
@@ -80,7 +81,7 @@ export function panelHarness(name: string, page: string, props: Partial<Host> = 
     herdr: {
       agents: () => [], spaces: () => [], checking: () => false, theme: () => ({}), props: () => ({}),
       home: () => "/tmp/home", focused: () => null,
-      nextCommand() { waitingForCommand = true; return new Promise(() => {}); },
+      nextCommand() { waitingForCommand = true; return command.promise; },
       ...modules.herdr,
     },
   };
@@ -110,6 +111,10 @@ export function panelHarness(name: string, page: string, props: Partial<Host> = 
   }
   const h = {
     view, mod, cx, commands, launches,
+    broadcast(action: string) {
+      command.resolve(action);
+      command = Promise.withResolvers<string>();
+    },
     render: () => mod[name](view, cx),
     text: () => tree().labels.join("\n"),
     buttons: () => [...tree().nodes.keys()],

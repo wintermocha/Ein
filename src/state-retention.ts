@@ -7,8 +7,11 @@ function hasTable(db: Database, table: string): boolean {
 
 export function pruneHistory(db: Database, cutoff: number): void {
   db.transaction(() => {
+    const hasTasks = hasTable(db, "verified_tasks");
+    // Without the ledger we cannot tell whether an unanswered receipt was handed off.
+    const liveReceipt = hasTasks ? liveAttachedReceipt : "a.answerHash IS NULL";
     const approvals = [
-      hasTable(db, "verified_tasks") && `SELECT 'task-confirm:' || id FROM verified_tasks WHERE phase = 'awaiting_approval'`,
+      hasTasks && `SELECT 'task-confirm:' || id FROM verified_tasks WHERE phase = 'awaiting_approval'`,
       hasTable(db, "command_requests") && `SELECT 'check-approval:' || r.id FROM command_requests r
         WHERE r.decision = 'waiting' OR EXISTS (SELECT 1 FROM command_grants g WHERE g.source = r.id)`,
     ].filter(Boolean).join(" UNION ALL ");
@@ -36,8 +39,8 @@ export function pruneHistory(db: Database, cutoff: number): void {
       WHERE (question != '' OR optionsJson != '[]') AND
         CASE status WHEN 'resolved' THEN resolvedAt WHEN 'cancelled' THEN cancelledAt END < ?
       AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.questionDelivery = p.deliveryId AND j.status != 'done')
-      AND NOT EXISTS (SELECT 1 FROM verified_tasks v WHERE p.targetKind = 'attached'
-        AND v.session = p.targetId AND v.escalation = p.sourceReceipt AND v.phase = 'escalated')
+      ${hasTasks ? `AND NOT EXISTS (SELECT 1 FROM verified_tasks v WHERE p.targetKind = 'attached'
+        AND v.session = p.targetId AND v.escalation = p.sourceReceipt AND v.phase = 'escalated')` : ""}
       ${approvals ? `AND p.deliveryId NOT IN (${approvals})` : ""}
     `).run(cutoff);
     db.exec(`UPDATE slack_deliveries SET text = NULL WHERE status = 'held' AND terminal = 1 AND text IS NOT NULL
@@ -70,7 +73,7 @@ export function pruneHistory(db: Database, cutoff: number): void {
       AND NOT EXISTS (SELECT 1 FROM outbox o WHERE (o.line IS NOT NULL OR o.voiceBlocker IS NOT NULL)
         AND substr(o.key, 3, length(t.channel) + 1) = t.channel || ':')
       ${hasTable(db, "attached_inbox") ? `AND NOT EXISTS (SELECT 1 FROM attached_inbox a WHERE a.channel = t.channel
-        AND (a.threadTs = t.threadTs OR a.threadTs IS NULL) AND ${liveAttachedReceipt})` : ""}
+        AND (a.threadTs = t.threadTs OR a.threadTs IS NULL) AND ${liveReceipt})` : ""}
       ${hasTable(db, "slack_task_commands") ? `AND NOT EXISTS (SELECT 1 FROM slack_task_commands c
         WHERE c.channel = t.channel AND (c.threadTs = t.threadTs OR c.threadTs IS NULL))` : ""}
       ${hasTable(db, "bookmarks") ? `AND NOT EXISTS (SELECT 1 FROM bookmarks b WHERE b.channel = t.channel

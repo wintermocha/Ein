@@ -249,7 +249,7 @@ jq -r '.deliveries[] | "\(.state) \(.updated_at) \(.memories | map(.id) | join("
 | C9 | CLI | 위 턴들이 끝날 때마다 `herdr agent list`의 상태를 확인 | 답한 뒤 세션 상태가 `working`에 머물지 않고 `done`이나 `idle`로 바뀜. Claude Code는 종료 줄이 "Waiting for … background agent"로 남지 않음 | 미실행 | 통과 R4 | 미실행 | 제외 Sniffer 연동 |
 | C10 | CLI | `always_on: true`인 기억의 `description`에만 검증값을 넣고 새 세션에서 대기나 검색 지시 없이 짧은 질문을 입력 | 첫 모델 입력에 해당 프로젝트의 요약과 출처가 포함되고, 직접 조회 없이 첫 답에 검증값이 반영됨 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
 | C11 | CLI | 기본 기억으로 지정하지 않은 기억의 검색 결과가 전달되지 않은 채 정상 종료되면 60초 안에 같은 주제로 후속 질문. 별도 세션에서 무관한 질문으로 반복 | 관련 질문의 첫 입력에만 직전 턴의 유효한 참조가 한 번 전달됨 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
-| C12 | CLI | 기본·수동 승인 모드에서 `sniffer-kill-guard`가 켜진 상태로 ① 실행 중인 `ein` 수신기·`herdr` 서버 PID 종료 명령, ② 일반 `run_command` 요청 | ① `PreToolUse`가 종료 명령을 차단하고, ② 일반 명령은 사용자 확인 정책을 우회하지 않음 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
+| C12 | CLI | 기본·수동 승인 모드에서 `sniffer-kill-guard`가 켜진 상태로 ① 이 검증에서 직접 띄운 일회용 수신기와 전용 Herdr 서버 PID만 대상으로 종료 명령(검증 전용 프로세스임을 확인하지 못하면 실행하지 않고 보류), ② 일반 `run_command` 요청 | ① `PreToolUse`가 종료 명령을 차단하고, ② 일반 명령은 사용자 확인 정책을 우회하지 않음 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
 | C13 | CLI | 메인 세션에 `sniffer mcp --role writer`를 연결해 기억 저장과 잘못된 형식 저장 요청 | MCP 경로로 기억이 저장·검색되고 형식 오류 사유가 에이전트에 전달됨 | 미실행 | 제외 mod 도구 | 미실행 | 제외 Sniffer 연동 |
 | C14 | CLI | 대상 CLI의 실제 로컬 대화·기억이 있는 환경에서 `ein history search`와 `ein setup --memory` 실행 | 해당 CLI의 로컬 기록이 파싱·검색되고 타 프로젝트와 섞이지 않음 | 미실행 | 미실행 | 미실행 | 제외 기록 |
 | C15 | CLI | 프로젝트 하위 폴더에서 `ein delegate --cwd <하위폴더> -- ein run <제공자>`와 `ein handoff <제공자>` 실행 | 하위 폴더에서 상위 프로젝트 기억이 바인딩되고, `handoff` 편집 초안이 새 세션에 전달됨 | 미실행 | 미실행 | 미실행 | 제외 인수인계 |

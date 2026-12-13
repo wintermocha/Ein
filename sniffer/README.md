@@ -43,6 +43,7 @@ ein memory read --id search-index-owner
 같은 프로젝트의 하위 폴더에서 실행해도 동일한 기억을 찾습니다. `memory read`는 기본적으로 본문과 현재 `revision`을 JSON으로 출력하며, Markdown 원문이 필요할 때는 `--format markdown` 옵션을 붙입니다.
 
 - 기존 기억을 고칠 때는 `memory read`로 확인한 `revision`을 `--if-revision`에 넣고 새 `--request-id`를 지정하세요.
+- 세션 첫 판단에 필요한 기억은 frontmatter에 `always_on: true`를 넣어 저장하세요. 생략하거나 `false`로 저장한 기억은 일반 검색으로 찾습니다. 기본 기억에도 범위·만료·중복·출력 상한이 적용됩니다. [기억 문서 형식](docs/STORAGE.md#3-기억-문서-형식)
 - 같은 저장 작업을 네트워크나 프로세스 중단으로 다시 시도할 때는 처음 썼던 `--request-id`를 그대로 넘겨야 중복 저장을 막습니다.
 
 ### 프로젝트와 폴더를 연결하는 규칙
@@ -97,6 +98,8 @@ ein delegate --cwd services/indexer -- ein run codex
 | Antigravity CLI | `ein run agy` | hook으로 주 세션과 연결합니다. `agy`에서 스트리밍 대화와 전용 reader MCP를 사용할 수 있어야 합니다. |
 
 새 작업 세션은 Ein 설정의 `models.claude`, `models.codex`, `models.agy` 값을 읽습니다. 기본값은 각각 `claude-opus-5-5`, `gpt-6.2-astra`, `gemini-4-carbon`이며, `ein delegate -- ein run codex`로 위임할 때도 같은 설정을 씁니다. 특정 실행만 모델을 바꾸려면 `ein run claude -- --model sonnet`처럼 넘기세요. 기억 검색 에이전트가 쓰는 모델은 [제품별 연결 설정](docs/INTEGRATIONS.md#1-제품별로-다른-연결부)에 정해져 있습니다.
+
+기본 기억은 세션 시작 시 로컬에서 준비해 첫 모델 판단 전에 전달합니다. 추가 검색은 백그라운드에서 진행하고 주 세션은 기본 설정에서 그 결과를 기다리지 않습니다. [제품별 주입 시점](docs/INTEGRATIONS.md) · [회상 설정](docs/OPERATIONS.md)
 
 `sniffer doctor --host codex`를 실행하면 해당 CLI가 로컬에서 필요한 기능을 지원하는지 점검합니다(`claude`, `agy`도 동일). 로그인 상태, 모델 사용 권한, 실제 회상 결과는 각 제품 세션 안에서 확인하세요.
 

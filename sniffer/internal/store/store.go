@@ -263,15 +263,19 @@ func (s *Store) ensureRepo(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) Snapshot(ctx context.Context) (snap model.Snapshot, err error) {
+func (s *Store) Head(ctx context.Context) (string, error) {
 	if err := s.ensureRepo(ctx); err != nil {
-		return snap, err
+		return "", err
 	}
 	head, err := s.git(ctx, nil, nil, "rev-parse", "--verify", "HEAD")
+	return strings.TrimSpace(string(head)), err
+}
+
+func (s *Store) Snapshot(ctx context.Context) (snap model.Snapshot, err error) {
+	snap.Commit, err = s.Head(ctx)
 	if err != nil {
 		return snap, err
 	}
-	snap.Commit = strings.TrimSpace(string(head))
 	listing, err := s.git(ctx, nil, nil, "ls-tree", "-r", "-z", snap.Commit)
 	if err != nil {
 		return snap, err

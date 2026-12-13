@@ -44,26 +44,26 @@ func TestCodexHandoffNoticeShowsOncePerConversationAtStop(t *testing.T) {
 		v.Name, v.Cancel = "Stop", true
 		return v
 	}
-	handleOK(t, f.e, usage("small", 1_000))
-	if out := handleOK(t, f.e, stop("stop-small")); out.Notice != "" {
+	handleHookOK(t, f.e, usage("small", 1_000))
+	if out := handleHookOK(t, f.e, stop("stop-small")); out.Notice != "" {
 		t.Fatalf("below threshold: %q", out.Notice)
 	}
-	if out := handleOK(t, f.e, usage("large", 250_000)); out.Notice != "" || out.Status != "observed" {
+	if out := handleHookOK(t, f.e, usage("large", 250_000)); out.Notice != "" || out.Status != "observed" {
 		t.Fatalf("model request must only observe: %+v", out)
 	}
-	if out := handleOK(t, f.e, stop("stop-large")); !strings.Contains(out.Notice, "ein handoff") {
+	if out := handleHookOK(t, f.e, stop("stop-large")); !strings.Contains(out.Notice, "ein handoff") {
 		t.Fatalf("crossed threshold without notice: %+v", out)
 	}
-	handleOK(t, f.e, usage("larger", 300_000))
-	if out := handleOK(t, f.e, stop("stop-again")); out.Notice != "" {
+	handleHookOK(t, f.e, usage("larger", 300_000))
+	if out := handleHookOK(t, f.e, stop("stop-again")); out.Notice != "" {
 		t.Fatalf("repeated notice in one session: %q", out.Notice)
 	}
 	other := usage("other", 250_000)
 	other.ConversationID = "another-session"
-	handleOK(t, f.e, other)
+	handleHookOK(t, f.e, other)
 	otherStop := stop("other-stop")
 	otherStop.ConversationID = "another-session"
-	if out := handleOK(t, f.e, otherStop); out.Notice == "" {
+	if out := handleHookOK(t, f.e, otherStop); out.Notice == "" {
 		t.Fatal("a different session must get its own notice")
 	}
 }
@@ -73,10 +73,10 @@ func TestCodexHandoffNoticeDisabled(t *testing.T) {
 	f.e.Handoff.Enabled = false
 	v := f.event("usage", "")
 	v.Name, v.ContextTokens = "PostModelRequest", 1<<40
-	handleOK(t, f.e, v)
+	handleHookOK(t, f.e, v)
 	stop := f.event("stop", "")
 	stop.Name, stop.Cancel = "Stop", true
-	if out := handleOK(t, f.e, stop); out.Notice != "" {
+	if out := handleHookOK(t, f.e, stop); out.Notice != "" {
 		t.Fatalf("disabled config showed %q", out.Notice)
 	}
 }
@@ -93,19 +93,19 @@ func TestCodexHandoffNoticeIgnoresSamplesFromEarlierTurnsAndBeforeCompaction(t *
 		v.Name, v.TurnID, v.Cancel = "Stop", turn, true
 		return v
 	}
-	handleOK(t, f.e, usage("large-1", "turn-1", 250_000))
-	if out := handleOK(t, f.e, stop("stop-2", "turn-2")); out.Notice != "" {
+	handleHookOK(t, f.e, usage("large-1", "turn-1", 250_000))
+	if out := handleHookOK(t, f.e, stop("stop-2", "turn-2")); out.Notice != "" {
 		t.Fatalf("an earlier turn's sample showed a notice: %q", out.Notice)
 	}
-	handleOK(t, f.e, usage("large-3", "turn-3", 250_000))
+	handleHookOK(t, f.e, usage("large-3", "turn-3", 250_000))
 	compact := f.event("compact", "")
 	compact.Name, compact.TurnID, compact.EpochReset = "PreCompact", "turn-3", true
-	handleOK(t, f.e, compact)
-	if out := handleOK(t, f.e, stop("stop-3", "turn-3")); out.Notice != "" {
+	handleHookOK(t, f.e, compact)
+	if out := handleHookOK(t, f.e, stop("stop-3", "turn-3")); out.Notice != "" {
 		t.Fatalf("a sample from before compaction showed a notice: %q", out.Notice)
 	}
-	handleOK(t, f.e, usage("large-4", "turn-4", 250_000))
-	if out := handleOK(t, f.e, stop("stop-4", "turn-4")); !strings.Contains(out.Notice, "ein handoff") {
+	handleHookOK(t, f.e, usage("large-4", "turn-4", 250_000))
+	if out := handleHookOK(t, f.e, stop("stop-4", "turn-4")); !strings.Contains(out.Notice, "ein handoff") {
 		t.Fatalf("the once-per-session notice was spent without being shown: %+v", out)
 	}
 }

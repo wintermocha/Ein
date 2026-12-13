@@ -28,6 +28,9 @@ import (
 
 const maxStateBytes = 64 << 20
 
+// MaxCandidates bounds a single ledger lookup or delivery.
+const MaxCandidates = 1000
+
 var (
 	ErrStaleEpoch = errors.New("context epoch changed; discard the stale delivery")
 	ErrCorrupt    = errors.New("delivery ledger is invalid; automatic delivery stopped")
@@ -218,7 +221,7 @@ func validateState(s state, key string) error {
 		}
 	}
 	for id, r := range s.Deliveries {
-		if id != r.ID || len(id) != 34 || !strings.HasPrefix(id, "d-") || !validToken(r.Owner, 256) || !hexDigest(r.Event) || r.Epoch < 0 || r.Epoch > s.Epoch || len(r.Memories) == 0 || len(r.Memories) > 1000 {
+		if id != r.ID || len(id) != 34 || !strings.HasPrefix(id, "d-") || !validToken(r.Owner, 256) || !hexDigest(r.Event) || r.Epoch < 0 || r.Epoch > s.Epoch || len(r.Memories) == 0 || len(r.Memories) > MaxCandidates {
 			return ErrCorrupt
 		}
 		if _, err := hex.DecodeString(id[2:]); err != nil {
@@ -344,7 +347,7 @@ func (l *Ledger) write(ctx context.Context, key string, s state) error {
 }
 
 func candidates(memories []model.Memory) ([]model.Memory, []receipt, error) {
-	if len(memories) > 1000 {
+	if len(memories) > MaxCandidates {
 		return nil, nil, errors.New("too many memories in one delivery request")
 	}
 	unique := []model.Memory{}

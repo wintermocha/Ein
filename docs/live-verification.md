@@ -197,6 +197,17 @@ Claude Code에서 `/ein-setup`을 입력하면 에이전트가 `ein setup --stat
 | HOME-03 | Desktop | 두 프로젝트에서 식별어를 포함한 요청 후 A에서 요청 검색 | A의 로컬 기록만 노출. 해당 제공자의 요청이 검색됨 | 미실행 | 미실행 | 미실행 | 제외 기록 |
 | HOME-04 | Desktop | 인수인계로 열린 터미널에서 받을 에이전트를 선택하고 취소, 수정 후 전송 순으로 검사 | 취소하면 전달 없음. 전송하면 확인한 요약만 같은 프로젝트의 새 세션에 도착 | 미실행 | 미실행 | 미실행 | 제외 인수인계 |
 
+### Codex 프로필 확인
+
+Codex를 실행할 셸마다 [공통 환경](#격리-설치)을 설정한 뒤 아래 검사를 실행합니다. `printenv`로 자식 프로세스가 실제로 받는 경로를 확인합니다. `확인 완료`가 출력되지 않으면 실행을 멈추고 `V` 경로와 환경 변수 내보내기, B3의 훅 등록을 확인하세요.
+
+```sh
+test "$(printenv CODEX_HOME)" = "${V:?}/home/codex" &&
+  test -f "$V/home/codex/hooks.json" &&
+  test "$(command -v ein)" = "$V/ein-home/bin/ein" &&
+  printf '확인 완료\n'
+```
+
 ## 4. 기억
 
 C2부터는 실제 모델을 씁니다. 프로젝트 폴더에서 `ein run <에이전트>`로 새 세션을 열고, 기억을 조회하라는 말 없이 위의 프롬프트만 입력합니다. C9까지 보려면 세션을 herdr pane에서 엽니다.
@@ -308,7 +319,7 @@ for i in 1 2 3 4; do openssl rand -hex 6; done > lines.txt
 ein project connect --id verify-alpha --runner claude --yes  # 대상에 따라 codex 또는 omo
 ```
 
-CLI 검증은 일반 터미널 두 개에서 [공통 환경](#격리-설치)을 각각 설정합니다. 서버 셸에서 `herdr --session ein server`, 수신기 셸에서 `ein orchestrate`를 실행합니다. 특히 수신기 셸의 `CODEX_HOME`이 `$V/home/codex`인지 확인하세요.
+CLI 검증은 일반 터미널 두 개에서 [공통 환경](#격리-설치)을 각각 설정합니다. Codex를 쓸 때는 두 셸에서 [프로필 확인](#codex-프로필-확인)을 마칩니다. 수신기가 작업 pane에 `CODEX_HOME`을 전달하므로 서버 셸에서만 설정하면 실제 사용자 프로필을 쓸 수 있습니다. 준비가 끝나면 서버 셸에서 `herdr --session ein server`, 수신기 셸에서 `ein orchestrate`를 실행합니다.
 
 서버를 에이전트 pane에서 띄우면 `HERDR_AGENT` 같은 변수를 물려받아 실행기 종류를 잘못 인식하므로 일반 터미널에서 띄웁니다. `ein setup`으로 만든 설정은 작업 탭을 `Ein-<앱 ID>` 워크스페이스에 열고, `herdr session attach ein`으로 볼 수 있습니다. Claude Code는 처음 여는 폴더에서 신뢰 확인 창을 띄우고 herdr가 이 상태를 `blocked`로 보고합니다. 4절을 건너뛰었다면 `alpha` 폴더를 대상 CLI로 한 번 열어 신뢰를 승인해 둡니다(Codex도 같습니다). 요청은 모두 같은 DM에 `project:verify-alpha`를 붙여 보냅니다.
 
@@ -329,11 +340,15 @@ CLI 검증은 일반 터미널 두 개에서 [공통 환경](#격리-설치)을 
 
 E4에서 Codex는 Herdr가 세션 ID를 보고하지 않아도 로컬 세션 인덱스와 전경 Codex가 연 세션 잠금 파일로 ID를 확인합니다. 보류되면 [실행기 변경과 검증 범위](slack-cli.md#실행기-변경과-검증-범위)의 확인 순서를 따릅니다. 보류된 작업을 정리하는 방법은 [작업 세션과 Slack 답변 연결](slack-cli.md#작업-세션과-slack-답변-연결)에 있습니다.
 
-E6과 E7은 서버 `ein`을 멈추고, 멈추면 그 서버의 pane에서 실행 중이던 프로세스도 끝납니다. 준비 단계에서 꺼져 있는 것을 확인하고 이 검증이 직접 띄운 서버만 멈춥니다. 멈추기 직전에는 `herdr --session ein agent list`로 실행 중인 에이전트가 이 검증의 작업 세션뿐인지 다시 확인하고, 다른 세션이 보이면 멈추지 않습니다. Ein이 서버를 직접 띄우는 곳은 설정의 소유자 확정 단계뿐이고(`/ein-setup` 스킬도 이 명령을 씁니다), 설정 파일이 이미 있으면 이 단계가 실행되지 않습니다. E6의 절차는 그대로 실행해 본 적이 없습니다. 지금까지는 설정이 쓰는 서버 시작 함수를 에이전트 셸에서 직접 실행해 확인했습니다.
+E6과 E7은 시험 전용 계정이나 머신에서만 실행합니다. 서버를 멈추면 모든 pane의 프로세스도 끝납니다. 시작 전에 꺼져 있었고 이번 검증이 직접 띄운 서버만 대상으로 합니다. 멈추기 직전에 `herdr --session ein agent list`와 `herdr --session ein pane list`를 모두 확인하세요. 에이전트 목록에는 일반 셸이 보이지 않습니다. 다른 작업이 있거나 서버 소유가 불분명하면 중지하지 말고 보류합니다.
+
+E6에서는 기존 `ein orchestrate`를 먼저 종료합니다. D1의 `ein setup --slack`은 서버를 띄우지 않으며, 설정 파일이 남아 있으면 `ein setup`이 소유자 확정 단계를 건너뜁니다. 시험 설정 파일을 옮긴 뒤 별도 에이전트 셸에 [공통 환경](#격리-설치)을 설정하고 `ein setup --confirm <사용자 ID>`로 소유자를 확정합니다. Desktop의 **TUI 서버 준비**도 서버를 띄울 수 있으므로 E6 중에는 누르지 않습니다. 새 설정에 수신 기록 경로와 프로젝트를 다시 지정하고 수신기 셸에서 `ein orchestrate`를 재시작합니다. 지금까지는 서버 시작 함수만 에이전트 셸에서 직접 확인했습니다.
 
 ## 7. 작업 위임
 
-- **작업**의 위임 실행기와 **Slack 자동 배정**의 `runner`는 각각 확인합니다. 두 경로는 Codex·Claude·OMO를 지원합니다. CLI에서는 위임할 프로젝트 폴더에서 다음 명령을 실행합니다. Slack 설정 없이도 확인할 수 있습니다.
+**작업**의 위임 실행기와 **Slack 자동 배정**의 `runner`는 각각 확인합니다. 두 경로는 Codex·Claude·OMO를 지원합니다. Slack 설정 없이도 위임을 확인할 수 있습니다.
+
+CLI에서는 `ein task`를 실행할 터미널에 [공통 환경](#격리-설치)을 설정합니다. Codex의 F1과 F2는 이 터미널의 `CODEX_HOME`을 상속하므로 [프로필 확인](#codex-프로필-확인)을 마친 뒤 진행하세요. Desktop에서는 같은 환경에서 앱을 시작해야 합니다.
 
 ```sh
 cd "$V/projects/alpha"
@@ -348,7 +363,11 @@ ein orchestration enable claude      # 대상에 따라 codex 또는 omo
 | TASK-02 | Desktop | 유효한 모델을 지정하고 워크트리를 켜서 시험 파일 변경 위임. 잘못된 옵션으로 재시도(F2) | 별도 워크트리에만 변경. 유효하지 않은 입력 차단. 추론 강도 입력은 Codex에만 표시 | 미실행 | 미실행 | 제외 위임 | 미실행 |
 | TASK-03 | Desktop | A에서 위임한 뒤 같은 패널에서 다른 화면으로 이동하고 B로 전환. 작업 종료 후 A로 복귀 | 중복 실행이 차단되고 B에 A의 결과가 보이지 않음. 9분 제한 등 완료 불명 시 변경 내역부터 확인 | 미실행 | 미실행 | 제외 위임 | 미실행 |
 
-끝나면 `ein orchestration disable`로 위임을 끕니다. F2와 TASK-02는 커밋하지 않은 변경을 남기므로 일반 `git worktree remove`로는 정리할 수 없습니다. `git worktree list`와 `git -C "<출력된 경로>" diff`, `git -C "<출력된 경로>" status --short`로 대상과 변경을 확인하세요. 작업이 종료됐고 버려도 되는 시험 변경뿐일 때만 부모 프로젝트에서 `ein task clean <작업 ID> --force`로 해당 작업 하나를 정리합니다. 확인이 어려우면 보존합니다. [정리 조건](task-verification/README.md)
+끝나면 `ein orchestration disable`로 위임을 끕니다. F2와 TASK-02에 커밋하지 않은 변경이 있으면 일반 `git worktree remove`가 실패합니다. 다음 순서로 정리하세요.
+
+1. 부모 프로젝트에서 `git worktree list`로 작업 출력의 경로를 찾습니다. 경로 마지막의 UUID가 `codex/ein-task-<UUID>` 브랜치의 UUID와 같은지 확인합니다.
+2. `git -C "<출력된 경로>" status --short`, `git -C "<출력된 경로>" diff`, `git -C "<출력된 경로>" diff --cached`로 변경을 살펴보고 추적하지 않는 파일도 확인합니다.
+3. 작업이 종료됐고 버려도 되는 시험 변경뿐일 때만 부모 프로젝트에서 `ein task clean <UUID> --force`로 해당 작업 하나를 정리합니다. 브랜치와 커밋은 남지만 커밋하지 않은 파일은 복구할 수 없습니다. 확인이 어려우면 보존합니다. [정리 조건](task-verification/README.md)
 
 ## 음성 입력
 

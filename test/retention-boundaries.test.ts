@@ -109,8 +109,9 @@ test("legacy cancellations receive one full retention window while known resolut
   expect(questions()).toEqual(["", "", "open"]);
 });
 
-test("cancelled review keeps its question until the owning session rebinds it", () => {
-  const { state, db, jobs, inbox } = attachedReceiver();
+function reviewQuestion() {
+  const fixture = attachedReceiver();
+  const { state, inbox } = fixture;
   state.consume(mention, policy);
   const original = inbox.claim(false);
   if (!original) throw new Error("Missing original");
@@ -119,6 +120,28 @@ test("cancelled review keeps its question until the owning session rebinds it", 
   const review = inbox.claim(false);
   if (!review) throw new Error("Missing review");
   inbox.ask(review.receipt, "Proceed?", { mode: "yesno" }, dm.user);
+  return fixture;
+}
+
+test.each(["cancelled", "resolved"])("a %s review question alone cannot keep an expired thread live", status => {
+  const { state, db, jobs, inbox } = reviewQuestion();
+  const id = claim(state);
+  jobs.settleDelivery(id, { kind: "sent", ts: "11.0" });
+  state.choices?.catchUpOwnedPrompts();
+  state.pruneHistory(expired);
+  expect(inbox.ownsThread(mention.channel, mention.ts)).toBe(true);
+  expect(state.threads()).toEqual([{ channel: mention.channel, threadTs: mention.ts }]);
+
+  // Keep the original escalation receipt in place to isolate ownership by the prompt itself.
+  if (status === "cancelled") cancelChoicePrompt(db, id);
+  else db.query("UPDATE slack_choice_prompts SET status = 'resolved', resolvedAt = 1 WHERE deliveryId = ?").run(id);
+  expect(inbox.ownsThread(mention.channel, mention.ts)).toBe(false);
+  state.pruneHistory(expired);
+  expect(state.threads()).toEqual([]);
+});
+
+test("cancelled review keeps its question until the owning session rebinds it", () => {
+  const { state, db, jobs, inbox } = reviewQuestion();
   jobs.settleDelivery(claim(state), { kind: "held", reason: "missing_scope", rejected: true });
   state.pruneHistory(expired);
   expect(inbox.claim(false)?.text).toContain("Proceed?");

@@ -29,7 +29,8 @@ export const liveAttachedReceipt = `a.answerHash IS NULL AND NOT EXISTS (
   SELECT 1 FROM verified_tasks v LEFT JOIN attached_inbox review ON review.receipt = v.escalation
   WHERE v.receipt = a.receipt AND v.session = a.session AND (v.phase IN ('approved','cancelled')
     OR (v.phase = 'escalated' AND review.answerHash IS NOT NULL AND NOT EXISTS (
-      SELECT 1 FROM slack_choice_prompts p WHERE p.sourceReceipt = v.escalation))))`;
+      SELECT 1 FROM slack_choice_prompts p WHERE p.sourceReceipt = v.escalation
+        AND p.targetKind = 'attached' AND p.targetId = v.session AND p.status IN ('queued','pending','held')))))`;
 
 export class AttachedInbox {
   readonly tasks: VerificationStore;

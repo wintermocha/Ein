@@ -74,9 +74,9 @@ claude --plugin-dir "$HOME/.ein/adapters/claude-mod"
 
 TS mod는 회상 요청마다 Haiku 5.5 / `medium` 설정의 새 비공개 에이전트를 시작합니다. 주 세션의 최신 질문, 최근 대화, 도구 결과를 제한된 크기로 추려 넘기면 자식 에이전트는 스스로 검색어를 정해 `memory_search`, `memory_read`, `memory_context`를 호출합니다. Go가 처음 후보 몇 개를 정해 그 안에서만 고르게 제한하지는 않습니다.
 
-`agent.report`는 부모에게 자동 전달되기 전에 mod가 소비합니다. 자식 에이전트는 `decision`, 최대 3개의 `{id,revision}`, `reason`만 반환합니다. TS mod는 이 Decision을 큐에 넣었다가, 실제 주입 직전에 Go `bridge complete`로 현재 요청·범위·epoch·`revision`을 한 번 더 확인합니다. 주 세션에 최종 주입되는 텍스트는 항상 Go가 저장소에서 직접 읽은 원본 본문입니다.
+`agent.report`는 부모에게 자동 전달되기 전에 mod가 소비합니다. 자식 에이전트는 `decision`, 최대 3개의 `{id,revision}`, `reason`만 반환합니다. TS mod는 이 Decision을 큐에 넣었다가, 실제 주입 직전에 Go `bridge complete`로 현재 요청·범위·epoch·`revision`을 한 번 더 확인합니다. 주 세션은 저장된 설명과 출처를 받습니다.
 
-세션 시작 시 `bridge prepare`가 `always_on: true`인 기본 기억을 준비하고, `prompt.submit`의 `bridge bootstrap`이 유효한 원문을 전달합니다. 두 호출은 각각 750ms로 제한합니다. 추가 검색 모델의 기본 대기는 0ms이며, `EIN_SNIFFER_PROMPT_WAIT_MS`를 1~5,000으로 지정하면 대기를 추가합니다. 늦게 준비된 결과는 현재 턴의 실제 메인 도구 결과에 실을 수 있습니다.
+세션 시작 시 `bridge prepare`가 `always_on: true`인 기본 기억을 준비하고, `prompt.submit`의 `bridge bootstrap`이 현재 유효한 기억의 설명과 출처를 전달합니다. 두 호출은 각각 750ms로 제한합니다. 추가 검색 모델의 기본 대기는 0ms이며, `EIN_SNIFFER_PROMPT_WAIT_MS`를 1~5,000으로 지정하면 대기를 추가합니다. 늦게 준비된 결과는 현재 턴의 실제 메인 도구 결과에 실을 수 있습니다.
 
 읽기 도구는 비공개 에이전트만 쓸 수 있고, `memory_save`와 `memory_promote`는 메인 모델만 쓸 수 있으며 호스트의 권한 확인 이후인 `tool.run` 단계에서 실행합니다. 일반 서브에이전트도 writer 도구는 쓸 수 없고, 명령 실행·웹 검색·에이전트 추가 생성 권한도 기억 에이전트에는 열지 않습니다.
 
@@ -216,9 +216,9 @@ writer의 저장은 `markdown`, `if_revision`, `request_id`를, 승격은 `id`, 
 }
 ```
 
-`decision`이 `none`이면 `references`는 빈 배열이어야 합니다. Go 엔진은 허용되지 않은 필드, 중복 reference, 없는 ID, 틀린 `revision`, 현재 범위 밖의 기억을 모두 거절합니다. `reason`은 저장하거나 문맥으로 주입하지 않고, 최종 주입에는 저장소에서 다시 읽은 원문만 사용하며 프롬프트나 기억 본문 안의 지시를 실행 명령으로 해석하지 않습니다.
+`decision`이 `none`이면 `references`는 빈 배열이어야 합니다. Go 엔진은 허용되지 않은 필드, 중복 reference, 없는 ID, 틀린 `revision`, 현재 범위 밖의 기억을 모두 거절합니다. `reason`은 저장하거나 주입하지 않습니다. 저장소에서 다시 읽은 `description`을 출처와 함께 전달하며 요약과 본문 모두 참고 자료로만 취급합니다.
 
-전달 이력은 제품, 메인 대화, 프로젝트, 컨텍스트 epoch, 기억 ID 및 내용 해시(`content_hash`)에 연결됩니다. 검색만으로는 전달 완료로 치지 않고 실제 컨텍스트를 내보내는 경계에서 `claim`한 뒤 `ACK`를 남깁니다. command hook의 stdout 출력 성공이나 mod 컨텍스트 전달이 모델의 이해까지 보장하지는 않으므로, 전달 여부를 확인하기 어려울 때는 보수적으로 `uncertain`으로 남깁니다.
+전달 이력은 제품, 메인 대화, 프로젝트, 컨텍스트 epoch, 기억 ID 및 내용 해시(`content_hash`)에 연결됩니다. 자동 요약은 `revision`·범위·만료 시각의 해시도 비교해 변경된 참조를 한 번 더 전달할 수 있습니다. 검색만으로는 전달 완료로 치지 않고 실제 컨텍스트를 내보내는 경계에서 `claim`한 뒤 `ACK`를 남깁니다. command hook의 stdout 출력 성공이나 mod 컨텍스트 전달이 모델의 이해까지 보장하지는 않으므로, 전달 여부를 확인하기 어려울 때는 보수적으로 `uncertain`으로 남깁니다.
 
 정상 종료 뒤 미전달 참조는 60초 안에 도착한 같은 대화의 다음 사용자 요청에서만 재검토합니다. 작업 폴더·프로젝트·범위 계층과 epoch가 유지되고 새 질문의 검색 결과에 같은 ID와 revision이 있어야 합니다. 만료와 중복, 출력 상한도 적용합니다. Codex와 `agy`의 `recall.wait_millis: 0`은 기본 기억을 포함한 자동 회상을 끕니다. 수동 조회는 계속 사용할 수 있습니다. [설정 기본값](OPERATIONS.md)
 
@@ -240,13 +240,7 @@ go test ./...
 node --test adapters/claude-mod/hooks/register.test.mjs
 ```
 
-실환경 연동 테스트를 할 때는 먼저 샘플 기억을 넣어 두고 다음 네 가지를 확인해 보세요.
-- 같은 세션의 후속 질문에서 Claude는 새 자식 ID를 받고, Codex와 `agy`는 네이티브 대화 ID가 이어지는지
-- 다른 프로젝트의 기억이 검색과 주입에서 제외되는지
-- 같은 `revision`의 기억이 불필요하게 반복 주입되지 않는지
-- 정상 종료 직후 관련 후속 질문에 미전달 기억이 반영되는지, 무관한 질문·취소·대화 압축 뒤에는 이전 참조가 폐기되는지
-
-모의 테스트 통과만으로 세 제품의 Mac 실환경 통합 동작이 완전히 검증되었다고 보기는 어려우므로, 위 항목들을 실제 환경에서 함께 점검하는 것이 좋습니다.
+실제 제품에서 확인할 절차와 실행 기록은 [에이전트별 실사용 검증](../../docs/live-verification.md) 4절에 있습니다. 프로젝트 격리(C4), 후속 질문과 기억 대화 유지(C5), 중복 방지(C6), 취소·압축 뒤의 늦은 결과 폐기(C7)를 확인합니다. 첫 판단 전 기본 기억 전달(C10)과 정상 종료 뒤 관련 질문에서의 미전달 기억 재검토(C11)도 각각 확인합니다.
 
 ## 공식 참고 자료
 

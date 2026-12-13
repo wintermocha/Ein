@@ -119,7 +119,7 @@ Usage: sniffer [--home DIRECTORY] COMMAND
   memory audit [--scope SCOPE] [--project app | --global]
   memory lessons list [--project app]
   memory lessons save --id ID --input lesson.md --request-id ID [--project app]
-  memory read --id MEMORY_ID [--format json|markdown] [--project app]
+  memory read --id MEMORY_ID [--if-revision BLOB] [--format json|markdown] [--project app]
   memory save --input memory.md --if-revision new|BLOB --request-id ID [--project app | --global]
   memory promote --id ID --to group:work --if-revision BLOB --request-id ID --dry-run|--apply
   memory recover --request-id ID | --list
@@ -209,6 +209,13 @@ func (a app) memory(args []string) error {
 		f := a.flags("memory " + args[0])
 		project := f.String("project", "", "registered project ID")
 		var global, expired bool
+		var revision string
+		if args[0] == "read" {
+			f.Func("if-revision", "현재 유효한 원본의 Git blob 버전이 일치할 때만 조회", func(value string) error {
+				revision = value
+				return required("--if-revision", value)
+			})
+		}
 		if args[0] == "list" {
 			f.BoolVar(&global, "global", false, "list only global memory")
 			f.BoolVar(&expired, "expired", false, "만료된 기억만 표시")
@@ -260,7 +267,12 @@ func (a app) memory(args []string) error {
 			if err = required("--id", *id); err != nil {
 				return err
 			}
-			m, err := search.Read(snap, pid, *id)
+			var m model.Memory
+			if revision != "" {
+				m, err = search.ReadReference(snap, pid, *id, revision, time.Now())
+			} else {
+				m, err = search.Read(snap, pid, *id)
+			}
 			if err != nil {
 				return err
 			}

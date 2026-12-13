@@ -370,6 +370,20 @@ async function suggestHandoff($: EngineInterface, s: State): Promise<void> {
   $.ui.log(response.notice);
 }
 
+function promptQuery(prompt: string): string {
+  if (!prompt.startsWith("EIN_TURN ")) return prompt;
+  const line = prompt.slice(prompt.lastIndexOf("\n") + 1);
+  const frame = /^(EIN_INPUT|EIN_RECALL_QUERY) (.+)$/.exec(line);
+  if (!frame) return prompt;
+  try {
+    const value: unknown = JSON.parse(frame[2]!);
+    if (typeof value !== "string") return prompt;
+    if (frame[1] === "EIN_RECALL_QUERY") return value || prompt;
+    const input: unknown = JSON.parse(value);
+    return record(input) && typeof input.text === "string" && input.text ? input.text : prompt;
+  } catch { return prompt; }
+}
+
 function newRun(s: State, query: string, binding: Binding, ownerTurn = ""): Run {
   const run = { binding, query: clip(query, 8192), generation: ++s.generation, ownerTurn };
   s.current = run; s.pending = undefined;
@@ -428,7 +442,8 @@ export function register(on: On) {
       const previous = s.current;
       if (s.agent?.busy) s.agent.retired = true;
       s.observations = []; s.dirty = false;
-      const run = newRun(s, e.text, { host: "claude", conversation_id: session, cwd, event_id: `prompt-${s.instance}-${++s.sequence}` });
+      const run = newRun(s, promptQuery(e.text),
+        { host: "claude", conversation_id: session, cwd, event_id: `prompt-${s.instance}-${++s.sequence}` });
       observedRun = run;
       void serial(s, async () => { await wake($, s, run, previous); }).catch(() => {});
       // Only a bounded opportunity to attach a fast report. Slower results wait

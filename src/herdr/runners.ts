@@ -13,7 +13,7 @@ import { findCodexSession, liveCodexSession } from "./herdr-codex-index";
 import { ensurePrivateDirectory } from "../private-directory";
 import { snifferPaneEnvironment } from "../memory/sniffer";
 import type { ProjectMemoryEnvironment } from "../orchestrator/turn-contract";
-import { standalone } from "../cli-invocation";
+import { agentEinCommand, standalone } from "../cli-invocation";
 import { foregroundAgent, processGroup } from "./foreground-agent";
 
 export interface SessionRef {
@@ -57,6 +57,8 @@ const snapshot = z.object({
 });
 const digest = (input: string) => createHash("sha256").update(input).digest("hex");
 const quote = (arg: string) => "'" + arg.replaceAll("'", "'\\''") + "'";
+const ready = (live: z.infer<typeof agent>) =>
+  ["idle", "done"].includes(live.agent_status) && live.interactive_ready !== false && !live.launch_pending;
 const legacySessionId = /^hogu-[0-9a-f]{32}$/u;
 function missingSocket(error: unknown): boolean {
   return error instanceof Error && "code" in error &&
@@ -250,11 +252,53 @@ export class HerdrRunner {
     }
   }
 
-  private async builtIn(ref: SessionRef, label: string, start: boolean, signal: AbortSignal, captureOnly = false) {
+  private async launchProject(ref: SessionRef, label: string, native: string[], project: ProjectMemoryEnvironment,
+    signal: AbortSignal, recovering: boolean) {
+    const paneId = ref.paneId;
+    if (!paneId) throw new RunnerError("Missing project pane.");
+    const namespace = this.namespaceFor(ref.id);
+    const env = { ...snifferPaneEnvironment(project), ...(ref.runner === "codex" && { CODEX_HOME: this.codexHome }) };
+    const argv = ["run", ref.runner, "--", ...native];
+    // Herdr's agent start only accepts the canonical executable. Keep the shell
+    // so the launcher's process group remains distinct from the shell's.
+    const command = [agentEinCommand(env), ...argv.map(quote)].join(" ");
+    if (/[\x00-\x1f\x7f]/.test(command)) throw new RunnerError("Invalid terminal launch argument.");
+    const pending = join(this.stateDir, label + ".launch");
+    const receipt = digest(JSON.stringify([paneId, ref.cwd, command]));
+    if (recovering) {
+      if (!this.matchesReceipt(pending, receipt)) throw new RunnerError("Cannot verify the pending project launch.");
+    } else {
+      if (!await this.atShell(ref, paneId, signal))
+        throw new RunnerError("Project launch requires an idle shell in the reserved pane.");
+      mkdirSync(this.stateDir, { recursive: true, mode: 0o700 });
+      rmSync(pending, { force: true });
+      writeFileSync(pending, receipt, { mode: 0o600, flag: "wx" });
+      await this.call(["pane", "run", paneId, command], signal, namespace);
+    }
+    const deadline = Date.now() + 30_000;
+    do {
+      const live = (await this.layout(namespace, signal)).agents.find(a => a.pane_id === paneId);
+      if (live?.agent) {
+        if (live.agent !== ref.runner || live.name)
+          throw new RunnerError("Unexpected agent in the project pane.");
+        if (ready(live)) {
+          await this.verifyForeground(ref, signal, [env.EIN_SNIFFER_BIN, ...argv]);
+          await this.call(["agent", "rename", paneId, label], signal, namespace);
+          rmSync(pending, { force: true });
+          return;
+        }
+      }
+      await delay(200, undefined, { signal });
+    } while (Date.now() < deadline);
+    throw new RunnerError("Project agent did not become ready. Check ein run in the reserved pane.");
+  }
+
+  private async builtIn(ref: SessionRef, label: string, start: boolean, signal: AbortSignal,
+    options: { captureOnly?: boolean; project?: ProjectMemoryEnvironment | undefined; recovering?: boolean } = {}) {
     const binding = join(this.stateDir, label + ".codex-pane");
-    if (start) {
+    if (start || options.recovering) {
       // A former pane's local rename receipt must never attest a new foreground process.
-      if (ref.runner === "codex") rmSync(binding, { force: true });
+      if (start && ref.runner === "codex") rmSync(binding, { force: true });
       const args = ["agent", "start", label, "--kind", ref.runner, "--pane", ref.paneId ?? ""];
       const native: string[] = ref.runner === "codex" ? ["--no-daemon"] : [];
       if (ref.nativeId) {
@@ -266,7 +310,12 @@ export class HerdrRunner {
       }
       if (ref.resultDir && ref.runner === "claude") native.push("--settings", this.claudeSettings(label, ref.resultDir));
       else if (ref.resultDir) native.push("--add-dir", ref.resultDir);
-      await this.call(native.length ? [...args, "--", ...native] : args, signal, this.namespaceFor(ref.id));
+      if (options.project && existsSync(join(options.project.EIN_HOME, "bin", "sniffer"))) {
+        await this.launchProject(ref, label, native, options.project, signal, !!options.recovering);
+        start = true;
+      } else if (!options.recovering) {
+        await this.call(native.length ? [...args, "--", ...native] : args, signal, this.namespaceFor(ref.id));
+      }
     }
     const resumeDeadline = Date.now() + 2_500;
     let expectedId = ref.nativeId;
@@ -280,7 +329,7 @@ export class HerdrRunner {
       let id = recorded?.agent === ref.runner && recorded.kind === "id" && uuid.safeParse(recorded.value).success
         ? recorded.value : undefined;
       if (!recorded && !ref.requireLiveSession && ref.runner === "codex") {
-        const named = !start && this.namedInPane(binding, live.pane_id);
+        const named = !start && this.matchesReceipt(binding, live.pane_id);
         const candidate = named ? findCodexSession(this.codexHome, label, ref.cwd) : expectedId;
         expectedId ??= candidate;
         if (candidate && candidate === expectedId) {
@@ -306,8 +355,8 @@ export class HerdrRunner {
         throw new RunnerError("Native session identity could not be verified.");
       }
       expectedId ??= id;
-      if (captureOnly) return { id, writerPid };
-      if (["idle", "done"].includes(live.agent_status) && live.interactive_ready !== false && !live.launch_pending) {
+      if (options.captureOnly) return { id, writerPid };
+      if (ready(live)) {
         if (!recorded && start && !ref.nativeId && ref.runner === "codex")
           id = await this.identifyNewCodex(label, ref, live.pane_id, binding, signal);
         return { id, writerPid };
@@ -328,10 +377,10 @@ export class HerdrRunner {
     return file;
   }
 
-  private namedInPane(file: string, paneId: string) {
+  private matchesReceipt(file: string, expected: string) {
     try {
       const info = lstatSync(file);
-      return info.isFile() && info.size === Buffer.byteLength(paneId) && readFileSync(file, "utf8") === paneId;
+      return info.isFile() && info.size === Buffer.byteLength(expected) && readFileSync(file, "utf8") === expected;
     } catch { return false; }
   }
 
@@ -391,9 +440,11 @@ export class HerdrRunner {
     // A persisted pane without a live agent may have run previously. Never restart it as a fresh session.
     let start = !found || (!existing && !ref.paneId);
     if (found && ref.runner !== "omo" && !existing && ref.nativeId) start = true;
+    const recovering = !!projectEnv && !foreign && !ref.requireLiveSession && ref.paneId === found &&
+      existing?.agent === ref.runner && !existing.name;
     const nativeId = ref.runner === "omo"
       ? await this.ensureOmo(current, start, signal)
-      : (await this.builtIn(current, label, start, signal)).id;
+      : (await this.builtIn(current, label, start, signal, { project: projectEnv, recovering })).id;
     if (!nativeId || nativeId === ref.nativeId) return current;
     const verified = { ...current, nativeId };
     onUpdate(verified);
@@ -403,7 +454,7 @@ export class HerdrRunner {
   async capture(ref: SessionRef, signal: AbortSignal): Promise<SessionRef | undefined> {
     if (ref.runner === "omo" || !ref.paneId || ref.nativeId) return undefined;
     try {
-      const { id } = await this.builtIn(ref, this.labelFor(ref.id), false, signal, true);
+      const { id } = await this.builtIn(ref, this.labelFor(ref.id), false, signal, { captureOnly: true });
       return id ? { ...ref, nativeId: id } : undefined;
     } catch { return undefined; } // Completion already has a valid result; identity is best-effort.
   }
@@ -467,12 +518,18 @@ export class HerdrRunner {
     await this.submitNative(ref, input, signal, writerPid);
   }
 
-  private async verifyForeground(ref: SessionRef, signal: AbortSignal) {
+  private async verifyForeground(ref: SessionRef, signal: AbortSignal, launcher?: string[]) {
     if (!ref.paneId || ref.runner === "omo") throw new RunnerError("No native pane for prompt delivery.");
     const info = z.object({ process_info: processGroup }).safeParse(
       await this.call(["pane", "process-info", "--pane", ref.paneId], signal, this.namespaceFor(ref.id)));
     const foreground = info.success && foregroundAgent(info.data.process_info, ref.paneId, ref.runner);
     if (!foreground) throw new RunnerError("Cannot verify the foreground agent; no input sent.");
+    if (launcher) {
+      const group = info.data.process_info;
+      const argv = group.foreground_processes.find(p => p.pid === group.foreground_process_group_id)?.argv;
+      if (argv?.length !== launcher.length || !launcher.every((arg, i) => argv[i] === arg))
+        throw new RunnerError("Cannot verify the project launcher; no input sent.");
+    }
     return foreground;
   }
 

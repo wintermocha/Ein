@@ -56,6 +56,7 @@ export type TurnRequest = {
   readonly session: SessionRef;
   readonly role: "main" | "conversation" | "project";
   readonly memoryScope: MemoryScope | null;
+  readonly recallQuery?: string;
   readonly input: string;
   readonly legacyInput?: () => string;
   readonly threadWindow?: ThreadWindow;

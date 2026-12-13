@@ -31,7 +31,10 @@ for name in codemode ein-install ein-setup; do
 done
 cmp "$root/docs/task-verification/README.md" "$archive/docs/task-verification/README.md"
 test -s "$archive/desktop/VALIDATION.md"
-grep -Fq '(VALIDATION.md)' "$archive/desktop/README.md"
+test -s "$archive/docs/live-verification.md"
+for page in README VALIDATION; do
+  grep -Fq '(../docs/live-verification.md)' "$archive/desktop/$page.md"
+done
 grep -Fq '(share/herdr-voice/README.md)' "$archive/README.md"
 grep -Fq '(../share/herdr-voice/README.md)' "$archive/docs/voice.md"
 if grep -Fq 'examples/herdr-voice/README.md' "$archive/README.md" "$archive/docs/voice.md"; then exit 1; fi

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -162,6 +163,43 @@ func TestNextPromptReviewsOnlyNormallyStoppedDecision(t *testing.T) {
 	}
 }
 
+func TestBootstrapFailureStillStartsBackgroundRecall(t *testing.T) {
+	for _, scenario := range []string{"deadline", "read-error"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newEngineFixture(t, "codex", oneDecision)
+			var calls atomic.Int32
+			f.e.Core.Snapshot = func(ctx context.Context) (model.Snapshot, error) {
+				if calls.Add(1) == 1 {
+					if scenario == "deadline" {
+						<-ctx.Done()
+						return model.Snapshot{}, ctx.Err()
+					}
+					return model.Snapshot{}, errors.New("first local lookup failed")
+				}
+				return f.box.read(ctx)
+			}
+			f.e.Limits.WaitMillis = pendingHookWaitMillis
+			prompt := f.event("first", "retry key")
+			if out := budgetReply(t, startBudgetHook(f.e, prompt)); out.Status != "pending" || out.Context != "" {
+				t.Fatalf("bootstrap did not fail open: %s", out.Status)
+			}
+			f.e.Limits.WaitMillis = completionHookWaitMillis
+			stop := f.event("stop", "")
+			stop.Name = "Stop"
+			if out := handleHookOK(t, f.e, stop); out.Status != "stopped" {
+				t.Fatal(out.Status)
+			}
+			waitSignal(t, currentJobDone(t, f.e, prompt.ConversationID))
+			next := f.event("next", "retry key")
+			next.TurnID = "turn-next"
+			out := handleHookOK(t, f.e, next)
+			if out.Status != "claimed" || out.Context != recall.Format(workerSnapshot().Memories[:1]) {
+				t.Fatalf("lost independent search after failed bootstrap: %s", out.Status)
+			}
+		})
+	}
+}
+
 func TestBackgroundSetupDoesNotHoldSubmittingHook(t *testing.T) {
 	blocked, release := make(chan struct{}), make(chan struct{})
 	f := newEngineFixture(t, "codex", oneDecision)
@@ -279,6 +317,65 @@ func TestInterruptCancelsBlockedBackgroundBegin(t *testing.T) {
 	}
 	if out := handleHookOK(t, f.e, drainEvent(prompt)); out.Status != "cancelled" || out.Context != "" {
 		t.Fatal(out)
+	}
+}
+
+func TestCompactDuringToolBegin(t *testing.T) {
+	for _, phase := range []string{"snapshot", "before-publication"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newEngineFixture(t, "codex", func(context.Context, native.Request, native.ToolHandler) (native.Decision, error) {
+				return native.Decision{}, errors.New("retire the first transport")
+			})
+			f.box.change(func(s *model.Snapshot) { s.Memories[1].AlwaysOn = true })
+			prompt := f.event("first", "retry")
+			first := handleHookOK(t, f.e, prompt)
+			if first.Epoch != 0 || first.Context == "" {
+				t.Fatalf("missing original default: %s", first.Status)
+			}
+			acknowledge(t, f.e, first)
+			if out := handleHookOK(t, f.e, drainEvent(prompt)); out.Status != "agent_failed" {
+				t.Fatal(out.Status)
+			}
+			blocked := make(chan struct{})
+			hold, release := context.WithCancel(t.Context())
+			defer release()
+			if phase == "snapshot" {
+				var calls atomic.Int32
+				f.e.Core.Snapshot = func(ctx context.Context) (model.Snapshot, error) {
+					if calls.Add(1) == 1 {
+						close(blocked)
+						<-ctx.Done()
+						return model.Snapshot{}, ctx.Err()
+					}
+					return f.box.read(ctx)
+				}
+			} else {
+				f.e.Factory = func(id string) (native.Session, error) {
+					close(blocked)
+					<-hold.Done()
+					return f.agents.factory(id)
+				}
+			}
+			tool := startBudgetHook(f.e, f.toolEvent("tool", "new observation"))
+			waitSignal(t, blocked)
+			reset := f.event("compact", "")
+			reset.Name, reset.EpochReset = "SessionStart", true
+			out := budgetReply(t, startBudgetHook(f.e, reset))
+			if out.Epoch != 1 || out.Status != "claimed" || out.Context != first.Context {
+				t.Fatalf("compact lost during %s: %s epoch %d", phase, out.Status, out.Epoch)
+			}
+			acknowledge(t, f.e, out)
+			if again := handleHookOK(t, f.e, reset); again.Status != "duplicate_reset" || again.Epoch != 1 || again.Context != "" {
+				t.Fatalf("replayed compact: %s epoch %d", again.Status, again.Epoch)
+			}
+			release()
+			if late := budgetReply(t, tool); late.Status != "stale" || late.Context != "" {
+				t.Fatalf("old tool job survived compact: %s", late.Status)
+			}
+			if _, runs := f.agents.observations(); len(runs) != 1 {
+				t.Fatalf("old reader ran after compact: %d runs", len(runs))
+			}
+		})
 	}
 }
 

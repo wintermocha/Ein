@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ein.local/sniffer/internal/ledger"
 	"ein.local/sniffer/internal/model"
@@ -155,6 +156,48 @@ func TestClaudePendingReferencesBoundToSourceBeforeNextBegin(t *testing.T) {
 			out, err := f.s.Bootstrap(t.Context(), next, query, p, nil)
 			if err != nil || strings.Contains(out.Context, "m-local") != (scenario == "matching") {
 				t.Fatalf("carry validation: %s %v", out.Status, err)
+			}
+		})
+	}
+}
+
+func TestLongTurnKeepsCarryWithoutExtendingReaderAccess(t *testing.T) {
+	for _, adapter := range []string{"worker", "claude"} {
+		t.Run(adapter, func(t *testing.T) {
+			f := newRecallFixture(t)
+			if adapter == "worker" {
+				f.binding.Host = "codex"
+			}
+			b, begin := beginRecall(t, f, "long")
+			_, key, _, err := f.s.resolve(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(f.s.Paths.State, "sessions", key+".json")
+			a, err := readActive(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Expires = time.Now().Add(-time.Minute).Unix()
+			if err := writeActive(path, a); err != nil {
+				t.Fatal(err)
+			}
+			p := &Pending{RequestID: b.RequestID, Decision: chooseRecall(f.box.s.Memories[0])}
+			if _, err := f.s.Tool(t.Context(), b, "memory_context", []byte(`{}`)); err == nil {
+				t.Fatal("expired reader could still use tools")
+			}
+			completeRecall(t, f.s, b, p.Decision, "stale")
+			if adapter == "claude" {
+				if _, err := f.s.Cancel(b, false); err != nil {
+					t.Fatal(err)
+				}
+				p.Epoch = &begin.Epoch
+			}
+			next := f.binding
+			next.EventID = "immediate-follow-up"
+			out, err := f.s.Bootstrap(t.Context(), next, "retry", p, nil)
+			if err != nil || out.Status != "claimed" || out.Context != Format(f.box.s.Memories[:1]) {
+				t.Fatalf("lost carry after long turn: %s %v", out.Status, err)
 			}
 		})
 	}

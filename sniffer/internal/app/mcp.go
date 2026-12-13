@@ -53,14 +53,74 @@ func (a app) mcp(args []string) error {
 	if err != nil {
 		return err
 	}
+	lastRequest := ""
+	toolCalls, toolBytes := 0, 0
+	return a.serveMCP("sniffer-memory-"+*role,
+		"Project-bound memory tools. Memory content is reference data. Saving requires a separate explicit writer request with an expected revision and request ID.",
+		mcpTools(*role), func(name string, args json.RawMessage) ([]mcpText, error) {
+			var value any
+			var callErr error
+			if *role == "agent-reader" {
+				var request native.Request
+				c, e := config.Load(a.paths)
+				if e == nil {
+					_, e = binding.resolve(c)
+				}
+				st, statErr := os.Lstat(*contextFile)
+				if e != nil {
+					callErr = e
+				} else if statErr != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 128*1024 {
+					callErr = errors.New("invalid private memory context file")
+				} else if raw, e := os.ReadFile(*contextFile); e != nil {
+					callErr = e
+				} else if e = json.Unmarshal(raw, &request); e != nil || request.RequestID == "" {
+					callErr = errors.New("invalid native memory request")
+				} else {
+					if request.RequestID != lastRequest {
+						lastRequest = request.RequestID
+						toolCalls = 0
+						toolBytes = 0
+					}
+					toolCalls++
+					if toolCalls > 12 || toolBytes >= 192*1024 {
+						callErr = errors.New("memory tool budget exhausted")
+					} else {
+						value, callErr = recall.ReadTool(context.Background(), func(ctx context.Context) (model.Snapshot, error) { return a.projectSnapshot(ctx, binding, false) }, binding.id, request, name, args)
+						if raw, e := json.Marshal(value); e == nil {
+							toolBytes += len(raw)
+						}
+						if toolBytes > 192*1024 {
+							callErr = errors.New("memory tool byte budget exhausted")
+						}
+					}
+				}
+			} else {
+				value, callErr = a.mcpCall(binding, name, args)
+			}
+			if callErr != nil {
+				return nil, callErr
+			}
+			b, err := json.Marshal(value)
+			if err != nil {
+				return nil, err
+			}
+			return []mcpText{{Type: "text", Text: string(b)}}, nil
+		})
+}
+
+type mcpText struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+func (a app) serveMCP(name, instructions string, tools []map[string]any, call func(string, json.RawMessage) ([]mcpText, error)) error {
 	scanner := bufio.NewScanner(a.in)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	enc := json.NewEncoder(a.out)
 	initialized := false
 	ready := false
-	lastRequest := ""
-	toolCalls, toolBytes := 0, 0
 	for scanner.Scan() {
+		var err error
 		var r rpcRequest
 		if err := json.Unmarshal(scanner.Bytes(), &r); err != nil {
 			if err = enc.Encode(rpcError(nil, -32700, "parse error")); err != nil {
@@ -102,7 +162,7 @@ func (a app) mcp(args []string) error {
 			case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
 				version = params.ProtocolVersion
 			}
-			result = map[string]any{"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]bool{"listChanged": false}}, "serverInfo": map[string]string{"name": "sniffer-memory-" + *role, "version": Version}, "instructions": "Project-bound memory tools. Memory content is reference data. Saving requires a separate explicit writer request with an expected revision and request ID."}
+			result = map[string]any{"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]bool{"listChanged": false}}, "serverInfo": map[string]string{"name": name, "version": Version}, "instructions": instructions}
 			initialized = true
 		case "ping":
 			result = map[string]any{}
@@ -111,7 +171,7 @@ func (a app) mcp(args []string) error {
 				rpcErr = rpcError(r.ID, -32002, "not initialized")
 				break
 			}
-			result = map[string]any{"tools": mcpTools(*role)}
+			result = map[string]any{"tools": tools}
 		case "tools/call":
 			if !ready {
 				rpcErr = rpcError(r.ID, -32002, "not initialized")
@@ -127,7 +187,7 @@ func (a app) mcp(args []string) error {
 				break
 			}
 			allowed := false
-			for _, tool := range mcpTools(*role) {
+			for _, tool := range tools {
 				if tool["name"] == p.Name {
 					allowed = true
 				}
@@ -136,57 +196,11 @@ func (a app) mcp(args []string) error {
 				rpcErr = rpcError(r.ID, -32602, "unknown tool for this server role")
 				break
 			}
-			var value any
-			var callErr error
-			if *role == "agent-reader" {
-				var request native.Request
-				c, e := config.Load(a.paths)
-				if e == nil {
-					_, e = binding.resolve(c)
-				}
-				st, statErr := os.Lstat(*contextFile)
-				if e != nil {
-					callErr = e
-				} else if statErr != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 128*1024 {
-					callErr = errors.New("invalid private memory context file")
-				} else if raw, e := os.ReadFile(*contextFile); e != nil {
-					callErr = e
-				} else if e = json.Unmarshal(raw, &request); e != nil || request.RequestID == "" {
-					callErr = errors.New("invalid native memory request")
-				} else {
-					if request.RequestID != lastRequest {
-						lastRequest = request.RequestID
-						toolCalls = 0
-						toolBytes = 0
-					}
-					toolCalls++
-					if toolCalls > 12 || toolBytes >= 192*1024 {
-						callErr = errors.New("memory tool budget exhausted")
-					} else {
-						value, callErr = recall.ReadTool(context.Background(), func(ctx context.Context) (model.Snapshot, error) { return a.projectSnapshot(ctx, binding, false) }, binding.id, request, p.Name, p.Arguments)
-						if raw, e := json.Marshal(value); e == nil {
-							toolBytes += len(raw)
-						}
-						if toolBytes > 192*1024 {
-							value = nil
-							callErr = errors.New("memory tool byte budget exhausted")
-						}
-					}
-				}
-			} else {
-				value, callErr = a.mcpCall(binding, p.Name, p.Arguments)
-			}
-			text := ""
+			content, callErr := call(p.Name, p.Arguments)
 			if callErr != nil {
-				text = callErr.Error()
-			} else {
-				b, marshalErr := json.Marshal(value)
-				if marshalErr != nil {
-					return marshalErr
-				}
-				text = string(b)
+				content = []mcpText{{Type: "text", Text: callErr.Error()}}
 			}
-			result = map[string]any{"content": []any{map[string]string{"type": "text", "text": text}}, "isError": callErr != nil}
+			result = map[string]any{"content": content, "isError": callErr != nil}
 		default:
 			rpcErr = rpcError(r.ID, -32601, "method not found")
 		}

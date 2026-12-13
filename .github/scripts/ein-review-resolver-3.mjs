@@ -13,25 +13,37 @@ const sha = /^[a-f0-9]{40}$/;
 const commentId = /^PRRC_[A-Za-z0-9_-]{1,120}$/;
 const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
+const login = /^[A-Za-z0-9-]{1,39}(\[bot\])?$/;
+// A snapshot entry pins one reviewed comment. Callers that can read comment
+// node IDs pass {id, updatedAt}; callers that cannot (the GitHub connector
+// exposes no PRRC_ IDs) pass the {author, updatedAt} pair it does expose.
+// Either way the ordered entries, their count and every updatedAt are
+// compared with the live thread, so a reply or edit after review refuses.
+const validComment = c => !!c && typeof c === 'object' &&
+  Object.keys(c).every(k => ['id', 'author', 'updatedAt'].includes(k)) &&
+  typeof c.updatedAt === 'string' && timestamp.test(c.updatedAt) &&
+  (Object.hasOwn(c, 'id') || Object.hasOwn(c, 'author')) &&
+  (!Object.hasOwn(c, 'id') || (typeof c.id === 'string' && commentId.test(c.id))) &&
+  (!Object.hasOwn(c, 'author') || (typeof c.author === 'string' && login.test(c.author)));
+const bareLogin = value => typeof value === 'string' ? value.replace(/\[bot\]$/, '') : value;
+const matchesSnapshot = (snapshot, observed) => observed.length === snapshot.length &&
+  snapshot.every((c, i) => observed[i]?.updatedAt === c.updatedAt &&
+    (!Object.hasOwn(c, 'id') || observed[i]?.id === c.id) &&
+    (!Object.hasOwn(c, 'author') || bareLogin(observed[i]?.author?.login) === bareLogin(c.author)));
+const validSnapshot = comments => Array.isArray(comments) && comments.length >= 1 &&
+  comments.length <= 50 && comments.every(validComment) &&
+  new Set(comments.filter(c => Object.hasOwn(c, 'id')).map(c => c.id)).size ===
+    comments.filter(c => Object.hasOwn(c, 'id')).length;
+
 export function parseRequest(raw) {
   if (typeof raw !== 'string' || raw.length > 12000) throw Error('Invalid input');
   const x = JSON.parse(raw);
-  // The comments snapshot is optional: callers that cannot read comment node
-  // IDs (PRRC_...) omit it or pass [], and resolveChecked then verifies the
-  // thread from the GraphQL lookup alone. A provided snapshot is still
-  // compared exactly.
-  const keys = ['pr', 'head', 'base', 'thread'];
-  const comments = x && Object.hasOwn(x, 'comments') ? x.comments : [];
-  if (!x || Object.keys(x).some(k => ![...keys, 'comments'].includes(k)) ||
-      keys.some(k => !Object.hasOwn(x, k)) ||
+  const keys = ['pr', 'head', 'base', 'thread', 'comments'];
+  if (!x || Object.keys(x).length !== keys.length || keys.some(k => !Object.hasOwn(x, k)) ||
       !Number.isSafeInteger(x.pr) || x.pr < 1 ||
       typeof x.head !== 'string' || !sha.test(x.head) || typeof x.base !== 'string' || !sha.test(x.base) ||
       typeof x.thread !== 'string' || !/^PRRT_[A-Za-z0-9_-]{1,120}$/.test(x.thread) ||
-      !Array.isArray(comments) || comments.length > 50 ||
-      comments.some(c => !c || Object.keys(c).length !== 2 ||
-        typeof c.id !== 'string' || !commentId.test(c.id) ||
-        typeof c.updatedAt !== 'string' || !timestamp.test(c.updatedAt)) ||
-      new Set(comments.map(c => c.id)).size !== comments.length) throw Error('Invalid review snapshot');
+      !validSnapshot(x.comments)) throw Error('Invalid review snapshot');
   return x;
 }
 
@@ -46,14 +58,13 @@ export async function resolveChecked(x, graphql) {
   const { node: t } = await graphql(query, vars);
   const pr = t?.pullRequest;
   const observed = t?.comments?.nodes;
-  const snapshot = Array.isArray(x.comments) && x.comments.length > 0 ? x.comments : null;
   if (t?.id !== x.thread || pr?.repository?.nameWithOwner !== repo || pr?.number !== x.pr ||
       pr.state !== 'OPEN' || pr.isDraft !== false || pr.headRefOid !== x.head || pr.baseRefOid !== x.base ||
       !Array.isArray(observed) || observed.length < 1 ||
-      // Refuse when the lookup cannot see every comment in the thread.
+      // Refuse when the lookup cannot see every comment in the thread, or
+      // when the discussion moved since the caller reviewed it.
       t.comments?.totalCount !== observed.length || !isBot(observed[0]?.author) ||
-      (snapshot && (observed.length !== snapshot.length ||
-        !snapshot.every((c, i) => observed[i]?.id === c.id && observed[i]?.updatedAt === c.updatedAt))))
+      !matchesSnapshot(x.comments, observed))
     throw Error('Thread or reviewed snapshot changed');
   if (t.isResolved === true) return isBot(t.resolvedBy) ? 'already-resolved-by-bot' : 'already-resolved';
   if (t.isResolved !== false) throw Error('Invalid resolution state');

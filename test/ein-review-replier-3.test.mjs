@@ -28,7 +28,9 @@ function api(node, result) {
 test('strict request accepts exactly the reviewed snapshot and body', () => {
   assert.deepEqual(parseRequest(JSON.stringify(snapshot)), snapshot);
   for (const x of [{ ...snapshot, body: ' ' }, { ...snapshot, body: 'x ein-reply-3:fake' },
-    { ...snapshot, repo: 'other' }, { ...snapshot, comments: null }])
+    { ...snapshot, repo: 'other' }, { ...snapshot, comments: null }, { ...snapshot, comments: [] },
+    { pr: snapshot.pr, head: snapshot.head, base: snapshot.base, thread: snapshot.thread, body: snapshot.body },
+    { ...snapshot, comments: [{ updatedAt: date }] }])
     assert.throws(() => parseRequest(JSON.stringify(x)));
 });
 test('replies to an unchanged bot-authored thread with a dedupe marker', async () => {
@@ -68,23 +70,40 @@ test('never reports success for a wrong actor or missing marker', async () => {
   }
 });
 
-test('comments snapshot is optional: omitted or empty replies from the lookup alone', async () => {
-  const { comments, ...bare } = snapshot;
-  assert.deepEqual(parseRequest(JSON.stringify(bare)), bare);
-  for (const request of [bare, { ...bare, comments: [] }]) {
-    const m = api(example());
-    assert.equal(await replyChecked(request, m.call), 'replied-by-bot');
-    assert.equal(m.writes.length, 1);
-    assert.ok(m.writes[0].body.includes(markerFor(request)));
-  }
+test('author snapshots reply without comment node IDs', async () => {
+  const byAuthor = { ...snapshot, comments: [
+    { author: 'ein-reviewer-3', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date }] };
+  assert.deepEqual(parseRequest(JSON.stringify(byAuthor)), byAuthor);
+  const m = api(example());
+  assert.equal(await replyChecked(byAuthor, m.call), 'replied-by-bot');
+  assert.equal(m.writes.length, 1);
 });
-test('without a snapshot, resolved threads, other authors and unseen comments are refused', async () => {
-  const { comments, ...bare } = snapshot;
-  for (const mutate of [t => t.isResolved = true, t => t.comments.nodes[0].author = human,
-    t => t.comments.totalCount = 51]) {
+test('author snapshots refuse a reply or edit after review', async () => {
+  const byAuthor = { ...snapshot, comments: [
+    { author: 'ein-reviewer-3', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date }] };
+  for (const mutate of [t => { t.comments.totalCount++;
+      t.comments.nodes.push({ id: 'PRRC_new', updatedAt: date, body: 'new', author: human }); },
+    t => t.comments.nodes[1].updatedAt = '2026-12-07T12:01:00Z',
+    t => t.isResolved = true, t => t.comments.totalCount = 51]) {
     const t = example(); mutate(t);
     const m = api(t);
-    await assert.rejects(replyChecked(bare, m.call), /snapshot changed/);
+    await assert.rejects(replyChecked(byAuthor, m.call), /snapshot changed/);
     assert.equal(m.writes.length, 0);
   }
+});
+test('marker ignores snapshot representation and key order, so retries do not duplicate', async () => {
+  const byAuthor = { body: snapshot.body, comments: [
+    { author: 'ein-reviewer-3[bot]', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date }],
+    thread: snapshot.thread, base: snapshot.base, head: snapshot.head, pr: snapshot.pr };
+  assert.equal(markerFor(byAuthor), markerFor(snapshot));
+  const t = example();
+  t.comments.totalCount++;
+  t.comments.nodes.push({ id: 'PRRC_new', updatedAt: date,
+    body: snapshot.body + '\n\n' + markerFor(snapshot), author: bot });
+  const m = api(t);
+  assert.equal(await replyChecked(byAuthor, m.call), 'already-replied-by-bot');
+  assert.equal(m.writes.length, 0);
 });

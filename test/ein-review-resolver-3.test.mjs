@@ -28,7 +28,9 @@ function api(node, result = { id: snapshot.thread, isResolved: true, resolvedBy:
 test('strict request accepts exactly the reviewed snapshot', () => {
   assert.deepEqual(parseRequest(JSON.stringify(snapshot)), snapshot);
   for (const x of [{ ...snapshot, pr: '142' }, { ...snapshot, repo: 'other' },
-    { ...snapshot, comments: null }, { ...snapshot, comments: [{ id: 'x', updatedAt: date }] },
+    { ...snapshot, comments: null }, { ...snapshot, comments: [] },
+    { pr: snapshot.pr, head: snapshot.head, base: snapshot.base, thread: snapshot.thread },
+    { ...snapshot, comments: [{ id: 'x', updatedAt: date }] }, { ...snapshot, comments: [{ updatedAt: date }] },
     { ...snapshot, comments: [snapshot.comments[0], snapshot.comments[0]] }])
     assert.throws(() => parseRequest(JSON.stringify(x)));
 });
@@ -77,24 +79,29 @@ test('never reports success for a wrong actor, wrong thread or unresolved respon
   }
 });
 
-test('comments snapshot is optional: omitted or empty resolves from the lookup alone', async () => {
-  const { comments, ...bare } = snapshot;
-  assert.deepEqual(parseRequest(JSON.stringify(bare)), bare);
-  assert.deepEqual(parseRequest(JSON.stringify({ ...bare, comments: [] })), { ...bare, comments: [] });
-  for (const request of [bare, { ...bare, comments: [] }]) {
-    const m = api(example());
-    assert.equal(await resolveChecked(request, m.call), 'resolved-by-bot');
-    assert.deepEqual(m.writes, [snapshot.thread]);
-  }
+test('author snapshots resolve without comment node IDs', async () => {
+  const byAuthor = { ...snapshot, comments: [
+    { author: 'ein-reviewer-3', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date }] };
+  assert.deepEqual(parseRequest(JSON.stringify(byAuthor)), byAuthor);
+  const m = api(example());
+  assert.equal(await resolveChecked(byAuthor, m.call), 'resolved-by-bot');
+  assert.deepEqual(m.writes, [snapshot.thread]);
 });
-test('without a snapshot, other authors and head changes are still refused', async () => {
-  const { comments, ...bare } = snapshot;
-  for (const mutate of [t => t.comments.nodes[0].author = human,
-    t => t.pullRequest.headRefOid = 'c'.repeat(40), t => t.pullRequest.isDraft = true,
+test('author snapshots refuse a reply or edit after review', async () => {
+  const byAuthor = { ...snapshot, comments: [
+    { author: 'ein-reviewer-3', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date },
+    { author: 'wintermocha', updatedAt: date }] };
+  for (const mutate of [t => { t.comments.totalCount++;
+      t.comments.nodes.push({ id: 'PRRC_new', updatedAt: date, author: human }); },
+    t => t.comments.nodes[2].updatedAt = '2026-12-07T12:01:00Z',
+    t => t.comments.nodes[1].author = bot,
     t => t.comments.totalCount = 51]) {
     const t = example(); mutate(t);
     const m = api(t);
-    await assert.rejects(resolveChecked(bare, m.call), /snapshot changed/);
+    await assert.rejects(resolveChecked(byAuthor, m.call), /snapshot changed/);
     assert.equal(m.writes.length, 0);
   }
 });

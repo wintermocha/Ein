@@ -136,6 +136,13 @@ func TestNativeEventsThroughHTTPDeliveryAndAcknowledgement(t *testing.T) {
 			if err = client.Post(context.Background(), "/v1/event", v, &out); err != nil {
 				t.Fatal(err)
 			}
+			if out.Status != "pending" || out.Context != "" {
+				t.Fatalf("prompt blocked on native decision: %+v", out)
+			}
+			out = Response{}
+			if err = client.Post(context.Background(), "/v1/event", drainEvent(v), &out); err != nil {
+				t.Fatal(err)
+			}
 			if out.Status != "claimed" || out.Context == "" || out.DeliveryID == "" {
 				t.Fatalf("native event did not produce delivery: %+v", out)
 			}
@@ -171,6 +178,10 @@ func TestNativeEventsThroughHTTPDeliveryAndAcknowledgement(t *testing.T) {
 			out = Response{}
 			if err = client.Post(context.Background(), "/v1/event", v, &out); err != nil || out.Context != "" {
 				t.Fatalf("new prompt replayed memory: %+v %v", out, err)
+			}
+			out = Response{}
+			if err = client.Post(context.Background(), "/v1/event", drainEvent(v), &out); err != nil || out.Status != "duplicate" {
+				t.Fatalf("new turn failed to suppress delivered content: %+v %v", out, err)
 			}
 			beforeManual := calls.Load()
 			var forced Response

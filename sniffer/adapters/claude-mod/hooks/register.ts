@@ -19,14 +19,17 @@ Find useful memories even when the current wording is indirect. You may search a
 Return ONLY JSON with decision (inject or none), references (up to 3 objects containing id and revision from current tool results), and a short reason. Use an empty references array for none. The host validates references and injects canonical stored text.`;
 
 type Binding = { host: "claude"; conversation_id: string; cwd: string; request_id?: string; event_id?: string; turn_id?: string };
-type Decision = { decision: "inject" | "none"; references: { id: string; revision: string }[]; reason: string };
+type Reference = { id: string; revision: string };
+type Decision = { decision: "inject" | "none"; references: Reference[]; reason: string };
 type Run = { binding: Binding; generation: number; query: string; ownerTurn: string; epoch?: number; timer?: Timer };
 type Owned = { id: string; retired: boolean; busy: boolean; run?: Run };
-type Delivery = { run: Run; context: string; delivery_id: string; epoch: number };
+type Delivery = { run: Run; binding: Binding; context: string; delivery_id: string; epoch: number };
 type State = {
   instance: string; generation: number; sequence: number; agentType: string; tools: Map<string, string>;
   owned: Map<string, Owned>; agent?: Owned; starting?: Run; current?: Run;
   ready?: Promise<void>; pipeline: Promise<void>; pending?: { run: Run; decision: Decision };
+  prepared?: { session: string; cwd: string; references: Reference[] };
+  carry?: { session: string; cwd: string; turn: string; request: string; epoch: number; references: Reference[]; timer: Timer };
   deliveries: Map<string, Delivery>; observations: string[]; dirty: boolean;
   session: string; cwd: string; activeTurn: string; handoffNoticed: Set<string>;
 };
@@ -137,9 +140,9 @@ async function killDenial($: EngineInterface, command: string): Promise<string |
   }
 }
 
-async function bridge($: EngineInterface, op: string, payload: object): Promise<Record<string, unknown>> {
+async function bridge($: EngineInterface, op: string, payload: object, timeoutMs = 2500): Promise<Record<string, unknown>> {
   const result = await $.process.run([await binary($), "bridge", op], {
-    stdin: JSON.stringify(payload), timeoutMs: 2500,
+    stdin: JSON.stringify(payload), timeoutMs,
   });
   if (result.exitCode !== 0 || result.isStdoutTruncated || result.stdout.length > 262144) {
     throw new Error("Sniffer local bridge was unavailable or returned an invalid response");
@@ -152,7 +155,7 @@ async function bridge($: EngineInterface, op: string, payload: object): Promise<
 async function promptWait($: EngineInterface): Promise<number> {
   const configured = (await $.env.get("EIN_SNIFFER_PROMPT_WAIT_MS"))?.trim();
   if (configured && /^\d{1,5}$/.test(configured) && Number(configured) <= 5000) return Number(configured);
-  return 1000;
+  return 0;
 }
 
 async function setup($: EngineInterface, s: State): Promise<void> {
@@ -170,7 +173,7 @@ async function install($: EngineInterface, s: State): Promise<void> {
       properties: { id: string, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 16000 } }, required: ["id"], read: true },
     { name: "memory_context", description: "Read only this request's bounded main-session observation. Other sessions are inaccessible.",
       properties: {}, required: [], read: true },
-    { name: "memory_save", description: "MAIN AGENT ONLY: explicitly save one memory as Markdown that starts with YAML frontmatter between --- lines. Required fields: schema_version: 1 (an integer), id (lowercase letters, digits, - or _, up to 64 characters, starting with a letter or digit), scope_id (folder:current for a private folder note, or an authorized scope such as project:<id>), and a non-empty description; a non-empty body follows the closing ---. Optional fields include key, aliases and tags (string lists) and expires (RFC3339 with a time zone); unknown fields are rejected. Use the exact expected revision (or new) and a stable request_id. A rejected note returns the validator's reason so you can fix it and retry. Automatic retrieval never saves.",
+    { name: "memory_save", description: "MAIN AGENT ONLY: explicitly save one memory as Markdown that starts with YAML frontmatter between --- lines. Required fields: schema_version: 1 (an integer), id (lowercase letters, digits, - or _, up to 64 characters, starting with a letter or digit), scope_id (folder:current for a private folder note, or an authorized scope such as project:<id>), and a non-empty description; a non-empty body follows the closing ---. Optional fields include key, aliases and tags (string lists) and expires (RFC3339 with a time zone). Set optional always_on (boolean) only when the user explicitly wants this memory included from the first model call; unknown fields are rejected. Use the exact expected revision (or new) and a stable request_id. A rejected note returns the validator's reason so you can fix it and retry. Automatic retrieval never saves.",
       properties: { markdown: string, if_revision: string, request_id: string }, required: ["markdown", "if_revision", "request_id"], read: false },
     { name: "memory_promote", description: "MAIN AGENT ONLY: preview (apply=false) or explicitly commit (apply=true) an entire memory's promotion to a permitted ancestor. Use its exact revision and a stable request_id; partial promotion uses the CLI.",
       properties: { id: string, to: string, if_revision: string, request_id: string, apply: { type: "boolean" } }, required: ["id", "to", "if_revision", "request_id", "apply"], read: false },
@@ -203,6 +206,7 @@ async function install($: EngineInterface, s: State): Promise<void> {
 async function stopOwned($: EngineInterface, owned: Owned): Promise<void> {
   owned.retired = true;
   owned.run?.timer?.cancel();
+  owned.run = undefined;
   try { await $.tool.call({ tool: "TaskStop", task_id: owned.id }); } catch {}
   // Keep the ID even when TaskStop fails. Its tools and report remain blocked.
 }
@@ -241,7 +245,7 @@ async function observation($: EngineInterface, s: State): Promise<string> {
 }
 
 async function ack($: EngineInterface, delivery: Delivery, outcome: "emitted" | "uncertain"): Promise<void> {
-  try { await bridge($, "ack", { ...delivery.run.binding, delivery_id: delivery.delivery_id, epoch: delivery.epoch, outcome }); } catch {}
+  try { await bridge($, "ack", { ...delivery.binding, delivery_id: delivery.delivery_id, epoch: delivery.epoch, outcome }); } catch {}
 }
 
 async function cancelRun($: EngineInterface, run?: Run): Promise<void> {
@@ -272,7 +276,7 @@ async function wake($: EngineInterface, s: State, run: Run, previous?: Run): Pro
   if (old) {
     s.agent = undefined;
     if (old.busy || old.retired) await stopOwned($, old);
-    else old.retired = true;
+    else { old.retired = true; old.run = undefined; }
   }
   if (!live(s, run)) { await cancelRun($, run); return; }
   s.dirty = false;
@@ -321,16 +325,37 @@ async function drain($: EngineInterface, s: State): Promise<Delivery | undefined
   if (!pending || !live(s, pending.run)) return;
   s.pending = undefined;
   const response = await bridge($, "complete", { ...pending.run.binding, decision: pending.decision });
+  return claimed(pending.run, pending.run.binding, response);
+}
+
+function claimed(run: Run, binding: Binding, response: Record<string, unknown>): Delivery | undefined {
   if (response.status !== "claimed" || typeof response.context !== "string" || !response.context ||
     typeof response.delivery_id !== "string" || !Number.isInteger(response.epoch)) return;
-  const delivery = { run: pending.run, context: response.context, delivery_id: response.delivery_id, epoch: response.epoch as number };
-  if (!live(s, pending.run)) { await ack($, delivery, "uncertain"); return; }
-  return delivery;
+  return { run, binding: { ...binding }, context: response.context, delivery_id: response.delivery_id, epoch: response.epoch as number };
+}
+
+function clearCarry(s: State): void {
+  s.carry?.timer.cancel();
+  s.carry = undefined;
+}
+
+async function prepare($: EngineInterface, s: State): Promise<void> {
+  const generation = s.generation;
+  const session = await $.session.id(), cwd = await $.session.cwd();
+  const response = await bridge($, "prepare", { host: "claude", conversation_id: session, cwd }, 750);
+  if (s.generation !== generation || response.status !== "prepared" || !Array.isArray(response.references)) return;
+  const references: Reference[] = [];
+  for (const ref of response.references) {
+    if (!record(ref) || typeof ref.id !== "string" || typeof ref.revision !== "string") return;
+    references.push({ id: ref.id, revision: ref.revision });
+  }
+  s.prepared = { session, cwd, references };
 }
 
 async function reset($: EngineInterface, s: State, epoch: boolean, session?: string): Promise<void> {
   const run = s.current, oldAgent = s.agent;
   const oldSession = session || s.session, oldCwd = s.cwd;
+  clearCarry(s); s.prepared = undefined;
   ++s.generation; s.current = undefined; s.pending = undefined; s.agent = undefined;
   s.starting = undefined; s.activeTurn = ""; s.observations = []; s.dirty = false;
   if (oldAgent) oldAgent.retired = true;
@@ -345,12 +370,23 @@ async function reset($: EngineInterface, s: State, epoch: boolean, session?: str
   });
 }
 
-async function finishTurn($: EngineInterface, s: State): Promise<void> {
+async function finishTurn($: EngineInterface, s: State, normal = false): Promise<void> {
   const run = s.current;
+  clearCarry(s);
+  if (normal && run && s.pending?.run === run && s.pending.decision.decision === "inject" &&
+    run.binding.request_id && run.epoch !== undefined && Number.isInteger(run.epoch)) {
+    const request = run.binding.request_id;
+    s.carry = { session: run.binding.conversation_id, cwd: run.binding.cwd, turn: run.ownerTurn,
+      request, epoch: run.epoch, references: s.pending.decision.references,
+      timer: $.clock.after(60000, () => { if (s.carry?.request === request) clearCarry(s); }) };
+  }
   ++s.generation; s.current = undefined; s.pending = undefined; s.activeTurn = "";
+  s.observations = []; s.dirty = false;
   const owned = s.agent;
   if (owned?.busy) { owned.retired = true; s.agent = undefined; }
-  await serial(s, async () => { await cancelRun($, run); if (owned?.retired) await stopOwned($, owned); });
+  else if (owned) owned.run = undefined;
+  // An unresolved begin/spawn retires itself when it returns. Never join it at the main answer boundary.
+  await Promise.all([cancelRun($, run), owned?.retired ? stopOwned($, owned) : undefined]);
 }
 
 // Shows the Go-decided ein handoff suggestion once per main session, to the
@@ -382,6 +418,7 @@ export function register(on: On) {
     handoffNoticed: new Set() };
 
   on("session.start", async ($, e, next) => {
+    void prepare($, s).catch(() => {});
     try { await setup($, s); } catch {}
     return next(e);
   });
@@ -430,30 +467,43 @@ export function register(on: On) {
       s.observations = []; s.dirty = false;
       const run = newRun(s, e.text, { host: "claude", conversation_id: session, cwd, event_id: `prompt-${s.instance}-${++s.sequence}` });
       observedRun = run;
+      const prepared = s.prepared, carry = s.carry;
+      s.prepared = undefined;
+      clearCarry(s);
+      const binding = { ...run.binding };
+      try {
+        const response = await bridge($, "bootstrap", { ...binding, query: run.query,
+          ...(prepared?.session === session && prepared.cwd === cwd ? { prepared: prepared.references } : {}),
+          ...(carry?.session === session && carry.cwd === cwd && e.origin?.type === "user"
+            ? { carry: carry.references, prior_request_id: carry.request, prior_epoch: carry.epoch } : {}) }, 750);
+        delivery = claimed(run, binding, response);
+      } catch {}
+      // Begin replaces the prior Go request. Validate any carry before starting the new reader.
       void serial(s, async () => { await wake($, s, run, previous); }).catch(() => {});
-      // Only a bounded opportunity to attach a fast report. Slower results wait
-      // for a real main tool result, never a manufactured additional user turn.
       const wait = await promptWait($);
       if (wait > 0) await $.clock.sleep(wait, { signal: next.signal }).catch(() => {});
-      if (!next.signal.aborted && live(s, run)) delivery = await drain($, s);
+      if (!delivery && !next.signal.aborted && live(s, run)) delivery = await drain($, s);
     } catch {}
     let emitted = false;
     let accepted = false;
     try {
+      const guide = await $.env.get("EIN_SNIFFER_DELEGATE_GUIDE");
       if (delivery && (!live(s, delivery.run) || next.signal.aborted)) {
         await ack($, delivery, "uncertain"); delivery = undefined;
       }
-      const guide = await $.env.get("EIN_SNIFFER_DELEGATE_GUIDE");
       const context = [...(e.context || [])];
       if (guide) context.push(guide);
       if (delivery) context.push(delivery.context);
       const result = await next(guide || delivery ? { ...e, context } : e);
       accepted = !result.drop && !next.signal.aborted;
-      emitted = !!delivery && !next.signal.aborted && !result.drop && !!result.context?.includes(delivery.context) && live(s, delivery.run);
+      emitted = !!delivery && !next.signal.aborted && !result.drop && !!result.context?.includes(delivery.context);
       return result;
     } finally {
       if (delivery) await ack($, delivery, emitted ? "emitted" : "uncertain");
-      if (!accepted && observedRun && live(s, observedRun)) await finishTurn($, s);
+      if (!accepted && observedRun) {
+        if (live(s, observedRun)) await finishTurn($, s);
+        else if (s.carry && s.carry.request === observedRun.binding.request_id) clearCarry(s);
+      }
     }
   });
 
@@ -472,7 +522,7 @@ export function register(on: On) {
       const step = yield* next(e);
       // No tool boundary remains for injection; a pending child keeps the host turn open.
       if (!e.agentId && step.stopReason === "end_turn" && step.toolUses.length === 0 &&
-        s.current?.ownerTurn === e.turnId) await finishTurn($, s);
+        s.current?.ownerTurn === e.turnId) await finishTurn($, s, true);
       return step;
     }
     if (owned.retired || !owned.run || !live(s, owned.run) || !modelMatches(e.model) || e.effort !== "medium") {
@@ -517,7 +567,7 @@ export function register(on: On) {
     try {
       const result = await next(e);
       const delivery = s.deliveries.get(key);
-      emitted = !!delivery && !next.signal.aborted && !result.deny && !!result.context?.includes(delivery.context) && live(s, delivery.run);
+      emitted = !!delivery && !next.signal.aborted && !result.deny && !!result.context?.includes(delivery.context);
       if (!result.deny && !next.signal.aborted && s.current?.ownerTurn && s.current.ownerTurn === s.activeTurn) {
         s.observations.push(clip(JSON.stringify({ tool: e.tool, input: argumentsForObservation(e), result: result.text ?? result.result }), 3000));
         s.observations = s.observations.slice(-4); s.dirty = true;
@@ -577,9 +627,10 @@ export function register(on: On) {
     // it, including stale/malformed/error reports, so JSON never wakes main.
     try {
       const reviewed = await next(e);
+      const firstReport = owned?.busy;
       if (owned) { owned.busy = false; owned.run?.timer?.cancel(); }
       const run = owned?.run;
-      if (owned && !owned.retired && run && live(s, run) && e.status === "completed" &&
+      if (firstReport && owned && !owned.retired && run && live(s, run) && e.status === "completed" &&
         !reviewed.consumed && !["flagged", "refused", "unavailable"].includes(reviewed.review || "") && typeof reviewed.text === "string") {
         const parsed = decision(reviewed.text);
         if (parsed) s.pending = { run, decision: parsed };
@@ -601,7 +652,8 @@ export function register(on: On) {
   });
 
   on("turn.complete", async ($, e, next) => {
-    if (!e.agentId && s.current?.ownerTurn === e.turnId) await finishTurn($, s);
+    if (!e.agentId && s.current?.ownerTurn === e.turnId) await finishTurn($, s, e.reason === "answer");
+    else if (!e.agentId && s.carry?.turn === e.turnId && e.reason !== "answer") clearCarry(s);
     if (!e.agentId) void suggestHandoff($, s).catch(() => {});
     return next(e);
   });

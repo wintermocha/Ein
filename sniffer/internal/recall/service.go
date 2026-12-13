@@ -41,17 +41,18 @@ type BeginInput struct {
 }
 
 type Response struct {
-	Status         string `json:"status"`
-	RequestID      string `json:"request_id,omitempty"`
-	ProjectID      string `json:"project_id,omitempty"`
-	ConversationID string `json:"conversation_id,omitempty"`
-	Epoch          int    `json:"epoch"`
-	Prompt         string `json:"prompt,omitempty"`
-	SystemPrompt   string `json:"system_prompt,omitempty"`
-	Context        string `json:"context,omitempty"`
-	DeliveryID     string `json:"delivery_id,omitempty"`
-	Snapshot       string `json:"snapshot,omitempty"`
-	Notice         string `json:"notice,omitempty"`
+	References     []native.Reference `json:"references,omitempty"`
+	Status         string             `json:"status"`
+	RequestID      string             `json:"request_id,omitempty"`
+	ProjectID      string             `json:"project_id,omitempty"`
+	ConversationID string             `json:"conversation_id,omitempty"`
+	Epoch          int                `json:"epoch"`
+	Prompt         string             `json:"prompt,omitempty"`
+	SystemPrompt   string             `json:"system_prompt,omitempty"`
+	Context        string             `json:"context,omitempty"`
+	DeliveryID     string             `json:"delivery_id,omitempty"`
+	Snapshot       string             `json:"snapshot,omitempty"`
+	Notice         string             `json:"notice,omitempty"`
 }
 
 type active struct {

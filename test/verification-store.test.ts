@@ -61,6 +61,20 @@ test("re-delegating a receipt cannot replace its read mode with write access", (
   expect(inbox.tasks.claim()).toMatchObject({ id, spec: { mode: "read" } });
 });
 
+test("replaying a legacy read receipt without a mode does not rewrite its task", () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const receipt = request(inbox, "legacy read");
+  const id = inbox.tasks.delegate(receipt, spec, "/", "codex");
+  db.query("UPDATE verified_tasks SET spec = json_set(spec, '$.mode', 'read') WHERE id = ?").run(id);
+  const reopened = new AttachedInbox(db, deliveries, "lead");
+  expect(reopened.tasks.delegate(receipt, spec, "/", "codex")).toBe(id);
+  expect(() => reopened.tasks.delegate(receipt, { ...spec, goal: "A different task" }, "/", "codex")).toThrow(SetupError);
+  expect(() => reopened.tasks.delegate(receipt, { ...spec, mode: "write" }, "/", "codex")).toThrow(SetupError);
+  expect(reopened.tasks.claim()).toMatchObject({ id, spec: { mode: "read" } });
+});
+
 test("a task stored before the specification byte budget is still claimed, re-delegated and escalated without blocking the queue", () => {
   using db = new Database(":memory:", { strict: true });
   const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");

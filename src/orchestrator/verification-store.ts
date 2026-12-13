@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { SetupError, type MainSession, type Runner } from "../config";
-import { storedTaskSpec, type TaskSpec } from "./task-spec";
+import { storedTaskRecord, type TaskSpec } from "./task-spec";
 import type { VerificationEvidence, VerificationTask } from "./verification-ledger";
 import { CommandApprovals } from "./command-approvals";
 import { TaskControlStore } from "./task-control-store";
@@ -22,7 +22,9 @@ export class VerificationStore extends TaskControlStore {
       const existing = this.db.query<{id: string; spec: string}, [string, string]>(
         "SELECT id, spec FROM verified_tasks WHERE session = ? AND receipt = ?").get(this.session, receipt);
       if (existing) {
-        const stored = storedTaskSpec.parse(JSON.parse(existing.spec));
+        const row = storedTaskRecord.parse(JSON.parse(existing.spec));
+        // Ignore an unmarked legacy mode only for omitted-mode replay, and never rewrite the row.
+        const stored = "explicitRead" in row ? row.explicitRead : spec.mode === undefined ? { ...row, mode: undefined } : row;
         if (attachedSpecBody(stored) !== body) throw new SetupError("이미 다른 기준으로 위임한 요청입니다.");
         return existing.id;
       }
@@ -31,7 +33,7 @@ export class VerificationStore extends TaskControlStore {
         AND offered = 1 AND answerHash IS NULL AND delegatedTask IS NULL AND receipt NOT IN
         (SELECT escalation FROM verified_tasks WHERE escalation IS NOT NULL)`).run(id, this.session, receipt);
       if (!claimed.changes) throw new SetupError("위임할 수 있는 미응답 Slack 요청이 없습니다.");
-      this.insert({ id, receipt, spec: body, cwd, runner }, main);
+      this.insert({ id, receipt, spec: spec.mode === "read" ? JSON.stringify({ explicitRead: spec }) : body, cwd, runner }, main);
       this.report(receipt, { phase: "running" });
       return id;
     })();

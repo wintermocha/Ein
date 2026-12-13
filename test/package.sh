@@ -30,6 +30,11 @@ for name in codemode ein-install ein-setup; do
   diff -r "$root/.agents/skills/$name" "$archive/.agents/skills/$name"
 done
 cmp "$root/docs/task-verification/README.md" "$archive/docs/task-verification/README.md"
+test -s "$archive/desktop/VALIDATION.md"
+test -s "$archive/docs/live-verification.md"
+for page in README VALIDATION; do
+  grep -Fq '(../docs/live-verification.md)' "$archive/desktop/$page.md"
+done
 grep -Fq '(share/herdr-voice/README.md)' "$archive/README.md"
 grep -Fq '(../share/herdr-voice/README.md)' "$archive/docs/voice.md"
 if grep -Fq 'examples/herdr-voice/README.md' "$archive/README.md" "$archive/docs/voice.md"; then exit 1; fi
@@ -154,6 +159,41 @@ sniffer version > sniffer-version.json
 ein sniffer version > ein-sniffer-version.json
 cmp sniffer-version.json ein-sniffer-version.json
 ein --help
+# The installed binary carries its Desktop panels, even outside a source checkout.
+(
+  export HERDR_APP_HOME="$scratch/Herdr Desktop"
+  ein desktop install
+  ein desktop status | grep -Fq '일치'
+  grep -Fq "$EIN_HOME/bin/ein" "$HERDR_APP_HOME/mods/ein/main.js"
+  test -s "$HERDR_APP_HOME/mods/ein/operations.js"
+  test -s "$HERDR_APP_HOME/mods/ein/memory.js"
+  ein desktop update
+  ein desktop uninstall
+  test ! -e "$HERDR_APP_HOME/mods/ein"
+  # Onboarding below must start with an empty project list.
+  export EIN_HOME="$scratch/desktop-install"
+  mkdir -m 700 "$EIN_HOME"
+  ln -s "$scratch/$archive/bin" "$EIN_HOME/bin"
+  sniffer memory init
+  mkdir "$scratch/desktop-project"
+  cd "$scratch/desktop-project"
+  ein project add --id demo --path "$PWD"
+  export EIN_SNIFFER_EXPECT_PROJECT=demo
+  save_draft() {
+    ein desktop draft prepare > draft.json
+    ruby -rjson -e '
+      info = JSON.parse(File.read("draft.json"))
+      File.write(info.fetch("path"), JSON.generate({id: "demo-note", revision: ARGV[0], description: "첫 기록", body: ARGV[1]}))
+      File.write("draft-id", info.fetch("id"))
+    ' "$1" "$2"
+    ein desktop draft save "$(cat draft-id)"
+  }
+  save_draft new '한글 본문'
+  revision=$(ein memory read --id demo-note | ruby -rjson -e 'print JSON.parse(STDIN.read).fetch("revision")')
+  save_draft "$revision" '수정된 본문'
+  if save_draft "$revision" 'old version' 2>conflict; then exit 1; fi
+  ein memory read --id demo-note | grep -Fq '수정된 본문'
+)
 "$bun_bin" "$root/test/fixtures/onboarding-memory.ts" "$EIN_HOME/bin/ein"
 "$bun_bin" "$root/test/fixtures/bookmark-memory.ts" "$EIN_HOME/bin/ein"
 "$bun_bin" "$root/test/fixtures/history-search.ts" "$EIN_HOME/bin/ein"

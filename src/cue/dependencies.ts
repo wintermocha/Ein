@@ -59,7 +59,7 @@ const STALL_SECONDS = "60";
 // Safety net for a hung process, not a transfer deadline: stalls are caught by curl itself.
 const DOWNLOAD_SAFETY_NET_MS = 24 * 60 * 60_000;
 
-export async function installWhisperModel(path: string, model: PinnedModel, signal?: AbortSignal): Promise<void> {
+export async function installWhisperModel(path: string, model: PinnedModel, signal?: AbortSignal, retryCommand = "ein cue enable"): Promise<void> {
   if (await hasModel(path, signal, model)) return;
   const directory = dirname(path);
   await mkdir(directory, { recursive: true });
@@ -96,7 +96,7 @@ export async function installWhisperModel(path: string, model: PinnedModel, sign
           signal?.throwIfAborted();
           resumable = true;
           if (error instanceof CommandExitError && error.exitCode === CURL_TIMEOUT_EXIT) {
-            throw new SetupError("Whisper 모델 다운로드가 진행되지 않아 중단했습니다. 받은 부분은 보관했으니 `ein cue enable`을 다시 실행하면 이어서 받습니다.", { cause: error });
+            throw new SetupError(`Whisper 모델 다운로드가 진행되지 않아 중단했습니다. 받은 부분은 보관했으니 \`${retryCommand}\`을 다시 실행하면 이어서 받습니다.`, { cause: error });
           }
           throw error;
         });
@@ -118,7 +118,7 @@ export async function installWhisperModel(path: string, model: PinnedModel, sign
   }
 }
 
-export async function prepareVoiceDependencies(signal?: AbortSignal): Promise<void> {
+export async function prepareVoiceDependencies(signal?: AbortSignal, retryCommand?: string): Promise<void> {
   signal?.throwIfAborted();
   const config = await loadVoiceConfig("~/.config/ein/voice.json", "ein-default");
   signal?.throwIfAborted();
@@ -155,6 +155,25 @@ export async function prepareVoiceDependencies(signal?: AbortSignal): Promise<vo
       if (!Bun.which(binary)) throw new SetupError(`Homebrew 설치 후 ${binary}를 찾을 수 없습니다. Homebrew의 bin 경로를 PATH에 추가하세요.`);
     }
   }
-  if (defaultModel) await installWhisperModel(defaultModel, multilingualSmall, signal);
+  if (defaultModel) await installWhisperModel(defaultModel, multilingualSmall, signal, retryCommand);
   signal?.throwIfAborted();
+}
+
+export async function setupVoiceDependencies(retryCommand?: string): Promise<void> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  process.on("SIGINT", cancel);
+  process.on("SIGTERM", cancel);
+  process.on("SIGHUP", cancel);
+  try {
+    await prepareVoiceDependencies(controller.signal, retryCommand);
+    controller.signal.throwIfAborted();
+  } catch (error) {
+    if (controller.signal.aborted) throw new DOMException("음성 입력 준비를 취소했습니다.", "AbortError");
+    throw error;
+  } finally {
+    process.off("SIGINT", cancel);
+    process.off("SIGTERM", cancel);
+    process.off("SIGHUP", cancel);
+  }
 }

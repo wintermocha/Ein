@@ -70,6 +70,7 @@ Ein/
 | 영역 | 문서 | 다루는 내용 |
 | --- | --- | --- |
 | TypeScript CLI 코어 | [src/AGENTS.md](src/AGENTS.md) | `ein` 진입점, 모듈 경계, 공통 설정·상태·마스킹 규약 |
+| Herdr Desktop | [CLI·Desktop 공통 검증](docs/live-verification.md) | 실사용 결함은 같은 문서의 관련 행에 추가하고 경로별·제공자별 결과를 구분한다. |
 | Slack 경계 | [src/slack/AGENTS.md](src/slack/AGENTS.md) | Socket Mode 수신, 복구, `DeliveryStore` 발송, store/worker 쌍 |
 | 오케스트레이터 | [src/orchestrator/AGENTS.md](src/orchestrator/AGENTS.md) | 작업 배정, 메인 턴 결과 파일 계약, 위임 워커·검수 파이프라인 |
 | 음성 입력 Cue | [src/cue/AGENTS.md](src/cue/AGENTS.md) | 녹음 → STT → 정리 → Herdr pane 입력 파이프라인 및 중단 가드 |
@@ -90,7 +91,7 @@ Ein/
 | `sniffer` CLI | `sniffer/cmd/sniffer/main.go` → `app.Run` | Go 진입점과 하위 명령 분기 |
 | Claude mod hook | `sniffer/adapters/claude-mod/hooks/register.ts` | 샌드박스 규약은 [sniffer/AGENTS.md](sniffer/AGENTS.md) 참고 |
 | 에이전트 프롬프트 원칙 | `docs/AGENT-PRINCIPLES.md` | 수정 시 런타임 시스템 프롬프트에 바로 반영됨 |
-| 실제 에이전트 CLI로 동작 확인 | `docs/live-verification.md` | Claude Code·Codex·`agy` 공통 검증 항목, 절차, 실행 기록 |
+| 실제 에이전트와 패널 확인 | [공통 테스트 목록](docs/live-verification.md) | `bun scripts/live-checklist.ts <제공자> [cli 또는 desktop]`으로 실행표 생성. 경로를 생략하면 전체를 출력한다. |
 | 릴리스·자가 업데이트 | `scripts/package.sh`, `src/update.ts`, `.github/workflows/release.yml` | 릴리스 워크플로는 `main` 브랜치 전용 |
 
 ## 코드 맵

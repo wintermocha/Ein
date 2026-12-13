@@ -91,22 +91,30 @@ test.each(["resolved", "cancelled"])("choice content ages from closure (%s) with
   expect(row()).toEqual({ ...identity, question: "", optionsJson: "[]" });
 });
 
-test("legacy cancellations receive one full retention window while known resolutions keep their clock", () => {
+test.each([false, true])("legacy questions receive one retention window even after interrupted migration: %s", interrupted => {
   const { state, db } = receiver();
   db.exec(`DROP TABLE slack_choice_prompts;
     CREATE TABLE slack_choice_prompts(id INTEGER PRIMARY KEY, deliveryId TEXT UNIQUE, targetKind TEXT, targetId TEXT,
       jobId INTEGER, sourceReceipt TEXT, channel TEXT, threadTs TEXT, messageTs TEXT, expectedUser TEXT,
       question TEXT, optionsJson TEXT, status TEXT, createdAt INTEGER, resolvedAt INTEGER, needsCatchup INTEGER, needsReconcile INTEGER);
     INSERT INTO slack_choice_prompts(status, question, optionsJson, createdAt, resolvedAt)
-      VALUES ('cancelled','legacy','["a"]',1,NULL), ('resolved','old','["b"]',1,2), ('held','open','["c"]',1,NULL)`);
+      VALUES ('cancelled','legacy','["a"]',1,NULL), ('resolved','old','["b"]',1,2), ('held','open','["c"]',1,NULL),
+             ('resolved','missing','["d"]',1,NULL)`);
+  if (interrupted) db.exec("ALTER TABLE slack_choice_prompts ADD COLUMN cancelledAt INTEGER");
   const before = Date.now();
   initializeChoiceStore(db);
   const questions = () => db.query("SELECT question FROM slack_choice_prompts ORDER BY id").values().flat();
   state.pruneHistory(before);
-  expect(questions()).toEqual(["legacy", "", "open"]);
+  expect(questions()).toEqual(["legacy", "", "open", "missing"]);
+  const restored = Date.now();
+  db.exec(`INSERT INTO slack_choice_prompts(status, question, optionsJson, createdAt, cancelledAt)
+    VALUES ('cancelled','known','["e"]',1,2)`);
   initializeChoiceStore(db);
-  state.pruneHistory(Date.now() + 1);
-  expect(questions()).toEqual(["", "", "open"]);
+  expect(db.query("SELECT cancelledAt, resolvedAt FROM slack_choice_prompts WHERE status = 'held'").values()).toEqual([[null, null]]);
+  state.pruneHistory(before);
+  expect(questions()).toEqual(["legacy", "", "open", "missing", ""]);
+  state.pruneHistory(restored + 1);
+  expect(questions()).toEqual(["", "", "open", "", ""]);
 });
 
 function reviewQuestion() {

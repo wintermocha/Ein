@@ -74,13 +74,14 @@ export function initializeChoiceStore(db: Database): void {
         DELETE FROM slack_choice_early_reactions WHERE channel = NEW.channel AND itemTs = NEW.messageTs;
       END;
   `);
-  // Legacy cancellations had no timestamp. Never infer their age from when the question was asked.
   if (!db.query("SELECT 1 FROM pragma_table_info('slack_choice_prompts') WHERE name = 'cancelledAt'").get()) {
     db.exec("ALTER TABLE slack_choice_prompts ADD COLUMN cancelledAt INTEGER");
-    const now = Date.now();
-    db.query("UPDATE slack_choice_prompts SET cancelledAt = ? WHERE status = 'cancelled'").run(now);
-    db.query("UPDATE slack_choice_prompts SET resolvedAt = ? WHERE status = 'resolved' AND resolvedAt IS NULL").run(now);
   }
+  // An interrupted migration may have added the column but not filled the clocks.
+  // Give unknown closures a full retention window without resetting known times.
+  const now = Date.now();
+  db.query("UPDATE slack_choice_prompts SET cancelledAt = ? WHERE status = 'cancelled' AND cancelledAt IS NULL").run(now);
+  db.query("UPDATE slack_choice_prompts SET resolvedAt = ? WHERE status = 'resolved' AND resolvedAt IS NULL").run(now);
   // Standalone recovery connections can also close questions.
   db.exec(`CREATE TRIGGER IF NOT EXISTS choice_cancel_time AFTER UPDATE OF status ON slack_choice_prompts
     WHEN NEW.status = 'cancelled' AND OLD.status != NEW.status BEGIN

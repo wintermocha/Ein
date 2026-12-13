@@ -229,7 +229,7 @@ test('native setup fixes Haiku/medium, three reader tools, and no CLI LLM subpro
 });
 
 test('fast native report is consumed, canonical context enters prompt, ACK follows handoff', async () => {
-  const h = harness({ autoReport: picked });
+  const h = harness({ env: { EIN_SNIFFER_PROMPT_WAIT_MS: "200" }, autoReport: picked });
   const value = await h.prompt('한글 query', { context: ['another mod'] });
   assert.equal(value.text, '한글 query');
   assert.deepEqual(value.context, ['another mod', canonical]);
@@ -300,6 +300,7 @@ test('main save and promote run only after host permission and keep exact writer
   const promote = await h.call({ tool: tool('memory_promote'), id: 'fictional-rule', to: 'global', if_revision: revision, request_id: 'promote-1', apply: false });
   assert.equal(JSON.parse(promote.result).status, 'preview');
   assert.equal(h.permissionChecks, 3);
+  assert.match(h.toolSpecs.find((spec) => spec.name === 'memory_save').description, /always_on \(boolean\)/);
 });
 
 test('report only queues a decision; safe main tool handoff preserves result and ACKs context', async () => {
@@ -487,15 +488,15 @@ test('queued prompt context cannot drain into the preceding main turn', async ()
 });
 
 test('dropped main prompt cancels its observer and marks any claimed delivery uncertain', async () => {
-  const h = harness({ autoReport: picked });
+  const h = harness({ env: { EIN_SNIFFER_PROMPT_WAIT_MS: "200" }, autoReport: picked });
   const result = await h.prompt('dropped', {}, async () => ({ drop: 'host rejected submission' }));
   assert.equal(result.drop, 'host rejected submission');
   assert.equal(h.op('ack')[0].input.outcome, 'uncertain');
   assert.ok(h.op('cancel').length >= 1);
 });
 
-test('prompt wait defaults to one second and accepts only integers from zero through 5000', async () => {
-  for (const [configured, expected] of [[undefined, 1000], ['0', 0], ['5000', 5000], ['250', 250], ['5001', 1000], ['-1', 1000], ['1.5', 1000], ['oops', 1000]]) {
+test('prompt wait defaults to zero and accepts only integers from zero through 5000', async () => {
+  for (const [configured, expected] of [[undefined, 0], ['0', 0], ['5000', 5000], ['250', 250], ['5001', 0], ['-1', 0], ['1.5', 0], ['oops', 0]]) {
     const h = harness({ env: { EIN_SNIFFER_PROMPT_WAIT_MS: configured } });
     await h.prompt();
     assert.deepEqual(h.sleeps, expected ? [expected] : []);
@@ -504,7 +505,7 @@ test('prompt wait defaults to one second and accepts only integers from zero thr
 
 test('main prompt receives the launcher delegation guide alongside memory; the private agent retrieves independently', async () => {
   const guide = 'Fictional launcher delegation guide';
-  const h = harness({ env: { EIN_SNIFFER_DELEGATE_GUIDE: guide }, autoReport: picked });
+  const h = harness({ env: { EIN_SNIFFER_DELEGATE_GUIDE: guide, EIN_SNIFFER_PROMPT_WAIT_MS: "100" }, autoReport: picked });
   const prompt = await h.prompt('lookup', { context: ['prior context'] });
   assert.deepEqual(prompt.context, ['prior context', guide, canonical]);
   assert.equal(h.spawns.length, 1);
@@ -604,4 +605,115 @@ test('a writer validation reason reaches main while other write failures stay op
     isStdoutTruncated: false, isStderrTruncated: false } : undefined;
   const failed = await h.call(input);
   assert.ok(failed.deny); assert.equal(failed.deny.includes('/private/fictional'), false);
+});
+
+const bridgeReply = (value) => ({ exitCode: 0, stdout: JSON.stringify(value), isStdoutTruncated: false });
+
+test('first prompt receives only revalidated bootstrap context while the reader is blocked', async () => {
+  const h = harness();
+  h.processOverride = ({ op }) => {
+    if (op === 'prepare') return bridgeReply({ status: 'prepared', references: picked.references, context: 'outdated body' });
+    if (op === 'bootstrap') return bridgeReply({ status: 'claimed', context: canonical, delivery_id: 'first', epoch: 4 });
+  };
+  let release;
+  h.beginGate = new Promise((resolve) => { release = resolve; });
+  await h.emit('session.start');
+  assert.equal(h.op('bootstrap').length, 0);
+  const first = await h.prompt('출시 공지 제목 한 줄 써줘');
+  assert.deepEqual(first.context, [canonical]);
+  assert.deepEqual(h.op('bootstrap')[0].input.prepared, picked.references);
+  assert.deepEqual(h.sleeps, []);
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.op('ack')[0].input.outcome, 'emitted');
+  assert.equal(h.op('ack')[0].input.request_id, undefined);
+  await h.start('main-fast');
+  await h.step(undefined, undefined, undefined, { turnId: 'main-fast' });
+  release(); await h.flush();
+  assert.equal(h.spawns.length, 0);
+});
+
+test('bootstrap ACK follows observed prompt handoff even when the reader finishes inside next', async () => {
+  for (const drop of [false, true]) {
+    const h = harness();
+    h.processOverride = ({ op }) => op === 'bootstrap'
+      ? bridgeReply({ status: 'claimed', context: canonical, delivery_id: 'bootstrap', epoch: 1 }) : undefined;
+    await h.prompt('ordinary request', {}, async (e) => {
+      await h.start('quick');
+      await h.emit('turn.complete', { turnId: 'quick', reason: 'answer' });
+      return drop ? { drop: 'rejected' } : { context: e.context };
+    });
+    assert.equal(h.op('ack').length, 1);
+    assert.equal(h.op('ack')[0].input.outcome, drop ? 'uncertain' : 'emitted');
+    assert.equal(h.op('ack')[0].input.request_id, undefined);
+  }
+});
+
+test('only completed unclaimed references survive normal finish through the next user request', async () => {
+  for (const end of ['answer', 'step', 'abort', 'stop', 'compact', 'end', 'expired', 'switch', 'claimed', 'late', 'meta']) {
+    const h = harness();
+    await h.prompt('first'); const turnId = await h.start();
+    if (end !== 'late') await h.report('child-1');
+    if (end === 'claimed') await h.call({ tool: 'Read', tool_use_id: 'last-tool' });
+    if (end === 'step' || end === 'abort') await h.step(undefined, undefined, undefined, { turnId });
+    await h.emit('turn.complete', { turnId, reason: end === 'abort' ? 'aborted' : 'answer' });
+    if (end === 'late') await h.report('child-1');
+    if (end === 'stop') await h.emit('session.stop');
+    if (end === 'compact') await h.emit('session.compact', { trigger: 'auto' });
+    if (end === 'end') await h.emit('session.end', { sessionId: h.session });
+    if (end === 'expired') h.timers.find((item) => item.ms === 60000).fn();
+    if (end === 'switch') h.cwd = '/fictional/other-project';
+    if (end === 'meta') await h.prompt('internal', { isMeta: true });
+    const second = await h.prompt('different question');
+    const check = h.op('bootstrap')[1].input;
+    assert.equal(check.query, 'different question');
+    if (['answer', 'step', 'meta'].includes(end)) {
+      assert.deepEqual(check.carry, picked.references, end);
+      assert.equal(check.prior_epoch, 0);
+      assert.equal(check.prior_request_id, 'request-1');
+      assert.notEqual(check.event_id, h.op('begin')[0].input.event_id);
+    } else assert.equal(check.carry, undefined, end);
+    assert.equal(second.context, undefined, 'Go decides relevance from the new question');
+    await h.prompt('third');
+    assert.equal(h.op('bootstrap')[2].input.carry, undefined);
+    assert.deepEqual(h.sends, []);
+  }
+});
+
+test('replayed reader report after a tool delivery cannot turn into a new carry', async () => {
+  const h = harness(); await h.prompt(); const turnId = await h.start();
+  await h.report('child-1');
+  const event = { tool: 'Read', tool_use_id: 'once' };
+  const result = await h.emit('tool.call', event, (e) =>
+    h.emit('tool.run', e, async () => ({ result: 'ok' })));
+  assert.deepEqual(result.context, [canonical]);
+  await h.emit('agent.report', { agentId: 'child-1', subagentType: AGENT, status: 'completed', text: JSON.stringify(picked) });
+  await h.emit('turn.complete', { turnId, reason: 'answer' });
+  await h.prompt('follow-up');
+  assert.equal(h.op('bootstrap')[1].input.carry, undefined);
+  assert.equal(h.op('ack').length, 1);
+});
+
+test('session start and first prompt proceed when prepare is unfinished or has no references', async () => {
+  for (const references of ['blocked', undefined, []]) {
+    const h = harness();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    h.processOverride = async ({ op }) => {
+      if (op === 'prepare') {
+        if (references === 'blocked') await gate;
+        return bridgeReply({ status: 'prepared', references: references === 'blocked' ? picked.references : references });
+      }
+      if (op === 'bootstrap') return bridgeReply({ status: 'claimed', context: canonical, delivery_id: 'first', epoch: 0 });
+    };
+    await h.emit('session.start');
+    const first = await h.prompt();
+    assert.deepEqual(first.context, [canonical]);
+    const bootstrap = h.op('bootstrap')[0];
+    assert.equal(bootstrap.timeoutMs, 750);
+    assert.equal(h.op('prepare')[0].timeoutMs, 750);
+    assert.deepEqual(bootstrap.input.prepared, Array.isArray(references) ? [] : undefined);
+    release(); await h.flush();
+    await h.prompt('next');
+    assert.equal(h.op('bootstrap')[1].input.prepared, undefined);
+  }
 });

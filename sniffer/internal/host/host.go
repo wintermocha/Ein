@@ -128,7 +128,7 @@ func Decode(host string, raw []byte) (Event, error) {
 		case "SessionStart":
 			e.EpochReset = field(m, "source") == "compact"
 		case "Stop", "Interrupt", "SessionEnd":
-			e.Cancel = true
+			e.Cancel = e.Name != "Stop"
 		case "PostModelRequest":
 			// Diagnostic only: it reports occupancy, never an injection point.
 			// Subagent requests carry the parent session ID, so they are skipped.
@@ -176,7 +176,7 @@ func Decode(host string, raw []byte) (Event, error) {
 		case "SessionStart":
 			// Observe binding only. The first PreInvocation carries the prompt.
 		case "Stop":
-			e.Cancel = true
+			e.Cancel = field(m, "terminationReason") != "model_stop" || !boolean(m, "fullyIdle")
 		case "PreCompact", "PostCompact":
 			// Not configured by the supplied adapter; explicit reset is available in
 			// Sniffer if a future CLI adds a documented compaction boundary.

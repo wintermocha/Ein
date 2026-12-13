@@ -131,7 +131,7 @@ Usage: sniffer [--home DIRECTORY] COMMAND
   handoff prepare [--test-result TEXT] [--question TEXT] [--next TEXT]
   delegate [--cwd DIRECTORY] [--project ID] [-- COMMAND ARG...]
   hook claude|codex|agy [--event NAME] (adapter only)
-  bridge begin|tool|complete|ack|cancel|reset|write (Claude mod JSON bridge)
+  bridge prepare|bootstrap|begin|tool|complete|ack|cancel|reset|write|handoff (Claude mod JSON bridge)
   mcp --role reader|writer --project app (main-session explicit tools)
   eval-mcp --root ABSOLUTE_DIRECTORY (프로젝트 조회 일괄 실행, stdio)
 

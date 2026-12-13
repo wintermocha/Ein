@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ein.local/sniffer/internal/config"
 	"ein.local/sniffer/internal/model"
@@ -425,12 +426,58 @@ func TestRecallDeliveryBudgetsAndDecisionValidation(t *testing.T) {
 	})
 }
 
+func TestBeginCannotOverwriteStateChangedDuringSnapshot(t *testing.T) {
+	for _, phase := range []string{"compact", "newer-request"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newRecallFixture(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			newer := f.binding
+			newer.EventID = "fresh"
+			f.s.Snapshot = func(ctx context.Context) (model.Snapshot, error) {
+				f.s.Snapshot = f.box.read
+				if phase == "compact" {
+					out, err := f.s.CancelContext(ctx, newer, true)
+					if err != nil || out.Epoch != 1 {
+						t.Fatalf("reset blocked by snapshot: %s %v", out.Status, err)
+					}
+				} else {
+					out, err := f.s.Begin(ctx, BeginInput{Binding: newer, Query: "new request"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					newer.RequestID = out.RequestID
+				}
+				return f.box.read(ctx)
+			}
+			older := f.binding
+			older.EventID = "slow"
+			if out, err := f.s.Begin(ctx, BeginInput{Binding: older, Query: "slow request"}); err == nil || out.RequestID != "" {
+				t.Fatalf("stale read registered a request: %s", out.Status)
+			}
+			if phase == "newer-request" {
+				callRecallTool(t, f.s, newer, "memory_context", `{}`)
+			}
+		})
+	}
+}
+
 func TestRecallStaleCancellationAndResetCannotAffectNewGeneration(t *testing.T) {
 	f := newRecallFixture(t)
 	old, first := beginRecall(t, f, "old")
 	current, second := beginRecall(t, f, "new")
 	if first.RequestID == second.RequestID {
 		t.Fatal("new observation reused request generation")
+	}
+	for _, event := range []string{old.EventID, current.EventID} {
+		b := old
+		if event == old.EventID {
+			b.TurnID = current.TurnID
+		}
+		r, err := f.s.CancelObservation(t.Context(), b, true, event)
+		if err != nil || r.Status != "stale" || r.Epoch != second.Epoch {
+			t.Fatalf("unrelated job or turn reset the current request: %s %v", r.Status, err)
+		}
 	}
 	for _, reset := range []bool{false, true} {
 		r, err := f.s.Cancel(old, reset)

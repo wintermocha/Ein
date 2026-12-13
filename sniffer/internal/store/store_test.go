@@ -83,6 +83,11 @@ func TestStrictFrontmatterRoundTrip(t *testing.T) {
 		{"alias", strings.Replace(base, "description: hello", "description: *value", 1)},
 		{"object-tag", strings.Replace(base, "description: hello", "description: !custom hello", 1)},
 		{"sequence-type", strings.Replace(base, "description: hello", "description: hello\ntags: [12]", 1)},
+		{"always-on-string", strings.Replace(base, "description: hello", "description: hello\nalways_on: \"true\"", 1)},
+		{"always-on-legacy-bool", strings.Replace(base, "description: hello", "description: hello\nalways_on: yes", 1)},
+		{"always-on-number", strings.Replace(base, "description: hello", "description: hello\nalways_on: 1", 1)},
+		{"always-on-null", strings.Replace(base, "description: hello", "description: hello\nalways_on: null", 1)},
+		{"bool-tagged-sequence", strings.Replace(base, "description: hello", "description: hello\ntags: !!bool [tag]", 1)},
 		{"unsafe-id", strings.Replace(base, "id: m-example", "id: ../../escape", 1)},
 		{"oversize", base + strings.Repeat("x", 100000)},
 	} {

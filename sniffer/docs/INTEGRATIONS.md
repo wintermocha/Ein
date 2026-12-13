@@ -9,7 +9,7 @@ Ein / Sniffer v0.4.0은 **제품별 네이티브 기억 에이전트(memory agen
 | 주 세션 | 기억 에이전트 대화 | 실행·연결 주체 | 메인에 전달하는 경계 | 고정 모델 설정 |
 | --- | --- | --- | --- | --- |
 | Claude Code CLI | 같은 Claude 호스트가 관리하는 요청별 네이티브 자식 에이전트 | TS mod의 `agent.register/spawn` | `prompt.submit` 컨텍스트, 실제 메인 `tool.run` 결과 컨텍스트 | `claude-haiku-5-5`, effort `medium` |
-| Codex CLI | 별도 `codex app-server`의 유지되는 스레드 | 런처 소유 Go 코디네이터와 JSON-RPC | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`의 `additionalContext` | `gpt-6-luna`, reasoning `low`, service tier `fast` |
+| Codex CLI | 별도 `codex app-server`의 유지되는 스레드 | 런처 소유 Go 코디네이터와 JSON-RPC | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`의 `additionalContext` | `gpt-6-luna`, reasoning `low`, service tier `fast` |
 | Antigravity CLI (`agy`) | stdin을 열어 둔 headless streaming 대화 | 런처 소유 Go 코디네이터와 stream JSON | `PreInvocation`의 `injectSteps` | `gemini-4-hydrogen-low` |
 
 Claude Code 연동에는 상주 Go HTTP 워커가 필요하지 않습니다. Claude 기억 에이전트의 모델 실행은 Claude Code가 직접 맡고, TS mod는 짧은 `sniffer bridge` 호출로 Go 코어만 이용합니다. 반면 Codex와 `agy`는 Go 코디네이터가 상주하면서 각 제품의 네이티브 대화 프로토콜을 직접 관리합니다. 어느 제품도 매번 `claude -p`나 `codex exec`를 새로 띄워 판단기를 실행하는 방식은 아닙니다. [C1][C2][X1][A2]
@@ -76,13 +76,13 @@ TS mod는 회상 요청마다 Haiku 5.5 / `medium` 설정의 새 비공개 에�
 
 `agent.report`는 부모에게 자동 전달되기 전에 mod가 소비합니다. 자식 에이전트는 `decision`, 최대 3개의 `{id,revision}`, `reason`만 반환합니다. TS mod는 이 Decision을 큐에 넣었다가, 실제 주입 직전에 Go `bridge complete`로 현재 요청·범위·epoch·`revision`을 한 번 더 확인합니다. 주 세션은 저장된 설명과 출처를 받습니다.
 
-초기 대기 예산은 기본 1,000ms이며 `EIN_SNIFFER_PROMPT_WAIT_MS`(0~5,000 정수)로 바꿀 수 있습니다. 이 시간 안에 끝나지 않은 결과는 다음 실제 메인 도구 결과 경계까지 기다려 주입합니다. 도구 호출 없이 바로 끝나는 턴에는 늦은 기억이 들어가지 않을 수 있으며, 기억을 넣기 위해 가짜 사용자 턴을 만들지는 않습니다.
+세션 시작 시 `bridge prepare`가 `always_on: true`인 기본 기억을 준비하고, `prompt.submit`의 `bridge bootstrap`이 현재 유효한 기억의 설명과 출처를 전달합니다. 두 호출은 각각 750ms로 제한합니다. 추가 검색 모델의 기본 대기는 0ms이며, `EIN_SNIFFER_PROMPT_WAIT_MS`를 1~5,000으로 지정하면 대기를 추가합니다. 늦게 준비된 결과는 현재 턴의 실제 메인 도구 결과에 실을 수 있습니다.
 
 읽기 도구는 비공개 에이전트만 쓸 수 있고, `memory_save`와 `memory_promote`는 메인 모델만 쓸 수 있으며 호스트의 권한 확인 이후인 `tool.run` 단계에서 실행합니다. 일반 서브에이전트도 writer 도구는 쓸 수 없고, 명령 실행·웹 검색·에이전트 추가 생성 권한도 기억 에이전트에는 열지 않습니다.
 
 ### 생명주기와 인증
 
-이전 자식이 아직 검색 중일 때 새 질문이 들어오면 이전 요청을 취소하고 그 에이전트를 비활성화합니다. 늦게 도착한 보고서는 조용히 소비하고, 종료된 에이전트 ID의 도구 호출은 계속 차단합니다. 메인 턴 Stop, 턴 종료, 대화 압축 성공, 세션 종료 시에도 상태를 정리합니다.
+새 질문이 들어오면 이전 자식을 정리합니다. 직전 턴이 정상 답변으로 끝났다면 이미 보고받은 미전달 참조를 다음 사용자 질문에서 한 번 재검토합니다. 중단·압축·세션 종료 시에는 이 참조도 폐기합니다.
 
 네이티브 자식 에이전트는 메인 Claude 세션의 기존 로그인 인증을 그대로 씁니다. TS mod가 자격 증명 파일을 열거나 복사하지 않으며, Node의 `fs`, `child_process`, 외부 npm 라이브러리를 로드하지 않고 공식 `$` API만 사용합니다. 자세한 API 계약, 실패 처리, 모의 테스트 내역은 [CLAUDE-MOD.md](CLAUDE-MOD.md)를 참고하세요.
 
@@ -121,7 +121,7 @@ Go 코디네이터는 필요할 때 `codex app-server --stdio --no-daemon`을 �
 
 주입 출력은 `hookSpecificOutput.additionalContext`를 사용합니다. 예제 설정에서는 이 컨텍스트를 돌려주는 핸들러에 `additionalContextLimit:0`을 넣어 두었는데, Go 엔진이 먼저 기본 12 KiB(설정상 최대 32 KiB)로 출력을 제한하므로 제품 측 기본 잘라내기가 reference JSON 중간을 끊어 버리지 않게 하기 위해서입니다(이 설정은 Sniffer 핸들러에만 적용합니다). [X1] `PreModelRequest`와 `PostModelRequest`는 주입 지점으로 쓰지 않으며, `SessionStart`의 `source:compact` 이벤트에서만 문맥 epoch를 바꿉니다. hook 페이로드에 이벤트 ID가 없으면 실행마다 새 ID를 만들어, 사용자가 같은 문장을 다시 입력했더라도 이전 이벤트와 같은 것으로 오인하지 않게 처리합니다.
 
-초기 대기 시간(기본 1초) 안에 기억을 찾지 못하면 다음 도구 호출 전후에 결과를 전달합니다. 그 전에 답변이 끝나면 해당 턴에는 기억이 반영되지 않을 수 있습니다.
+`SessionStart`에서 기본 기억을 전달하고 `UserPromptSubmit`에서도 아직 전달되지 않은 기본 기억을 확인합니다. 프롬프트가 시작한 추가 검색은 백그라운드에서 진행하며, 같은 턴에는 다음 도구 호출 전후에 결과를 전달할 수 있습니다. 정상 `Stop` 뒤에는 다음 질문에서 미전달 결과를 재검토합니다. `Interrupt`와 `SessionEnd`는 현재 회상과 보관한 결과를 취소합니다.
 
 ### 취소와 재연결
 
@@ -176,7 +176,7 @@ sniffer --home /absolute/ein-home mcp \
 
 메인 hook의 기억 주입은 `PreInvocation`의 `injectSteps[].systemMessage.systemMessage`로 전달합니다. `PostToolUse`는 관찰 내용을 갱신합니다. 문서화된 `agy` 페이로드에는 도구 결과 전체가 들어 있지 않으므로 도구 이름, 허용된 인자, 오류 텍스트만 사용하며 `transcriptPath` 파일을 따로 열어 보충하지는 않습니다. [A1]
 
-Stop 이벤트는 진행 중인 회상 작업만 취소할 뿐 메인 CLI 전체를 끄지 않습니다. 스트리밍 프로토콜에 없는 임의의 인터럽트 메시지를 보내는 대신 소유한 headless 프로세스 그룹을 종료하고, 다음 요청에서 새 대화를 시작합니다. 복구 시에는 새 대화임을 표시하고 최근 관찰 내용 일부를 초기 문맥으로 넘기며, 누락된 이전 관찰이나 모델 내부 추론을 복원한 것처럼 다루지 않습니다(확인되지 않은 압축 이벤트도 가정하지 않습니다).
+`SessionStart`에서 기본 기억 참조를 준비하고 첫 `PreInvocation`에서 주입합니다. `Stop`에 `terminationReason: model_stop`과 `fullyIdle: true`가 함께 있으면 정상 종료로 보고 다음 질문에서 결과를 재검토합니다. 다른 `Stop`은 현재 회상을 취소하고 미전달 결과를 폐기합니다. 다음 요청에 새 기억 대화가 필요하면 최근 관찰 일부로 시작합니다.
 
 `agy` 역시 기존 사용자 계정과 제품 로그인 환경을 그대로 사용하며, Sniffer가 자격 증명이나 키체인 파일을 읽고 바꾸지 않습니다. [A4]
 
@@ -220,7 +220,7 @@ writer의 저장은 `markdown`, `if_revision`, `request_id`를, 승격은 `id`, 
 
 전달 이력은 제품, 메인 대화, 프로젝트, 컨텍스트 epoch, 기억 ID 및 내용 해시(`content_hash`)에 연결됩니다. 자동 요약은 `revision`·범위·만료 시각의 해시도 비교해 변경된 참조를 한 번 더 전달할 수 있습니다. 검색만으로는 전달 완료로 치지 않고 실제 컨텍스트를 내보내는 경계에서 `claim`한 뒤 `ACK`를 남깁니다. command hook의 stdout 출력 성공이나 mod 컨텍스트 전달이 모델의 이해까지 보장하지는 않으므로, 전달 여부를 확인하기 어려울 때는 보수적으로 `uncertain`으로 남깁니다.
 
-Codex와 `agy` 코디네이터의 초기 대기 시간은 기본 1,000ms이며 설정의 `recall.wait_millis`로 0~5,000ms 사이에서 조정할 수 있고, 전체 실행 제한은 기본 60초입니다. Claude의 초기 대기 시간은 `EIN_SNIFFER_PROMPT_WAIT_MS`로 정하며 실행 제한은 45초입니다. 모든 경로에서 초기 대기를 넘긴 늦은 기억은 다음 실제 주입 경계에서만 들어가며, 메인 턴이 먼저 끝나면 진행 중인 회상을 취소합니다.
+정상 종료 뒤 미전달 참조는 60초 안에 도착한 같은 대화의 다음 사용자 요청에서만 재검토합니다. 작업 폴더·프로젝트·범위 계층과 epoch가 유지되고 새 질문의 검색 결과에 같은 ID와 revision이 있어야 합니다. 만료와 중복, 출력 상한도 적용합니다. Codex와 `agy`의 `recall.wait_millis: 0`은 기본 기억을 포함한 자동 회상을 끕니다. 수동 조회는 계속 사용할 수 있습니다. [설정 기본값](OPERATIONS.md)
 
 외부 벡터 DB나 별도 유료 기억 저장 서비스는 쓰지 않습니다. 다만 기억 에이전트의 모델 호출에는 각 제품의 기존 계정과 요금제, 사용량 한도가 그대로 적용됩니다.
 
@@ -240,7 +240,7 @@ go test ./...
 node --test adapters/claude-mod/hooks/register.test.mjs
 ```
 
-모의 테스트 통과만으로 세 제품의 Mac 실환경 통합 동작이 검증되었다고 보기는 어렵습니다. 실환경에서 확인할 항목과 절차, 제품별 실행 기록은 [에이전트별 실사용 검증](../../docs/live-verification.md)에 있습니다. 기억 쪽에서는 다른 프로젝트의 기억 제외(C4), 후속 질문에서의 회상과 기억 대화 유지(C5), 같은 `revision`의 반복 주입(C6), 취소·대화 압축·새 질문 뒤의 늦은 결과 무시(C7)를 그 문서의 4절에서 확인합니다.
+실제 제품에서 확인할 절차와 실행 기록은 [에이전트별 실사용 검증](../../docs/live-verification.md) 4절에 있습니다. 프로젝트 격리(C4), 후속 질문과 기억 대화 유지(C5), 중복 방지(C6), 취소·압축 뒤의 늦은 결과 폐기(C7)를 확인합니다. 첫 판단 전 기본 기억 전달(C10)과 정상 종료 뒤 관련 질문에서의 미전달 기억 재검토(C11)도 각각 확인합니다.
 
 ## 공식 참고 자료
 

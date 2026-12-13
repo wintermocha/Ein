@@ -177,7 +177,7 @@ func TestLauncherWorkerLifetimeAndExplicitRecall(t *testing.T) {
 	// memory through the live worker. It never simulates a paid LLM response.
 	script := filepath.Join(base, "fake-codex")
 	body := `#!/bin/sh
-if [ "$1" = app-server ]; then exit 0; fi
+if [ "$1" = app-server ] || { [ "$1" = --no-daemon ] && [ "$2" = app-server ]; }; then exit 0; fi
 printf '%s' "$EIN_SNIFFER_ENDPOINT" > "$TEST_ENDPOINT_FILE"
 printf '%s' "$$" > "$TEST_MAIN_PID_FILE"
 printf '{"hook_event_name":"UserPromptSubmit","session_id":"launcher-test","cwd":"%s","prompt":"development port"}\n' "$PWD" | "$EIN_SNIFFER_BIN" hook codex >/dev/null

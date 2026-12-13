@@ -13,6 +13,7 @@ type Memory struct {
 	Key           string      `json:"key,omitempty" yaml:"key,omitempty"`
 	Aliases       []string    `json:"aliases,omitempty" yaml:"aliases,omitempty"`
 	Tags          []string    `json:"tags,omitempty" yaml:"tags,omitempty"`
+	AlwaysOn      bool        `json:"always_on,omitempty" yaml:"always_on,omitempty"`
 	UpdatedAt     string      `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
 	Expires       string      `json:"expires,omitempty" yaml:"expires,omitempty"`
 	DerivedFrom   *Provenance `json:"derived_from,omitempty" yaml:"derived_from,omitempty"`

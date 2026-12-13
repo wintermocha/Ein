@@ -42,9 +42,14 @@ func TestDecodeHosts(t *testing.T) {
 		{"claude", `{"event":"prompt.submit","session_id":"c1","cwd":"/project","query":"배포 deploy","turn_id":"t1"}`, "c1", "배포 deploy", false, false},
 		{"codex", `{"hook_event_name":"UserPromptSubmit","session_id":"c2","prompt":"기억 검색","cwd":"/p"}`, "c2", "기억 검색", false, false},
 		{"codex", `{"hook_event_name":"SessionStart","session_id":"c2","source":"compact"}`, "c2", "", true, false},
-		{"codex", `{"hook_event_name":"Stop","session_id":"c2"}`, "c2", "", false, true},
+		{"codex", `{"hook_event_name":"Stop","session_id":"c2"}`, "c2", "", false, false},
+		{"codex", `{"hook_event_name":"Interrupt","session_id":"c2"}`, "c2", "", false, true},
+		{"codex", `{"hook_event_name":"SessionEnd","session_id":"c2"}`, "c2", "", false, true},
 		{"agy", `{"hookEventName":"PreInvocation","conversationId":"a1","workspacePaths":["/a","/b"],"lastUserInput":"search cache","invocationNum":3}`, "a1", "search cache", false, false},
-		{"antigravity", `{"hookEventName":"Stop","conversationId":"a1","terminationReason":"model_stop","fullyIdle":true}`, "a1", "", false, true},
+		{"antigravity", `{"hookEventName":"Stop","conversationId":"a1","terminationReason":"model_stop","fullyIdle":true}`, "a1", "", false, false},
+		{"agy", `{"hookEventName":"Stop","conversationId":"a1","terminationReason":"model_stop","fullyIdle":false}`, "a1", "", false, true},
+		{"agy", `{"hookEventName":"Stop","conversationId":"a1","terminationReason":"cancelled","fullyIdle":true}`, "a1", "", false, true},
+		{"agy", `{"hookEventName":"Stop","conversationId":"a1"}`, "a1", "", false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.host+tt.query, func(t *testing.T) {

@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "palette": [
+    { "title": "Ein 열기", "command": "mod.open", "args": { "name": "ein" }, "words": "아인 프로젝트 에이전트 기억 Slack Cue" },
+    { "title": "Ein 오른쪽에 열기", "command": "pane.split", "args": { "direction": "right", "mod": "ein" }, "words": "아인 사이드바" },
+    { "title": "Ein 새 탭에서 열기", "command": "tab.new", "args": { "name": "Ein", "mod": "ein" }, "words": "아인" }
+  ]
+}

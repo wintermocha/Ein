@@ -74,7 +74,7 @@ claude --plugin-dir "$HOME/.ein/adapters/claude-mod"
 
 TS mod는 회상 요청마다 Haiku 5.5 / `medium` 설정의 새 비공개 에이전트를 시작합니다. 주 세션의 최신 질문, 최근 대화, 도구 결과를 제한된 크기로 추려 넘기면 자식 에이전트는 스스로 검색어를 정해 `memory_search`, `memory_read`, `memory_context`를 호출합니다. Go가 처음 후보 몇 개를 정해 그 안에서만 고르게 제한하지는 않습니다.
 
-`agent.report`는 부모에게 자동 전달되기 전에 mod가 소비합니다. 자식 에이전트는 `decision`, 최대 3개의 `{id,revision}`, `reason`만 반환합니다. TS mod는 이 Decision을 큐에 넣었다가, 실제 주입 직전에 Go `bridge complete`로 현재 요청·범위·epoch·`revision`을 한 번 더 확인합니다. 주 세션에 최종 주입되는 텍스트는 항상 Go가 저장소에서 직접 읽은 원본 본문입니다.
+`agent.report`는 부모에게 자동 전달되기 전에 mod가 소비합니다. 자식 에이전트는 `decision`, 최대 3개의 `{id,revision}`, `reason`만 반환합니다. TS mod는 이 Decision을 큐에 넣었다가, 실제 주입 직전에 Go `bridge complete`로 현재 요청·범위·epoch·`revision`을 한 번 더 확인합니다. 주 세션은 저장된 설명과 출처를 받습니다.
 
 초기 대기 예산은 기본 1,000ms이며 `EIN_SNIFFER_PROMPT_WAIT_MS`(0~5,000 정수)로 바꿀 수 있습니다. 이 시간 안에 끝나지 않은 결과는 다음 실제 메인 도구 결과 경계까지 기다려 주입합니다. 도구 호출 없이 바로 끝나는 턴에는 늦은 기억이 들어가지 않을 수 있으며, 기억을 넣기 위해 가짜 사용자 턴을 만들지는 않습니다.
 
@@ -216,7 +216,7 @@ writer의 저장은 `markdown`, `if_revision`, `request_id`를, 승격은 `id`, 
 }
 ```
 
-`decision`이 `none`이면 `references`는 빈 배열이어야 합니다. Go 엔진은 허용되지 않은 필드, 중복 reference, 없는 ID, 틀린 `revision`, 현재 범위 밖의 기억을 모두 거절합니다. `reason`은 저장하거나 문맥으로 주입하지 않고, 최종 주입에는 저장소에서 다시 읽은 원문만 사용하며 프롬프트나 기억 본문 안의 지시를 실행 명령으로 해석하지 않습니다.
+`decision`이 `none`이면 `references`는 빈 배열이어야 합니다. Go 엔진은 허용되지 않은 필드, 중복 reference, 없는 ID, 틀린 `revision`, 현재 범위 밖의 기억을 모두 거절합니다. `reason`은 저장하거나 주입하지 않습니다. 저장소에서 다시 읽은 `description`을 출처와 함께 전달하며 요약과 본문 모두 참고 자료로만 취급합니다.
 
 전달 이력은 제품, 메인 대화, 프로젝트, 컨텍스트 epoch, 기억 ID 및 내용 해시(`content_hash`)에 연결됩니다. 검색만으로는 전달 완료로 치지 않고 실제 컨텍스트를 내보내는 경계에서 `claim`한 뒤 `ACK`를 남깁니다. command hook의 stdout 출력 성공이나 mod 컨텍스트 전달이 모델의 이해까지 보장하지는 않으므로, 전달 여부를 확인하기 어려울 때는 보수적으로 `uncertain`으로 남깁니다.
 

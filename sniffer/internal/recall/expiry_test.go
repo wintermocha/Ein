@@ -49,7 +49,7 @@ func TestAutomaticRecallSkipsExpiredMemoryAndItsOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := completeRecall(t, f.s, b, chooseRecall(snap.Memories[0], snap.Memories[1]), "claimed")
-	if strings.Contains(out.Context, "Fictional local retry rule.") || !strings.Contains(out.Context, "Fictional team retry rule.") {
+	if strings.Contains(out.Context, "m-local") || !strings.Contains(out.Context, "m-team") {
 		t.Fatalf("unexpected injected context: %s", out.Context)
 	}
 }

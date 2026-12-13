@@ -143,7 +143,9 @@ func TestNativeEventsThroughHTTPDeliveryAndAcknowledgement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !json.Valid(encoded) || !bytes.Contains(encoded, []byte("m-project")) || bytes.Contains(encoded, []byte("PRIVATE_SIBLING_SENTINEL")) {
+			m := workerSnapshot().Memories[0]
+			if !json.Valid(encoded) || !bytes.Contains(encoded, []byte(m.ID)) || !bytes.Contains(encoded, []byte(m.Revision)) ||
+				!bytes.Contains(encoded, []byte(m.Description)) || bytes.Contains(encoded, []byte(m.Body)) || bytes.Contains(encoded, []byte("PRIVATE_SIBLING_SENTINEL")) {
 				t.Fatalf("invalid native output: %s", encoded)
 			}
 			var envelope map[string]json.RawMessage

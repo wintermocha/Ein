@@ -71,7 +71,7 @@ async function workerArgs({ purpose, runner, model, effort, cwd, signal, access,
   }
 }
 
-export async function workerTask(args: string[]) {
+export async function workerTask(args: string[], { showStderr = true } = {}) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
     console.log(taskUsage + "\n--effort sets the Codex worker's reasoning effort for this task.\n" + cleanUsage);
     return;
@@ -88,7 +88,7 @@ export async function workerTask(args: string[]) {
   let worktree: Awaited<ReturnType<typeof createTaskWorktree>> | undefined;
   let uncertainExit = false;
   try {
-    if (options.selection) console.error(`Ein: requested ${options.selection}`);
+    if (showStderr && options.selection) console.error(`Ein: requested ${options.selection}`);
     const cwd = realpathSync(process.cwd());
     if (options.worktree) {
       const config = worktreeConfig();
@@ -96,7 +96,8 @@ export async function workerTask(args: string[]) {
       await cloneWorktreeDependencies(worktree.root, worktree.directory, { settings: config?.taskWorktrees, config, signal: controller.signal });
     }
     const reply = await runWorker({ ...options, purpose: "task", cwd: worktree ? await worktreeCwd(worktree.cwd) : cwd,
-      task, signal: controller.signal, showStderr: true, ...(worktree && { env: worktreeEnvironment() }) });
+      task, signal: controller.signal, showStderr, ...(worktree && { env: worktreeEnvironment() }) });
+    if (!showStderr && worktree) console.log("워크트리 " + worktree.directory);
     process.stdout.write(reply.endsWith("\n") ? reply : reply + "\n");
   } catch (error) {
     uncertainExit = error instanceof WorkerCleanupError;
@@ -108,7 +109,7 @@ export async function workerTask(args: string[]) {
           await writeFile(worktree.directory + ".preserved", "", { mode: 0o600 });
         const now = new Date();
         await utimes(worktree.directory + ".owner", now, now);
-        await reportTaskWorktree(worktree);
+        if (showStderr) await reportTaskWorktree(worktree);
       }
     } finally {
       process.off("SIGTERM", cancel);

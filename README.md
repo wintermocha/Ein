@@ -8,6 +8,8 @@
 
 ## 지금 쓸 수 있는 도구
 
+**Ein Desktop**은 Herdr Desktop 안에서 프로젝트별 에이전트를 열고 기억과 작업을 관리하는 패널입니다. Ein 설치 후 `ein desktop install`을 실행하고 Herdr에서 **⌘⇧P → Ein 열기**를 선택하세요. 오른쪽 분할 창이나 별도 탭으로 열 수도 있습니다. [데스크톱 설치 및 사용법](desktop/README.md)
+
 **Ein Cue**는 대화 중인 Herdr 창에서 음성으로 글을 씁니다. Claude·Codex·Antigravity 입력창에서 **F8**을 누르고 말하면 Mac의 Whisper가 받아쓰는 내용이 보입니다. **Enter**로 녹음을 마치면 최근 대화와 작성 중이던 글을 참고해 방금 말한 부분을 다듬습니다. 기본 설정에서는 같은 입력창에서 결과를 확인하고 **Enter**로 보냅니다. 설치할 때 켜거나 나중에 `ein cue enable`을 실행하세요. [설치와 사용법](docs/voice.md) · [샘플 설명서](examples/herdr-voice/README.md) · [검증 기록](examples/herdr-voice/VALIDATION.md)
 
 **Ein Slack CLI**는 Slack 대화를 로컬 코딩 에이전트에 연결합니다. 소유자가 채널에서 봇을 멘션해 `project:ein 테스트 결과를 확인해 줘`라고 보내면, 아인이 등록된 프로젝트 폴더에서 작업 세션을 열고 결과를 같은 스레드에 답합니다. 그 스레드에서 “실패한 테스트만 다시 봐 줘”라고 하면 같은 세션이 작업을 이어갑니다. [Slack CLI 운영 가이드](docs/slack-cli.md)

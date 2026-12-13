@@ -372,8 +372,9 @@ func TestWorkerAgentChoosesItsOwnSearchAndCannotReadSiblingScope(t *testing.T) {
 	}
 }
 
-func TestWorkerDuplicateDeliveryUsesContentAcrossCommitsAndPromotion(t *testing.T) {
+func TestWorkerRedeliversOnlyChangedReferencesAcrossCommitsAndPromotion(t *testing.T) {
 	f := newEngineFixture(t, "codex", allDecision)
+	f.box.change(func(s *model.Snapshot) { s.Memories[0].Expires = "9998-01-01T00:00:00Z" })
 	firstEvent := f.event("first", "retry key")
 	first := handleOK(t, f.e, firstEvent)
 	if first.Status != "claimed" || first.DeliveryID == "" {
@@ -405,8 +406,24 @@ func TestWorkerDuplicateDeliveryUsesContentAcrossCommitsAndPromotion(t *testing.
 		s.Memories[0].Revision = strings.Repeat("6", 40)
 		s.Memories[0].Path = "groups/work/m-project.md"
 	})
-	if out := handleOK(t, f.e, f.event("promoted", "retry key")); out.Context != "" {
-		t.Fatalf("whole-memory promotion repeated the same content: %+v", out)
+	promoted := handleOK(t, f.e, f.event("promoted", "retry key"))
+	if promoted.Status != "claimed" || !strings.Contains(promoted.Context, strings.Repeat("6", 40)) ||
+		!strings.Contains(promoted.Context, `"scope":"group:work"`) || strings.Contains(promoted.Context, "m-team") {
+		t.Fatalf("promotion must deliver only the updated reference: %s", promoted.Status)
+	}
+	acknowledge(t, f.e, promoted)
+	f.box.change(func(s *model.Snapshot) {
+		s.Memories[0].Expires = "9999-01-01T00:00:00Z"
+		s.Memories[0].Revision = strings.Repeat("8", 40)
+	})
+	renewed := handleOK(t, f.e, f.event("extended", "retry key"))
+	if renewed.Status != "claimed" || !strings.Contains(renewed.Context, strings.Repeat("8", 40)) ||
+		!strings.Contains(renewed.Context, `"expires":"9999-01-01T00:00:00Z"`) || strings.Contains(renewed.Context, "m-team") {
+		t.Fatalf("expiry extension must deliver only the updated reference: %s", renewed.Status)
+	}
+	acknowledge(t, f.e, renewed)
+	if out := handleOK(t, f.e, f.event("after-extension", "retry key")); out.Status != "duplicate" || out.Context != "" {
+		t.Fatalf("the renewed reference was repeated: %s", out.Status)
 	}
 	f.box.change(func(s *model.Snapshot) {
 		s.Memories[0].Body = "Updated fictional local payment rule."
@@ -418,7 +435,7 @@ func TestWorkerDuplicateDeliveryUsesContentAcrossCommitsAndPromotion(t *testing.
 		t.Fatalf("only changed content should be delivered: %+v", changed)
 	}
 	sessions, runs := f.agents.observations()
-	if len(sessions) != 1 || len(runs) != 5 {
+	if len(sessions) != 1 || len(runs) != 7 {
 		t.Fatalf("normal observations did not use one persistent agent: sessions=%d runs=%d", len(sessions), len(runs))
 	}
 }

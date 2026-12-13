@@ -256,10 +256,13 @@ C10은 다른 항목과 분리한 새 검증 환경에서 실행합니다. 자�
 
 Claude Code의 C5는 `--debug-file` 로그에서 기억 에이전트 ID를 봅니다. Codex와 agy에서 기억 대화가 이어지는지 확인하는 방법은 실측 기록이 없습니다.
 
-**C6 확인.** 전달 기록 파일은 세션마다 하나입니다. C5를 마친 세션의 파일(가장 최근에 바뀐 파일)에서 `.events`는 회상 시도, `.deliveries`는 실제 주입입니다. 기억마다 `x1`이면 통과입니다.
+**C6 확인.** 전달 기록 파일은 세션마다 하나이고, 파일 이름은 제품 이름·대화 ID·프로젝트 ID로 만든 키(`session_key`)입니다. 같은 `EIN_HOME`을 다른 세션이 함께 쓰므로 수정 시각으로 고르지 않고 C5 세션의 ID로 키를 계산해 고릅니다. Claude Code의 세션 ID는 `/status`의 Session ID나 herdr의 Claude 통합이 있을 때 `herdr agent get <pane>`의 `agent_session.value`입니다. 제품 이름은 `claude`, `codex`, `agy` 중 하나입니다. 세션 ID를 모르거나 계산한 파일이 없거나 파일의 `session_key`가 다르면 판정을 보류합니다. 파일에서 `.events`는 회상 시도, `.deliveries`는 실제 주입입니다. 기억마다 `x1`이면 통과입니다.
 
 ```sh
-f=$(ls -t "$EIN_HOME"/memory/state/deliveries/*.json | head -1)
+key() { for p in "$@"; do printf '%s:%s' "${#p}" "$p"; done | shasum -a 256 | cut -d' ' -f1; }
+k=$(key claude "<C5 세션 ID>" verify-alpha)   # 폴더 바인딩이 없는 시험 프로젝트 기준
+f="$EIN_HOME/memory/state/deliveries/$k.json"
+test "$(jq -r .session_key "$f")" = "$k" || echo '보류: C5 세션의 전달 기록을 찾지 못함'
 jq -r '"events=\(.events|length) epoch=\(.epoch)", ([.deliveries[].memories[] | "\(.id) \(.content_hash[0:12])"] | group_by(.) | map("\(.[0]) x\(length)") | .[])' "$f"
 ```
 

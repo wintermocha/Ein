@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { SetupError } from "../src/config";
-import { sessionRequest, startSessionSocket } from "../src/slack/session-ipc";
+import { nextSessionRequest, SessionDisconnected, SessionNotRunning, sessionRequest, startSessionSocket } from "../src/slack/session-ipc";
 
 let folder: string;
 let state: string;
@@ -70,4 +70,69 @@ test.each(["client", "listener"])("aborting the %s cancels a waiting next reques
   (side === "client" ? client : listener).abort();
   expect(await rejected).toBe(true);
   await cancelled.promise;
+});
+
+const untilAborted = (signal: AbortSignal) => new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+
+test("next keeps waiting while the receiver restarts and receives a message queued meanwhile exactly once", async () => {
+  const signal = AbortSignal.timeout(5000);
+  const waiting = Promise.withResolvers<void>();
+  server = await startSessionSocket(state, folder, async (_, request) => {
+    waiting.resolve();
+    await untilAborted(request);
+    return "unreachable";
+  }, signal);
+  const next = nextSessionRequest(state, folder, "lead", signal);
+  await waiting.promise;
+  await server.close();
+  server = undefined;
+
+  const queue = ["queued while the receiver was down"];
+  const claims: string[] = [];
+  server = await startSessionSocket(state, folder, async () => {
+    const message = queue.shift() ?? "empty";
+    claims.push(message);
+    return message;
+  }, signal);
+  expect(await next).toBe("queued while the receiver was down");
+  expect(claims).toEqual(["queued while the receiver was down"]);
+});
+
+test("next fails fast when no receiver was ever running", async () => {
+  await expect(nextSessionRequest(state, folder, "lead", AbortSignal.timeout(2500))).rejects.toBeInstanceOf(SessionNotRunning);
+});
+
+test("a request cut off by a receiver stop fails as a disconnect, not as a missing receiver", async () => {
+  const signal = AbortSignal.timeout(2500);
+  const waiting = Promise.withResolvers<void>();
+  server = await startSessionSocket(state, folder, async (_, request) => {
+    waiting.resolve();
+    await untilAborted(request);
+    return "unreachable";
+  }, signal);
+  const reply = sessionRequest(state, folder, { kind: "reply", receipt: "r1", text: "hi" }, signal);
+  const rejected = reply.then(() => undefined, (error: unknown) => error);
+  await waiting.promise;
+  await server.close();
+  server = undefined;
+  const error = await rejected;
+  expect(error).toBeInstanceOf(SessionDisconnected);
+  expect(error).not.toBeInstanceOf(SessionNotRunning);
+});
+
+test("aborting next while the receiver is away ends the wait", async () => {
+  const client = new AbortController();
+  const waiting = Promise.withResolvers<void>();
+  server = await startSessionSocket(state, folder, async (_, request) => {
+    waiting.resolve();
+    await untilAborted(request);
+    return "unreachable";
+  }, AbortSignal.timeout(5000));
+  const next = nextSessionRequest(state, folder, "lead", client.signal);
+  const rejected = next.then(() => false, () => true);
+  await waiting.promise;
+  await server.close();
+  server = undefined;
+  client.abort();
+  expect(await rejected).toBe(true);
 });

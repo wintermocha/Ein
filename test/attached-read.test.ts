@@ -80,3 +80,21 @@ console.log(JSON.stringify({type:"turn.completed"}));
     }
   }
 }, sessionTestMs);
+
+test("the delegate guidance names the read mode for investigation-only work", async () => {
+  const { configFile, success, connect, folder } = sessionFixture("Inspect the project");
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  writeFileSync(configFile, JSON.stringify({ ...config, taskVerification: { enabled: true } }));
+  const receiver = connect();
+  try {
+    await receiver.ready();
+    const prompt = await success(["slack", "next", "--session", "lead"]);
+    expect(prompt).toContain('"mode":"read"');
+    const receipt = readTurn(prompt).receipt;
+    expect(await success(["slack", "read", receipt])).toContain('"mode":"read"');
+  } finally {
+    receiver.child.kill("SIGKILL");
+    await receiver.child.exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, sessionTestMs);

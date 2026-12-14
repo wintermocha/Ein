@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, realpathSync, unlinkSync } from "node:fs";
+import { lstatSync, realpathSync, unlinkSync, watch } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import { z } from "zod";
@@ -29,11 +29,19 @@ const responseSchema = z.discriminatedUnion("ok", [
   z.strictObject({ ok: z.literal(false), error: z.string() }),
 ]);
 const maxFrameBytes = 1024 * 1024;
-const unavailable = () => new SetupError(`Slack 세션에 연결할 수 없습니다. 같은 폴더와 EIN_CONFIG에서 ${einCommand} slack connect를 실행하세요.`);
+const unavailable = () => new SetupError(`Slack 세션에 연결할 수 없습니다. 소유자가 같은 폴더와 EIN_CONFIG에서 ${einCommand} slack connect를 실행해 수신기를 시작한 뒤 같은 명령을 다시 실행하세요.`);
 export class SessionNotRunning extends SetupError {}
+/** The receiver accepted the connection and then went away. The agent only repeats its own command. */
+export class SessionDisconnected extends SetupError {
+  constructor(options?: ErrorOptions) {
+    super("Slack 세션 연결이 끊겼습니다. 수신기가 다시 연결되면 같은 명령을 다시 실행하세요.", options);
+  }
+}
+
+const socketDirectory = () => ensurePrivateDirectory(join("/tmp", "ein-slack-" + process.getuid?.()));
 
 function socketPath(stateFile: string, cwd: string) {
-  const directory = ensurePrivateDirectory(join("/tmp", "ein-slack-" + process.getuid?.()));
+  const directory = socketDirectory();
   const key = createHash("sha256").update(resolve(stateFile)).update("\0").update(realpathSync(cwd)).digest("hex");
   return join(directory, key + ".sock");
 }
@@ -58,7 +66,7 @@ function readFrame(socket: Socket): Promise<unknown> {
       cleanup();
       reject(error);
     }
-    function disconnected() { failed(unavailable()); }
+    function disconnected() { failed(new SessionDisconnected()); }
     function data(chunk: Buffer) {
       length += chunk.length;
       if (length > maxFrameBytes) return failed(new SetupError("Slack 세션 메시지가 1 MiB 제한을 넘었습니다."));
@@ -166,9 +174,50 @@ export async function sessionRequest(stateFile: string, cwd: string, request: Se
       throw new SessionNotRunning(unavailable().message, { cause: error });
     }
     if (error instanceof SetupError) throw error;
-    throw unavailable();
+    throw new SessionDisconnected({ cause: error });
   } finally {
     signal.removeEventListener("abort", stop);
     socket.destroy();
+  }
+}
+
+/** Resolves on the next change in the socket directory or when the signal aborts. */
+function socketDirectoryChange(signal: AbortSignal) {
+  const changed = Promise.withResolvers<void>();
+  const watcher = watch(socketDirectory(), () => changed.resolve());
+  // A removed directory or watch failure ends this wait; the next attempt recreates the directory.
+  watcher.once("error", () => changed.resolve());
+  const aborted = () => changed.resolve();
+  signal.addEventListener("abort", aborted, { once: true });
+  return {
+    changed: changed.promise,
+    close() {
+      watcher.close();
+      signal.removeEventListener("abort", aborted);
+    },
+  };
+}
+
+/**
+ * Waits for the next Slack message. Once the receiver has been reached, a restart only pauses the wait:
+ * the same request is sent again when the receiver's socket reappears. A receiver that was never running fails fast.
+ */
+export async function nextSessionRequest(stateFile: string, cwd: string, client: string, signal: AbortSignal): Promise<string> {
+  let reached = false;
+  for (;;) {
+    // Watching before connecting means a receiver that starts in between still wakes the wait.
+    const watching = socketDirectoryChange(signal);
+    try {
+      const outcome = await sessionRequest(stateFile, cwd, { kind: "next", client }, signal)
+        .then(value => ({ value }), (error: unknown) => ({ error }));
+      if ("value" in outcome) return outcome.value;
+      if (outcome.error instanceof SessionDisconnected) {
+        reached = true;
+        continue;
+      }
+      if (!(reached && outcome.error instanceof SessionNotRunning)) throw outcome.error;
+      await watching.changed;
+      signal.throwIfAborted();
+    } finally { watching.close(); }
   }
 }

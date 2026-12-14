@@ -205,6 +205,8 @@ test("the wizard re-asks rejected tokens and a blank owner answer, keeping token
   try {
     await answer("기존 앱]", "2");
     await answer("Basic Information → App ID", owner.appId);
+    await answer("(xapp-)", "xapp-1-AOTHER-1-abcdef");
+    await shows(`선택한 앱 ${owner.appId}가 아니라 다른 앱(AOTHER)의 앱 토큰입니다`);
     await answer("(xapp-)", appToken + appToken);
     await shows("두 번 붙여넣었는지 확인하세요");
     await answer("(xapp-)", appToken);
@@ -219,7 +221,7 @@ test("the wizard re-asks rejected tokens and a blank owner answer, keeping token
     peer.send(1, dm(code, "interactive"));
     await shows("DM을 받았습니다");
     await answer("Task Verification을 켤까요?", "y");
-    await shows("Task Verification: 켭");
+    await shows("Task Verification: 켬");
     await answer("DM으로 답장할까요?", "");
     await shows("y 또는 n을 입력하세요");
     await answer("DM으로 답장할까요?", "n");

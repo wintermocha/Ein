@@ -1,6 +1,6 @@
 import ky from "ky";
 import { z } from "zod";
-import { SetupError } from "../config";
+import { appTokenAppId, SetupError } from "../config";
 import { listenSocket, SocketFailure } from "../slack/socket";
 
 const userId = z.string().regex(/^[UW][A-Z0-9]+$/);
@@ -15,7 +15,7 @@ const directMessage = z.object({
 const installations = z.array(z.object({
   team_id: z.string().nullish(), user_id: z.string().nullish(), is_bot: z.boolean(),
 }));
-const opened = z.object({ ok: z.literal(true), url: z.string() });
+const opened = z.object({ ok: z.literal(true), url: z.url({ protocol: /^wss$/ }) });
 const slackError = z.object({ ok: z.literal(false), error: z.string().regex(/^[a-z_]+$/) });
 
 async function callSlack(method: string, token: string, signal: AbortSignal): Promise<unknown> {
@@ -43,7 +43,11 @@ export async function setupIdentity(botToken: string, signal: AbortSignal) {
 }
 
 /** Asks Slack for a Socket Mode URL without connecting, which proves the app token works. */
-export async function checkAppToken(appToken: string, signal: AbortSignal): Promise<void> {
+export async function checkAppToken(appToken: string, appId: string | undefined, signal: AbortSignal): Promise<void> {
+  const tokenApp = appTokenAppId(appToken);
+  if (appId && tokenApp && tokenApp !== appId) {
+    throw new SetupError(`선택한 앱 ${appId}가 아니라 다른 앱(${tokenApp})의 앱 토큰입니다. 같은 앱의 Basic Information에서 만든 토큰인지 확인하세요.`);
+  }
   const raw = await callSlack("apps.connections.open", appToken, signal);
   if (!opened.safeParse(raw).success) {
     throw new SetupError(`Slack apps.connections.open에 실패했습니다${errorCode(raw)}. connections:write 권한의 앱 토큰인지와 Socket Mode가 켜져 있는지 확인하세요.`);

@@ -1,7 +1,7 @@
 import type { Config, Runner } from "../config";
 import type { Job, JobQueue } from "./job-queue";
 import { SessionRouting, nonOwnerReply, role, type Target } from "./session-routing";
-import { AmbiguousWorkspaceError, DeliveryAmbiguousError, RunnerError, type SessionRef } from "../herdr/runners";
+import { AmbiguousWorkspaceError, claudeSessionUnreported, DeliveryAmbiguousError, RunnerError, type SessionRef } from "../herdr/runners";
 import { DispatchHold, turnResultSchema, type RunTurn } from "./turn-contract";
 import { TaskRunner } from "./task-runner";
 import { removeFinishedTurns, SessionLostError, TurnError, TurnLimitError } from "./turn-files";
@@ -23,6 +23,8 @@ function holdReason(error: unknown, runner: Runner): string {
       return "OMO 브리지가 세션 일치 여부나 준비 상태를 확인하지 못해 입력을 거부했습니다.";
     if (error.message === "Cannot verify the foreground agent; no input sent.")
       return "pane 전경에서 예약한 에이전트를 확인할 수 없어 입력하지 않았습니다.";
+    if (error.message === claudeSessionUnreported)
+      return "Claude 세션 ID를 확인할 수 없어 입력하지 않았습니다. herdr integration install claude로 herdr Claude 연동을 설치한 뒤 다시 시도하세요.";
     for (const executable of [runner, "herdr"]) {
       if (error.message === `Missing executable on PATH: ${executable}.`) {
         return `Missing executable on PATH: ${executable}. Install it before resuming this session.`;
@@ -48,7 +50,8 @@ function holdReason(error: unknown, runner: Runner): string {
 // A RunnerError outside a resend means the runner accepted no input; keep in sync with holdReason.
 const runnerHolds = [/^Missing executable on PATH: /u, /^(?:herdr [a-z-]+ [a-z-]+ failed \([a-z0-9_-]+\)\. )?Check that the Ein herdr server is running/u,
   /^Verify the saved \S+ session identity/u, /^Check the \S+ session's readiness/u,
-  /^예약한 pane의 OMO 브리지에서 세션을/u, /^OMO 브리지가 .+ 입력을 거부했습니다\.$/u, /입력하지 않았습니다\.$/u];
+  /^예약한 pane의 OMO 브리지에서 세션을/u, /^OMO 브리지가 .+ 입력을 거부했습니다\.$/u, /입력하지 않았습니다\.$/u,
+  /^Claude 세션 ID를 확인할 수 없어 입력하지 않았습니다\. /u];
 
 /** True when a held job never reached its agent, so a new attempt cannot repeat delivered work. */
 export function heldBeforeInput(job: Pick<Job, "stage" | "reason">): boolean {

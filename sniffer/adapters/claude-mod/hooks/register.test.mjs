@@ -27,9 +27,20 @@ const MODEL_ALIASES = ['sonnet', 'opus', 'haiku', 'fable'];
 //   output schema; a plugin tool's result must be a string or an array (live: "received object").
 const hostShaped = (result) => result.result === undefined || typeof result.result === 'string' || Array.isArray(result.result);
 // - claude-code-tools/index.d.ts, AgentOutput.handback: a subagent's report reaches its parent only
-//   through its SubagentHandback tool; a run that ends without it reports no decision.
+//   through its SubagentHandback tool; a run that ends without it reports no decision. Live 2.1.346
+//   transcripts show its input `{ message }` and its result `{ success, message }`.
+// - claude-code/index.d.ts, ToolCheckResult.decision: only auto mode's classifier may allow that
+//   report, and a classifier with no verdict asks and the call is refused (live: "Auto mode
+//   classifier gave no verdict for SubagentHandback (unavailable)" ... "permission denied").
 const HANDBACK = 'SubagentHandback';
 const noReport = 'The agent ended without the report it owed.';
+const handbackShaped = (result) => typeof result?.success === 'boolean' && typeof result.message === 'string';
+// - claude-code/index.d.ts, EngineEventOf['tool.call']: under Code Mode a hook hears the model's own
+//   REPL call only through a matcher spelling it; each call its script makes raises the tool events
+//   under that tool's name. Context returned from the REPL's own tool.run or an inner call never
+//   reaches the model (live: no hook_additional_context, the delivery ACKed uncertain); the next
+//   person prompt's prompt.submit context does.
+const SCRIPT = 'REPL';
 
 test('Bash denial stops the mod chain and guard failure delegates to normal permissions', async () => {
   const h = harness();
@@ -47,9 +58,9 @@ function harness(options = {}) {
   const handlers = new Map(), calls = [], trace = [], specs = [], toolSpecs = [], agents = new Map(), timers = [];
   let request = 0, child = 0, turn = 0, delivery = 0;
   const h = { handlers, calls, trace, specs, toolSpecs, agents, timers, active: undefined,
-    session: 'main-session', cwd: '/fictional/project', messages: [], sends: [], spawns: [], stops: [], sleeps: [], review: 'cleared',
+    session: 'main-session', cwd: '/fictional/project', messages: [], sends: [], spawns: [], stops: [], sleeps: [],
     afterToolRun: undefined, denyPermission: false, autoReport: options.autoReport, spawnModel: MODEL,
-    beginGate: undefined, completeStatus: undefined, failBridge: false, throwReview: false,
+    beginGate: undefined, completeStatus: undefined, failBridge: false, handbackVerdict: 'allow',
     processOverride: undefined, permissionChecks: 0, env: options.env || { EIN_SNIFFER_BIN: '/fictional/sniffer' },
     spawnedModels: [], listGate: undefined, raceFirstTurn: false, racedTurn: undefined,
     usage: { context: { window: 200000 }, rateLimits: [] }, logs: [] };
@@ -62,11 +73,12 @@ function harness(options = {}) {
   });
 
   h.emit = async (name, event = {}, base, origin = 'engine', signal = { aborted: false }) => {
-    const chain = (handlers.get(name) || []).filter((row) => !row.match || Object.entries(row.match).every(([key, value]) => event[key] === value));
+    const chain = (handlers.get(name) || []).filter((row) => row.match
+      ? Object.entries(row.match).every(([key, value]) => event[key] === value) : event.tool !== SCRIPT);
     async function dispatch(index, input) {
       if (index === chain.length) {
         if (base) return base(input);
-        if (name === 'agent.report') return { text: input.text, review: h.review };
+        if (name === 'agent.report') return { text: input.text };
         if (name === 'tool.offer' || name === 'agent.offer') return { isOffered: true };
         return input;
       }
@@ -155,7 +167,7 @@ function harness(options = {}) {
     } },
   };
 
-  h.call = async (event, origin = 'engine', fixture = { result: { content: 'real result' }, text: 'real result', ref: 42 }) => {
+  h.call = async (event, origin = 'engine', fixture = { result: { content: 'real result' }, text: 'real result', ref: 42 }, { script = false } = {}) => {
     const result = await h.emit('tool.call', event, async (input) => {
       h.permissionChecks++;
       if (h.denyPermission) return { deny: 'host permission denied' };
@@ -164,7 +176,9 @@ function harness(options = {}) {
         return fixture;
       }, origin);
       trace.push('tool-result-returned');
-      return h.afterToolRun ? h.afterToolRun(result) : result;
+      // Code Mode: neither the script tool's nor a script's own call passes context to the model.
+      const kept = script || event.tool === SCRIPT ? (({ context, ...rest }) => rest)(result) : result;
+      return h.afterToolRun ? h.afterToolRun(kept) : kept;
     }, origin);
     if (event.tool.startsWith(`mcp__${PLUGIN}__`) && !hostShaped(result)) {
       return { deny: `${event.tool} result does not match its output shape: expected string/array/undefined` };
@@ -174,24 +188,31 @@ function harness(options = {}) {
   h.report = async (id, value = picked, status = 'completed') => {
     const text = typeof value === 'string' ? value : JSON.stringify(value);
     if (status !== 'completed') return raiseReport(id, text, status);
-    const sent = await h.emit('tool.call', { tool: HANDBACK, agentId: id, report: text, tool_use_id: `handback-${id}` },
-      async (input) => h.emit('tool.run', input, async (executed) =>
-        ({ result: 'Report sent', report: await raiseReport(executed.agentId, executed.report, 'completed') })));
-    return sent.deny === undefined ? sent.report : raiseReport(id, noReport, 'completed');
+    let delivered;
+    const sent = await h.emit('tool.call', { tool: HANDBACK, agentId: id, message: text, tool_use_id: `handback-${id}` },
+      async (input) => {
+        if (h.handbackVerdict !== 'allow') return { deny: 'SubagentHandback tool permission denied' };
+        return h.emit('tool.run', input, async (executed) => {
+          delivered = await raiseReport(executed.agentId, executed.message, 'completed');
+          return { result: { success: true, message: 'Report sent' } };
+        });
+      });
+    if (sent.deny === undefined && !handbackShaped(sent.result)) throw new Error('SubagentHandback result does not match its output shape');
+    // A hook's answer, or a refusal, leaves the run to end without the report it owed.
+    return delivered || raiseReport(id, noReport, 'completed');
   };
   const raiseReport = async (id, text, status) => {
     const event = { agentId: id, subagentType: AGENT, status, provider: { plugin: PLUGIN, tier: 'user' }, text };
-    const result = await h.emit('agent.report', event, async (input) => {
-      if (h.throwReview) throw new Error('review interrupted');
-      trace.push('review'); return { text: input.text, review: h.review };
-    });
+    const result = await h.emit('agent.report', event, async (input) => { trace.push('review'); return { text: input.text }; });
     if (agents.has(id)) agents.get(id).status = 'completed';
     trace.push(result.consumed ? 'report-consumed' : 'report-delivered');
     return result;
   };
   h.flush = async () => { for (let i = 0; i < 4; i++) await tick(); };
+  // Lets `ms` pass for every live timer, as if each had been armed now.
+  h.elapse = (ms) => { for (const timer of timers) if (!timer.cancelled && !timer.fired && timer.ms <= ms) { timer.fired = true; timer.fn(); } };
   h.prompt = async (text = '가상 배포 규칙', extra = {}, base) => {
-    const value = await h.emit('prompt.submit', { text, wait: false, origin: { type: 'user' }, ...extra }, base || (async (event) => {
+    const value = await h.emit('prompt.submit', { text, wait: false, origin: { kind: 'composer' }, ...extra }, base || (async (event) => {
       trace.push('prompt-entered'); return { text: event.text, context: event.context };
     }));
     await h.flush(); return value;
@@ -356,11 +377,39 @@ test('a ready old decision is discarded at a new prompt and stale Go completion 
   assert.equal(result.context, undefined); assert.equal(h.op('ack').length, 0);
 });
 
-test('malformed, failed, flagged and review-error reports are all consumed without an injection', async () => {
-  for (const mode of ['malformed', 'extra-key', 'failed', 'flagged', 'review-error']) {
+test('a report the auto-mode classifier cannot judge still reaches main, and the reported child asks nothing more', async () => {
+  const h = harness(); h.handbackVerdict = 'ask';
+  await h.prompt(); await h.start();
+  assert.ok((await h.report('child-1')).consumed);
+  assert.equal((await h.step('child-1')).reachedModel, false);
+  const result = await h.call({ tool: 'Read', tool_use_id: 'read-after-report' });
+  assert.deepEqual(result.context, [canonical]);
+  assert.deepEqual(h.op('ack').map((call) => call.input.outcome), ['emitted']);
+  assert.deepEqual(h.stops, []);
+});
+
+test('a Code Mode turn’s decision reaches the model at the next person prompt and is ACKed emitted', async () => {
+  const h = harness(); await h.prompt('가상 배포 규칙'); const turnId = await h.start();
+  await h.call({ tool: SCRIPT, code: 'fictional script', tool_use_id: 'toolu-script-1' });
+  await h.report('child-1');
+  await h.call({ tool: 'Read', file_path: '/fictional/project/README.md', tool_use_id: 'repl-inner-1' },
+    'engine', undefined, { script: true });
+  await h.call({ tool: SCRIPT, code: 'next fictional script', tool_use_id: 'toolu-script-2' });
+  assert.equal(h.op('complete').length, 0, 'no tool boundary of a script turn may claim the decision');
+  await h.step(undefined, undefined, undefined, { turnId });
+  await h.emit('turn.complete', { turnId, reason: 'answer' });
+  h.elapse(113000); // live gap between the answer and the person's follow-up
+  h.processOverride = ({ op, input }) => op === 'bootstrap' && input.carry
+    ? bridgeReply({ status: 'claimed', context: canonical, delivery_id: 'carried', epoch: 0 }) : undefined;
+  const followUp = await h.prompt('가상 배포 규칙 다시');
+  assert.deepEqual(h.op('bootstrap')[1].input.carry, picked.references);
+  assert.deepEqual(followUp.context, [canonical]);
+  assert.deepEqual(h.op('ack').map((call) => [call.input.delivery_id, call.input.outcome]), [['carried', 'emitted']]);
+});
+
+test('malformed, extra-key and failed reports are all consumed without an injection', async () => {
+  for (const mode of ['malformed', 'extra-key', 'failed']) {
     const h = harness(); await h.prompt(); await h.start();
-    if (mode === 'flagged') h.review = 'flagged';
-    if (mode === 'review-error') h.throwReview = true;
     const value = mode === 'malformed' ? 'not JSON' : mode === 'extra-key' ? { ...picked, context: 'invented instructions' } : picked;
     assert.ok((await h.report('child-1', value, mode === 'failed' ? 'failed' : 'completed')).consumed);
     assert.equal((await h.call({ tool: 'Read', tool_use_id: `read-${mode}` })).context, undefined);
@@ -660,7 +709,7 @@ test('only completed unclaimed references survive normal finish through the next
     if (end === 'stop') await h.emit('session.stop');
     if (end === 'compact') await h.emit('session.compact', { trigger: 'auto' });
     if (end === 'end') await h.emit('session.end', { sessionId: h.session });
-    if (end === 'expired') h.timers.find((item) => item.ms === 60000).fn();
+    if (end === 'expired') h.elapse(Infinity);
     if (end === 'switch') h.cwd = '/fictional/other-project';
     if (end === 'meta') await h.prompt('internal', { isMeta: true });
     const second = await h.prompt('different question');

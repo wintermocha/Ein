@@ -1,14 +1,30 @@
 // Independently authored. This module runs in Claude's mod sandbox, not Node.js.
 // Files, subprocesses, timers and native agents use only the public $ APIs.
-import type { EngineInterface, On, Timer, ToolCallResult } from "claude-code";
+import type { EngineInterface, Next, On, Timer, ToolCallInput, ToolCallResult } from "claude-code";
 
 const PLUGIN = "sniffer-memory";
 const AGENT = "sniffer-memory:memory-agent";
 const MODEL = "claude-haiku-5-5";
 // The host Agent tool takes only an alias; the agent.spawn hook pins MODEL.
 const SPAWN_MODEL = "haiku";
-// The host takes a subagent's final report only through this tool.
+// The host takes a subagent's final report only through this tool. Its call
+// is answered at tool.call, ahead of the host permission check: auto mode lets
+// only its classifier allow a report, and an unavailable classifier asks and
+// rejects it (live 2.1.346: "SubagentHandback tool permission denied").
 const HANDBACK = "SubagentHandback";
+// Code Mode's script tool. A hook hears the model's own call of it only under a
+// matcher spelling its whole name; each call its script makes raises tool.call
+// and tool.run under that tool's name. Context returned from neither the
+// script's tool.run nor an inner tool.run reaches the model (live 2.1.346: no
+// hook_additional_context), so a script turn's decision waits for the next
+// person prompt, whose prompt.submit context does reach it.
+const SCRIPT = "REPL";
+// How long a finished turn's undelivered decision waits for the next person
+// prompt. Go revalidates request, epoch, scope, revision and relevance then; this
+// only bounds staleness and must outlast a person's reply (live: 113 s).
+const CARRY_MS = 15 * 60000;
+// prompt.submit origins that are the person's own request (PromptOrigin.kind).
+const PERSON = ["composer", "bridge", "sdk", "slack-ping"];
 const PREFIX = "mcp__sniffer-memory__";
 const READERS = ["memory_search", "memory_read", "memory_context"];
 const WRITERS = ["memory_save", "memory_promote"];
@@ -23,6 +39,9 @@ type Reference = { id: string; revision: string };
 type Decision = { decision: "inject" | "none"; references: Reference[]; reason: string };
 type Run = { binding: Binding; generation: number; query: string; ownerTurn: string; epoch?: number; timer?: Timer };
 type Owned = { id: string; retired: boolean; busy: boolean; run?: Run };
+// The part of a tool.call or tool.run `next` the shared main-loop helpers use,
+// for the event as an unmatched or a tool-matched hook receives it.
+type Chain<E> = { (e: E): Promise<ToolCallResult> } & Pick<Next<"tool.call">, "signal" | "origin">;
 type Delivery = { run: Run; binding: Binding; context: string; delivery_id: string; epoch: number };
 type State = {
   instance: string; generation: number; sequence: number; agentType: string; tools: Map<string, string>;
@@ -31,7 +50,7 @@ type State = {
   prepared?: { session: string; cwd: string; references: Reference[] };
   carry?: { session: string; cwd: string; turn: string; request: string; epoch: number; references: Reference[]; timer: Timer };
   deliveries: Map<string, Delivery>; observations: string[]; dirty: boolean;
-  session: string; cwd: string; activeTurn: string; handoffNoticed: Set<string>;
+  session: string; cwd: string; activeTurn: string; scriptTurn: string; handoffNoticed: Set<string>;
 };
 
 // Helpers receiving $ are top-level declarations for the mod validator.
@@ -378,7 +397,7 @@ async function finishTurn($: EngineInterface, s: State, normal = false): Promise
     const request = run.binding.request_id;
     s.carry = { session: run.binding.conversation_id, cwd: run.binding.cwd, turn: run.ownerTurn,
       request, epoch: run.epoch, references: s.pending.decision.references,
-      timer: $.clock.after(60000, () => { if (s.carry?.request === request) clearCarry(s); }) };
+      timer: $.clock.after(CARRY_MS, () => { if (s.carry?.request === request) clearCarry(s); }) };
   }
   ++s.generation; s.current = undefined; s.pending = undefined; s.activeTurn = "";
   s.observations = []; s.dirty = false;
@@ -420,6 +439,60 @@ function promptQuery(prompt: string): string {
   } catch { return prompt; }
 }
 
+// The child's report arrives as its handback call. Record it and answer the call
+// here, so neither the host review nor its permission check can drop it.
+function handback(s: State, owned: Owned, e: ToolCallInput): ToolCallResult {
+  const message = (e as { message?: unknown }).message;
+  const run = owned.run;
+  owned.busy = false; run?.timer?.cancel();
+  const parsed = typeof message === "string" ? decision(message) : undefined;
+  if (parsed && run && live(s, run)) s.pending = { run, decision: parsed };
+  return { result: { success: true, message: "Sniffer received the report." } };
+}
+
+// A main-loop call whose result the model reads: observe it for the reader and
+// ACK a delivery that tool.run attached, once the chain beneath kept it.
+async function mainCall<E extends ToolCallInput>($: EngineInterface, s: State, e: E, next: Chain<E>): Promise<ToolCallResult> {
+  const key = e.tool_use_id || "";
+  let emitted = false;
+  try {
+    const result = await next(e);
+    const delivery = s.deliveries.get(key);
+    emitted = !!delivery && !next.signal.aborted && !result.deny && !!result.context?.includes(delivery.context);
+    if (!result.deny && !next.signal.aborted && s.current?.ownerTurn && s.current.ownerTurn === s.activeTurn) {
+      s.observations.push(clip(JSON.stringify({ tool: e.tool, input: argumentsForObservation(e), result: result.text ?? result.result }), 3000));
+      s.observations = s.observations.slice(-4); s.dirty = true;
+    }
+    return result;
+  } finally {
+    const delivery = s.deliveries.get(key);
+    s.deliveries.delete(key);
+    if (delivery) await ack($, delivery, emitted ? "emitted" : "uncertain");
+    if (!next.signal.aborted && s.dirty && s.current?.ownerTurn && s.current.ownerTurn === s.activeTurn && s.agent && !s.agent.busy && !s.agent.retired && !s.pending) {
+      const previous = s.current;
+      const run = newRun(s, previous.query, { host: "claude", conversation_id: s.session, cwd: s.cwd, event_id: `tools-${s.instance}-${++s.sequence}` }, previous.ownerTurn);
+      void serial(s, async () => { await wake($, s, run, previous); }).catch(() => {});
+    }
+  }
+}
+
+// Attaches a ready decision to a main-loop result the model reads.
+async function handOff<E extends ToolCallInput>($: EngineInterface, s: State, e: E, next: Chain<E>, result: ToolCallResult): Promise<ToolCallResult> {
+  if (e.agentId || next.origin.plugin === PLUGIN || next.signal.aborted || result.deny !== undefined || result.isError || !e.tool_use_id ||
+    !s.current?.ownerTurn || s.current.ownerTurn !== s.activeTurn) return result;
+  try {
+    const delivery = await drain($, s);
+    if (delivery) {
+      if (next.signal.aborted || !live(s, delivery.run)) await ack($, delivery, "uncertain");
+      else {
+        s.deliveries.set(e.tool_use_id, delivery);
+        return { ...result, context: [...(result.context || []), delivery.context] };
+      }
+    }
+  } catch {}
+  return result;
+}
+
 function newRun(s: State, query: string, binding: Binding, ownerTurn = ""): Run {
   const run = { binding, query: clip(query, 8192), generation: ++s.generation, ownerTurn };
   s.current = run; s.pending = undefined;
@@ -429,7 +502,7 @@ function newRun(s: State, query: string, binding: Binding, ownerTurn = ""): Run 
 export function register(on: On) {
   const s: State = { instance: crypto.randomUUID(), generation: 0, sequence: 0, agentType: AGENT, tools: new Map(), owned: new Map(),
     pipeline: Promise.resolve(), deliveries: new Map(), observations: [], dirty: false, session: "", cwd: "", activeTurn: "",
-    handoffNoticed: new Set() };
+    scriptTurn: "", handoffNoticed: new Set() };
 
   on("session.start", async ($, e, next) => {
     void prepare($, s).catch(() => {});
@@ -489,7 +562,7 @@ export function register(on: On) {
       try {
         const response = await bridge($, "bootstrap", { ...binding, query: run.query,
           ...(prepared?.session === session && prepared.cwd === cwd ? { prepared: prepared.references } : {}),
-          ...(carry?.session === session && carry.cwd === cwd && e.origin?.type === "user"
+          ...(carry?.session === session && carry.cwd === cwd && PERSON.includes(e.origin?.kind || "")
             ? { carry: carry.references, prior_request_id: carry.request, prior_epoch: carry.epoch } : {}) }, 750);
         delivery = claimed(run, binding, response);
       } catch {}
@@ -540,6 +613,8 @@ export function register(on: On) {
         s.current?.ownerTurn === e.turnId) await finishTurn($, s, true);
       return step;
     }
+    // A child that handed back its report has nothing left to ask the model.
+    if (!owned.busy && !owned.retired) return { turnId: e.turnId, index: e.index, answer: "", toolUses: [], stopReason: "end_turn", usage: null };
     if (owned.retired || !owned.run || !live(s, owned.run) || !modelMatches(e.model) || e.effort !== "medium") {
       owned.retired = true;
       owned.run?.timer?.cancel();
@@ -560,7 +635,8 @@ export function register(on: On) {
       if (!current(s, owned) || !owned.run) {
         return { deny: "Sniffer memory agents may only use their current read-only memory tools" };
       }
-      if (e.tool === HANDBACK) return next(e);
+      // The declared tool names leave this internal tool out.
+      if ((e.tool as string) === HANDBACK) return handback(s, owned, e);
       if (!name || !READERS.includes(name)) {
         return { deny: "Sniffer memory agents may only use their current read-only memory tools" };
       }
@@ -577,36 +653,22 @@ export function register(on: On) {
       if (deny) return { deny };
     }
     if (e.agentId || next.origin.plugin === PLUGIN) return next(e);
-    const key = e.tool_use_id || "";
-    let emitted = false;
-    try {
-      const result = await next(e);
-      const delivery = s.deliveries.get(key);
-      emitted = !!delivery && !next.signal.aborted && !result.deny && !!result.context?.includes(delivery.context);
-      if (!result.deny && !next.signal.aborted && s.current?.ownerTurn && s.current.ownerTurn === s.activeTurn) {
-        s.observations.push(clip(JSON.stringify({ tool: e.tool, input: argumentsForObservation(e), result: result.text ?? result.result }), 3000));
-        s.observations = s.observations.slice(-4); s.dirty = true;
-      }
-      return result;
-    } finally {
-      const delivery = s.deliveries.get(key);
-      s.deliveries.delete(key);
-      if (delivery) await ack($, delivery, emitted ? "emitted" : "uncertain");
-      if (!next.signal.aborted && s.dirty && s.current?.ownerTurn && s.current.ownerTurn === s.activeTurn && s.agent && !s.agent.busy && !s.agent.retired && !s.pending) {
-        const previous = s.current;
-        const run = newRun(s, previous.query, { host: "claude", conversation_id: s.session, cwd: s.cwd, event_id: `tools-${s.instance}-${++s.sequence}` }, previous.ownerTurn);
-        void serial(s, async () => { await wake($, s, run, previous); }).catch(() => {});
-      }
-    }
+    return mainCall($, s, e, next);
+  });
+
+  // Code Mode: marks a script turn and observes the script's result for the
+  // reader. No tool.run hook here: it would disable Code Mode's wait for stopped
+  // results, and context returned there never reaches the model.
+  on("tool.call", { tool: SCRIPT }, async ($, e, next) => {
+    if (e.agentId || next.origin.plugin === PLUGIN) return next(e);
+    s.scriptTurn = s.activeTurn;
+    return mainCall($, s, e, next);
   });
 
   on("tool.run", async ($, e, next) => {
     const name = shortTool(s, e.tool);
     const owned = await findOwned($, s, e.agentId);
-    if (owned) {
-      if (e.tool === HANDBACK && current(s, owned)) return next(e);
-      return { deny: "Memory reads must pass the bound Sniffer reader gate" };
-    }
+    if (owned) return { deny: "Memory reads must pass the bound Sniffer reader gate" };
     if (name && WRITERS.includes(name) && e.agentId) return { deny: "Only the main LLM may write memory" };
     // tool.run is after host permission checks. Returning a writer's value in
     // tool.call instead would skip those checks.
@@ -619,38 +681,19 @@ export function register(on: On) {
         result = { result: JSON.stringify(value) };
       } catch { return { deny: "Memory write failed; inspect the local Sniffer command for details" }; }
     } else result = await next(e);
-    if (e.agentId || next.origin.plugin === PLUGIN || next.signal.aborted || result.deny !== undefined || result.isError || !e.tool_use_id ||
-      !s.current?.ownerTurn || s.current.ownerTurn !== s.activeTurn) return result;
-    try {
-      const delivery = await drain($, s);
-      if (delivery) {
-        if (next.signal.aborted || !live(s, delivery.run)) await ack($, delivery, "uncertain");
-        else {
-          s.deliveries.set(e.tool_use_id, delivery);
-          return { ...result, context: [...(result.context || []), delivery.context] };
-        }
-      }
-    } catch {}
-    return result;
+    // In a turn that ran a script, these calls are the script's own: keep the
+    // decision pending, so the turn's end carries it to the next person prompt.
+    if (s.scriptTurn && s.scriptTurn === s.activeTurn) return result;
+    return handOff($, s, e, next, result);
   });
 
   on("agent.report", async ($, e, next) => {
     let owned: Owned | undefined;
     try { owned = await findOwned($, s, e.agentId); } catch {}
     if (!owned && e.subagentType !== s.agentType) return next(e);
-    // next reviews the report without delivering it. Our outer return consumes
-    // it, including stale/malformed/error reports, so JSON never wakes main.
-    try {
-      const reviewed = await next(e);
-      const firstReport = owned?.busy;
-      if (owned) { owned.busy = false; owned.run?.timer?.cancel(); }
-      const run = owned?.run;
-      if (firstReport && owned && !owned.retired && run && live(s, run) && e.status === "completed" &&
-        !reviewed.consumed && !["flagged", "refused", "unavailable"].includes(reviewed.review || "") && typeof reviewed.text === "string") {
-        const parsed = decision(reviewed.text);
-        if (parsed) s.pending = { run, decision: parsed };
-      }
-    } catch { if (owned) { owned.busy = false; owned.run?.timer?.cancel(); } }
+    // The decision arrived as the child's handback call (or never). Consume every
+    // report, so neither its JSON nor a stop notice ever wakes main.
+    if (owned) { owned.busy = false; owned.run?.timer?.cancel(); }
     return { consumed: "Sniffer handles memory decisions through the validated context bridge" };
   }).catch(($, e, next) => e.subagentType === s.agentType || s.owned.has(e.agentId)
     ? { consumed: "Sniffer suppressed an unverified memory report" } : next(e));

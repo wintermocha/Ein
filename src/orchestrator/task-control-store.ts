@@ -3,6 +3,7 @@ import { SetupError } from "../config";
 import { redactCredentials } from "../redaction";
 import type { DeliveryStore } from "../slack/delivery-store";
 import type { ProgressPhase, ProgressStore } from "../slack/progress-store";
+import { cancelChoicePrompt } from "../slack/choice-store";
 import { compareSlackTs } from "../slack/thread-history";
 import type { HookEvent, LifecycleRecorder } from "./lifecycle-hooks";
 import type { BudgetSample } from "./task-budget";
@@ -11,7 +12,7 @@ import { VerificationLedger } from "./verification-ledger";
 const phasesByAction = new Map<string, string[]>([
   ["pause", ["pending", "running"]],
   ["resume", ["paused"]],
-  ["cancel", ["pending", "running", "paused", "resume_pending", "awaiting_approval", "awaiting_command", "cancel_unverified", "pause_unverified"]],
+  ["cancel", ["pending", "running", "paused", "resume_pending", "awaiting_approval", "awaiting_command", "escalated", "cancel_unverified", "pause_unverified"]],
   ["confirm", ["awaiting_approval"]],
 ]);
 
@@ -167,9 +168,10 @@ export abstract class TaskControlStore extends VerificationLedger {
 
   cancelTask(id: string): boolean {
     return this.db.transaction(() => {
+      this.withdrawReview(id);
       const row = this.db.query<{receipt: string}, [string, string]>(`UPDATE verified_tasks SET phase = 'cancelled', pausedFrom = NULL, holdReason = NULL,
         processGroup = NULL, processGroupBootId = NULL, groupCleanup = NULL
-        WHERE session = ? AND id = ? AND (phase IN ('pending','running','paused','resume_pending','awaiting_approval','awaiting_command','cancelling','pause_unverified')
+        WHERE session = ? AND id = ? AND (phase IN ('pending','running','paused','resume_pending','awaiting_approval','awaiting_command','escalated','cancelling','pause_unverified')
         OR (phase = 'cancel_unverified' AND (processGroup IS NOT NULL OR groupCleanup = 'exited')))
         RETURNING receipt`).get(this.session, id);
       if (!row) return false;
@@ -179,6 +181,20 @@ export abstract class TaskControlStore extends VerificationLedger {
       this.report(row.receipt, { phase: "held", detail: "취소됨" });
       return true;
     })();
+  }
+
+  /** Retires the handed-off review of an escalated task so the main session is neither asked again nor blocked by its question. */
+  private withdrawReview(id: string) {
+    const review = this.db.query<{escalation: string}, [string, string]>(
+      "SELECT escalation FROM verified_tasks WHERE session = ? AND id = ? AND phase = 'escalated'").get(this.session, id)?.escalation;
+    if (!review) return;
+    this.db.query("UPDATE attached_inbox SET answerHash = 'cancelled', text = NULL WHERE session = ? AND receipt = ? AND answerHash IS NULL")
+      .run(this.session, review);
+    const prompts = this.db.query<{deliveryId: string}, [string]>(
+      "SELECT deliveryId FROM slack_choice_prompts WHERE targetKind = 'attached' AND sourceReceipt = ?").all(review);
+    for (const { deliveryId } of prompts) cancelChoicePrompt(this.db, deliveryId);
+    this.db.query(`UPDATE slack_deliveries SET status = 'held', terminal = 1, text = NULL, reason = 'task_cancelled'
+      WHERE terminal = 0 AND status != 'sent' AND id = ?`).run("attached-ask:" + review);
   }
 
   private withdrawConfirmation(id: string) {

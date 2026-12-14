@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DeliveryAmbiguousError, HerdrRunner, RunnerError, type SessionRef } from "../src/herdr/runners";
+import { claudeSessionUnreported, DeliveryAmbiguousError, HerdrRunner, RunnerError, type SessionRef } from "../src/herdr/runners";
 import { createHarness } from "./fixtures/dispatch";
 import { createRunTurn } from "../src/orchestrator/agent-turn";
 
@@ -387,6 +387,30 @@ test.each(["codex", "claude"] as const)("%s resumes the exact saved native conve
     expect(JSON.parse(readFileSync(settings, "utf8"))).toEqual({ permissions: { additionalDirectories: [ref.resultDir] } });
     expect(statSync(settings).mode & 0o777).toBe(0o600);
   }
+});
+
+test("Claude without herdr's native session report never receives typed input", async () => {
+  const client = adapter();
+  const { nativeId: _, ...unverified } = await client.ensure(reservation("claude"), signal, nop);
+  // Without the herdr Claude hook the pane may already hold another conversation, e.g. after /clear.
+  patch({ nativeId: null });
+  await expect(client.prompt(unverified, "follow-up", signal)).rejects.toThrow(claudeSessionUnreported);
+  await expect(client.ensure(unverified, signal, nop)).rejects.toThrow(claudeSessionUnreported);
+  expect(load().messages).toEqual([]);
+  expect(load().launches).toHaveLength(1);
+});
+
+test("a cleared project Claude conversation is a session identity change, not a pending launch", async () => {
+  const binding = installProjectLauncher();
+  const client = adapter();
+  const first = await client.ensure(reservation("claude"), signal, nop, binding);
+  const cleared = crypto.randomUUID();
+  // herdr reports the new conversation and drops the agent name after /clear.
+  patch({ nativeId: cleared, agents: load().agents.map(agent => ({ ...agent, name: "",
+    agent_session: { agent: "claude", kind: "id", value: cleared } })) });
+  await expect(client.ensure(first, signal, nop, binding)).rejects.toThrow("Native session identity could not be verified.");
+  expect(load().messages).toEqual([]);
+  expect(load().paneRuns).toHaveLength(1);
 });
 
 function enableNamedCodex(cwd: string) {

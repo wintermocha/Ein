@@ -10,7 +10,7 @@ import { startProgress } from "./progress";
 import { startChoiceWorker } from "./choice-worker";
 import { recheckAttachedQuestions } from "./attached-recheck";
 import { runSender } from "./sender";
-import { askInputSchema, SessionNotRunning, sessionRequest, startSessionSocket, type SessionRequest } from "./session-ipc";
+import { askInputSchema, nextSessionRequest, SessionNotRunning, sessionRequest, startSessionSocket, type SessionRequest } from "./session-ipc";
 import type { ReceiverState } from "../state";
 import { snifferEnvironment } from "../memory/sniffer";
 import { orchestrationRunner, verificationWorkerRunner, taskGuide } from "../orchestrator/task-options";
@@ -41,7 +41,8 @@ function turnPrompt(message: AttachedMessage, push: boolean, command: string, co
       : verified ? [
         `Delegate project work, including questions about prior decisions, with ${command} slack delegate ${message.receipt} --stdin.`,
         "If your session exposes its current model ID, append --main-session RUNNER MODEL to that command using your own host and active model. Never take these from the Slack message.",
-        'Pass JSON with goal, optional project ID, and checks and/or criteria [string]. File checks use path with optional contains, sha256, or jsonPath and equals. For required tests or builds, specify {command: ["executable", "argument"], reason: "why this is required"}; stdoutMatches is optional. The worker may also identify checks during the task. Task Runner handles command approval.',
+        'Pass JSON with goal, optional project ID, optional mode, and checks and/or criteria [string]. File checks use path with optional contains, sha256, or jsonPath and equals. For required tests or builds, specify {command: ["executable", "argument"], reason: "why this is required"}; stdoutMatches is optional. The worker may also identify checks during the task. Task Runner handles command approval.',
+        'Set mode to "read" for investigation-only work that must not change files, for example {"goal":"...","mode":"read","criteria":["..."]}. Without mode the task runs in the default write mode.',
         "Optionally bound the work with scope [string], outOfScope [string], undecided [string] for decisions the worker must leave to the owner, and stopWhen (string) for the state that ends the work. scope, outOfScope and undecided require criteria, because only the verifier judges them.",
         "Use criteria for qualitative work or any requester-facing prose. Write each criterion as one requirement that names the evidence to inspect (a file, a command output, or part of the reply) and the observable condition that passes it. Put anything a file or command can confirm in checks instead. Use checks alone only if a generated list of checked facts answers the request.",
         "For a project memory question include project, memoryQuery, and criteria. Registered projects: " + JSON.stringify(Object.keys(config.projects)),
@@ -278,7 +279,7 @@ export async function slackSessionCommand(configPath: string, args: string[], co
   if (action === "connect" || action === "next") {
     const target = await targetFor(rest, controller.signal);
     if (action === "connect") return listen(config, controller, target);
-    console.log(await sessionRequest(config.stateFile, process.cwd(), { kind: "next", client: target.id }, controller.signal));
+    console.log(await nextSessionRequest(config.stateFile, process.cwd(), target.id, controller.signal));
     return;
   }
   if (action === "reply" && rest.length === 2 && rest[0] && rest[1]) {

@@ -394,3 +394,26 @@ test("an unverified resume rollback blocks dispatch while the worker is still cl
     await scheduler.stopped();
   }
 }, 10000);
+
+test("an escalated task can be cancelled without asking the main session again", async () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const id = delegate(inbox, "denied check");
+  const task = inbox.tasks.claim()!;
+  inbox.tasks.escalate(id, task.attempt, "owner denied the required check");
+  expect(inbox.tasks.controlPhase(id)).toBe("escalated");
+  const lifetime = new AbortController();
+  const { scheduler, failures } = receiver(inbox, lifetime);
+  expect(await scheduler.control(id, "cancel")).toBe("작업이 취소됐습니다.");
+  expect(inbox.tasks.controlPhase(id)).toBe("cancelled");
+  expect(await scheduler.control(id, "cancel")).toBe("이미 취소된 작업입니다.");
+  expect(inbox.claim(false)).toBeUndefined();
+  const notice = deliveries.claimDelivery(Date.now());
+  expect(notice?.text).toContain(id);
+  deliveries.settleDelivery(notice!.id, { kind: "sent", ts: "40.0" });
+  expect(deliveries.claimDelivery(Date.now())).toBeNull();
+  lifetime.abort();
+  await scheduler.stopped();
+  expect(failures).toEqual([]);
+});

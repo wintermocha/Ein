@@ -49,7 +49,8 @@ async function socketIdentity(path: string) {
 }
 
 export async function resolveAttachedPane(pane: string, signal: AbortSignal): Promise<AttachedPane> {
-  if (!/^w[1-9][0-9]*:p[1-9][0-9]*$/.test(pane))
+  // herdr 0.9.5 reports alphanumeric workspace and pane parts, for example w5Z:pB.
+  if (!/^w[0-9A-Za-z]{1,16}:p[0-9A-Za-z]{1,16}$/.test(pane))
     throw new AttachmentError("Specify the herdr pane ID, for example w1:p2.");
   const env = herdrEnvironment();
   // Discover the caller's local server, then address the verified socket explicitly on every request.

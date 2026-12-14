@@ -42,6 +42,7 @@ export class AmbiguousWorkspaceError extends RunnerError {
     super("Ein has an ambiguous workspace label. Rename the duplicate in herdr so the assigned workspace name is unique.");
   }
 }
+export const claudeSessionUnreported = "Claude native session ID is unreported; no input sent.";
 const uuid = z.string().uuid();
 const pane = z.object({ pane_id: z.string(), tab_id: z.string(), cwd: z.string().nullish() });
 const agent = z.object({
@@ -357,6 +358,15 @@ export class HerdrRunner {
       expectedId ??= id;
       if (options.captureOnly) return { id, writerPid };
       if (ready(live)) {
+        if (!id && ref.runner === "claude") {
+          // Claude reports its conversation only through herdr's SessionStart hook. Without it the
+          // pane may hold another conversation (for example after /clear), so never type into it.
+          if (start && Date.now() < resumeDeadline) {
+            await delay(100, undefined, { signal });
+            continue;
+          }
+          throw new RunnerError(claudeSessionUnreported);
+        }
         if (!recorded && start && !ref.nativeId && ref.runner === "codex")
           id = await this.identifyNewCodex(label, ref, live.pane_id, binding, signal);
         return { id, writerPid };
@@ -434,6 +444,11 @@ export class HerdrRunner {
       throw new RunnerError("The original pane and live native session are required for resend.");
     if (foreign && (ref.paneId !== found || (!ref.nativeId && (ref.runner === "omo" || !existing))))
       throw new RunnerError("Reservation outside the assigned workspace requires its recorded pane and session identity.");
+    // A cleared or replaced conversation keeps the pane but reports another native ID (and loses its
+    // name); compare identities before any readiness or interrupted-launch recovery.
+    const reported = existing?.agent_session;
+    if (ref.nativeId && reported?.agent === ref.runner && reported.kind === "id" && reported.value !== ref.nativeId)
+      throw new RunnerError("Native session identity could not be verified.");
     const paneId = found ?? await this.createTab(label, ref, workspace, signal, projectEnv);
     const current = { ...ref, paneId };
     if (paneId !== ref.paneId) onUpdate(current);

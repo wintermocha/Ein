@@ -149,6 +149,9 @@ export function formatInboundRecord(record: RecordFields, policy: Policy, contex
   return { ...record, text: redacted, line, allowReply: reply !== false };
 }
 
+// Mirrors the code `ein setup --pair` issues ("ein-" + 12 random bytes as hex).
+const pairingCode = /^ein-[0-9a-f]{24}$/u;
+
 function routeMessage(event: Message, policy: Policy, context: RoutingContext): RoutedEvent {
   const { channel, ts, user } = event;
   const threadTs = event.thread_ts ?? ts;
@@ -165,6 +168,8 @@ function routeMessage(event: Message, policy: Policy, context: RoutingContext): 
   let source: RecordFields["source"];
   if (channel.startsWith("D")) {
     source = reply ? "dm-thread" : "dm";
+    // Setup already consumed this DM; recovery must not hand it to a receiver as a request.
+    if (user === policy.ownerUser && pairingCode.test(event.text.trim())) return {};
   } else if (mention && policy.watchChannels.includes(channel)) {
     source = reply ? "thread-mention" : "mention";
   } else if (reply && (ownRoot || context.ownsThread(channel, threadTs))) {

@@ -126,6 +126,10 @@ export async function downloadSlackAudio(
   const fetchFn = options.fetch ?? globalThis.fetch;
   const timeoutSignal = AbortSignal.timeout(options.timeoutMs);
   const requestSignal = AbortSignal.any([options.signal, timeoutSignal]);
+  const throwIfDownloadAborted = () => {
+    options.signal.throwIfAborted();
+    if (timeoutSignal.aborted) throw new SlackVoiceError("Slack 오디오 다운로드 시간이 초과되었습니다.");
+  };
 
   let currentUrl = initialUrl;
   let redirects = 0;
@@ -137,6 +141,7 @@ export async function downloadSlackAudio(
     const headers: Record<string, string> = {};
     if (sendAuth) headers["Authorization"] = `Bearer ${options.botToken}`;
 
+    throwIfDownloadAborted();
     try {
       response = await fetchFn(currentUrl.toString(), {
         method: "GET",
@@ -144,9 +149,8 @@ export async function downloadSlackAudio(
         redirect: "manual",
         signal: requestSignal,
       });
-    } catch (error) {
-      if (options.signal.aborted) throw error;
-      if (timeoutSignal.aborted) throw new SlackVoiceError("Slack 오디오 다운로드 시간이 초과되었습니다.");
+    } catch {
+      throwIfDownloadAborted();
       throw new SlackVoiceError("Slack 오디오 파일을 내려받지 못했습니다.");
     }
 
@@ -181,7 +185,12 @@ export async function downloadSlackAudio(
       const rawRetry = response.headers.get("retry-after");
       const seconds = rawRetry !== null && /^\d+$/.test(rawRetry) ? Math.min(15, Number(rawRetry)) : 1;
       rateLimitRetries++;
-      await delay(seconds * 1_000, undefined, { signal: options.signal });
+      try {
+        await delay(seconds * 1_000, undefined, { signal: requestSignal });
+      } catch (error) {
+        throwIfDownloadAborted();
+        throw error;
+      }
       continue;
     }
 
@@ -221,8 +230,9 @@ export async function downloadSlackAudio(
   let written = 0;
   try {
     while (true) {
-      options.signal.throwIfAborted();
+      throwIfDownloadAborted();
       const { done, value } = await reader.read();
+      throwIfDownloadAborted();
       if (done) break;
       written += value.byteLength;
       if (written > options.maxBytes) {
@@ -238,6 +248,9 @@ export async function downloadSlackAudio(
     if (written === 0) {
       throw new SlackVoiceError("내려받은 오디오 파일이 비어 있습니다.");
     }
+  } catch (error) {
+    throwIfDownloadAborted();
+    throw error;
   } finally {
     reader.releaseLock();
     await handle.close();

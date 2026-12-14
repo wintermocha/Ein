@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import { SessionRouting } from "../src/orchestrator/session-routing";
 import { runSender } from "../src/slack/sender";
 import { ReceiverState } from "../src/state";
 import type { ScheduleTarget } from "../src/orchestrator/schedule-store";
+import { createHarness } from "./fixtures/dispatch";
 
 const config = { team: "TTEST", appId: "AEIN", botUser: "UBOT", ownerUser: "UOWNER", ownerDm: "DOWNER",
   watchChannels: ["CROOM"], stateFile: "state.sqlite" };
@@ -111,6 +113,81 @@ test("재시작 뒤에도 실행된 회차는 반복되지 않고 놓친 회차�
   expect(scheduledJobs().map(job => job.key)).toEqual([`schedule:${id}@1`]);
 });
 
+test.each(["before", "after"])("owner DM reply %s settlement resumes the question, then dispatches the schedule once", async timing => {
+  const loaded = loadConfig(join(dir, "config.json"));
+  const dm = (text: string, ts: string) => state.consume({ type: "message", channel: config.ownerDm,
+    user: config.ownerUser, text, ts }, loaded);
+  const seconds = start / 1000;
+  dm("확인 요청", `${seconds - 2}.000000`);
+  state.jobs.advance(1, 0, { stage: "running/main" });
+  state.jobs.ask(1, 1, "진행할까요?");
+  const delivery = state.jobs.claimDelivery(Date.now());
+  if (!delivery) throw new Error("Missing question");
+  const id = every(30);
+  schedules().fireDue(start, target);
+  const reply = () => dm("네", `${seconds + 1}.000000`);
+  if (timing === "before") reply();
+  state.jobs.settleDelivery(delivery.id, { kind: "sent", ts: `${seconds - 1}.000000` });
+  state.close();
+  state = open();
+  if (timing === "after") {
+    expect(state.jobs.ready()).toEqual([]);
+    expect(state.jobs.get(1)?.status).toBe("waiting");
+    reply();
+  }
+  expect(state.jobs.ready()).toMatchObject([{ id: 1, clarification: JSON.stringify([
+    { question: "진행할까요?", answer: "네", ts: `${seconds + 1}.000000` },
+  ]) }]);
+  expect(schedules().list()[0]?.jobStatus).toBe("queued");
+  state.close();
+  const harness = createHarness(async () => ({ kind: "reply", text: "완료" }),
+    { file: loaded.stateFile, projects: loaded.projects });
+  try {
+    expect(harness.state.jobs.schedules.fireDue(start, target)).toEqual([]);
+    await harness.dispatcher.idle();
+    expect(harness.calls.filter(call => call.role === "project")).toMatchObject([
+      { jobId: 2, session: { cwd: loaded.projects.ein?.path }, input: expect.stringContaining("배포 상태 확인") },
+    ]);
+    expect(harness.state.jobs.schedules.list()).toMatchObject([{ lastId: `${id}@1`, jobStatus: "done" }]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("정리 후 예약과 일반 작업은 서로 다른 번호로 완료 훅을 등록한다", () => {
+  state.close();
+  const file = join(dir, config.stateFile);
+  state = new ReceiverState(file, config.team, config.botUser, "orchestrate", [],
+    { ownerUser: config.ownerUser, hooks: { onTaskDone: ["/usr/bin/true", "{taskId}"] } });
+  const loaded = loadConfig(join(dir, "config.json"));
+  const send = (ts: string) => state.consume({ type: "message", channel: config.ownerDm,
+    user: config.ownerUser, text: "요청", ts }, loaded);
+  function complete() {
+    const [job] = state.jobs.ready();
+    if (!job) throw new Error("Missing queued job");
+    state.jobs.answer(job.id, job.attempt, "완료");
+    const delivery = state.jobs.claimDelivery(Date.now());
+    if (!delivery) throw new Error("Missing completion");
+    state.jobs.settleDelivery(delivery.id, { kind: "sent", ts: "1800000000.000001" });
+    return job.id;
+  }
+  send("1700000000.000001");
+  const first = complete();
+  state.pruneHistory(Number.MAX_SAFE_INTEGER);
+  expect(state.jobs.get(first)).toBeUndefined();
+  every(30);
+  schedules().fireDue(start, target);
+  const scheduled = complete();
+  send("1800000001.000001");
+  const normal = complete();
+  using db = new Database(file, { readonly: true });
+  const claims = db.query(`SELECT json_extract(transition, '$[0]') AS task FROM lifecycle_hook_claims
+    WHERE json_extract(transition, '$[2]') = 'done' ORDER BY task`).all();
+  expect({ ids: [first, scheduled, normal], claims }).toEqual({
+    ids: [1, 2, 3], claims: [{ task: "1" }, { task: "2" }, { task: "3" }],
+  });
+});
+
 test("예약 회차는 본문의 경로·프로젝트 언급과 관계없이 예약한 프로젝트로 라우팅된다", () => {
   const other = join(dir, "other");
   mkdirSync(other);
@@ -159,11 +236,45 @@ test("Slack 발송이 응답을 기다리는 동안에도 기한이 된 예약�
 
 async function ein(...args: string[]) {
   const child = Bun.spawn([process.execPath, "--no-env-file", "src/cli.ts", "schedule", ...args], {
-    env: { HOME: dir, PATH: dir, EIN_HOME: dir, EIN_CONFIG: join(dir, "config.json") }, stdout: "pipe", stderr: "pipe", timeout: 10_000,
+    env: { HOME: dir, PATH: dir, EIN_HOME: dir, EIN_CONFIG: join(dir, "config.json"), TZ: "America/New_York" },
+    stdout: "pipe", stderr: "pipe", timeout: 10_000,
   });
   const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   return { code, output: out + err };
 }
+
+test("로컬 --at은 달력과 DST 공백을 검사하고 윤일의 초까지 보존한다", async () => {
+  const create = (at: string) => ein("create", "--project", "ein", "--at", at, "확인");
+  const invalid = ["2026-02-29T12:00", "2028-02-30T12:00", "2026-04-31T12:00", "2026-03-08T02:30:15",
+    "2026-01-01T24:00", "2026-01-01T12:00:60"];
+  const codes = [];
+  for (const at of invalid) codes.push((await create(at)).code);
+  expect({ codes, rows: schedules().list() }).toEqual({ codes: invalid.map(() => 1), rows: [] });
+  expect((await create("2028-02-29T23:59:47")).code).toBe(0);
+  expect(schedules().list()).toMatchObject([{ nextAt: Date.parse("2028-03-01T04:59:47Z") }]);
+});
+
+test("자격 증명이 포함된 예약은 원문을 출력하거나 저장하지 않는다", async () => {
+  for (const prompt of ["확인 xoxb-fixture", "password=fixture-only", 'password: string | null = "fixture-only"']) {
+    const { code, output } = await ein("create", "--project", "ein", "--in", "5m", prompt);
+    expect(output).not.toContain("fixture");
+    expect(code).toBe(1);
+  }
+  expect(schedules().list()).toEqual([]);
+});
+
+test("기존 민감한 예약은 작업을 만들지 않고 해당 회차만 실패시킨다", async () => {
+  const id = every(30);
+  using db = new Database(join(dir, config.stateFile));
+  db.query("UPDATE schedules SET prompt = ? WHERE id = ?").run("Bearer fixture-only", id);
+  const run = await ein("run", String(id));
+  expect(run.code).toBe(0);
+  expect(run.output + (await ein("list")).output).not.toContain("fixture-only");
+  expect(schedules().list()).toMatchObject([{ status: "active", lastStatus: "failed",
+    lastReason: "예약 프롬프트에 자격 증명 포함", jobId: null }]);
+  expect(db.query("SELECT COUNT(*) AS n FROM jobs").get()).toEqual({ n: 0 });
+  expect(db.query("SELECT prompt FROM schedules WHERE id = ?").get(id)).toEqual({ prompt: "Bearer fixture-only" });
+});
 
 test("동시에 실행한 schedule run은 한 회차를 한 번만 작업 큐에 넣는다", async () => {
   expect(await ein("create", "--project", "ein", "--every", "1h", "--at", "2020-01-01T00:00", "--", "배포", "확인"))

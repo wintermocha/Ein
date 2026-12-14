@@ -1,25 +1,31 @@
 import { randomUUID } from "node:crypto";
 import { SetupError, type MainSession, type Runner } from "../config";
-import { storedTaskSpec, type TaskSpec } from "./task-spec";
+import { storedTaskRecord, type TaskSpec } from "./task-spec";
 import type { VerificationEvidence, VerificationTask } from "./verification-ledger";
 import { CommandApprovals } from "./command-approvals";
 import { TaskControlStore } from "./task-control-store";
 
 export type { VerificationTask, VerificationEvidence } from "./verification-ledger";
 
+function attachedSpecBody({ mode, ...spec }: TaskSpec): string {
+  // Omitted and explicit write share the legacy default; read is a distinct access contract.
+  return JSON.stringify(mode === "read" ? { ...spec, mode } : spec);
+}
+
 export class VerificationStore extends TaskControlStore {
   readonly commandApprovals = new CommandApprovals(this.db, this.deliveries, this.session,
     receipt => this.report(receipt, { phase: "held", detail: "검수 명령 승인 대기" }));
 
   delegate(receipt: string, spec: TaskSpec, cwd: string, runner: Runner, main?: MainSession): string {
-    const { mode: _legacyMode, ...current } = spec;
-    const body = JSON.stringify(current);
+    const body = attachedSpecBody(spec);
     return this.db.transaction(() => {
       const existing = this.db.query<{id: string; spec: string}, [string, string]>(
         "SELECT id, spec FROM verified_tasks WHERE session = ? AND receipt = ?").get(this.session, receipt);
       if (existing) {
-        const { mode: _legacyMode, ...stored } = storedTaskSpec.parse(JSON.parse(existing.spec));
-        if (JSON.stringify(stored) !== body) throw new SetupError("이미 다른 기준으로 위임한 요청입니다.");
+        const row = storedTaskRecord.parse(JSON.parse(existing.spec));
+        // Ignore an unmarked legacy mode only for omitted-mode replay, and never rewrite the row.
+        const stored = "explicitRead" in row ? row.explicitRead : spec.mode === undefined ? { ...row, mode: undefined } : row;
+        if (attachedSpecBody(stored) !== body) throw new SetupError("이미 다른 기준으로 위임한 요청입니다.");
         return existing.id;
       }
       const id = randomUUID();
@@ -27,7 +33,7 @@ export class VerificationStore extends TaskControlStore {
         AND offered = 1 AND answerHash IS NULL AND delegatedTask IS NULL AND receipt NOT IN
         (SELECT escalation FROM verified_tasks WHERE escalation IS NOT NULL)`).run(id, this.session, receipt);
       if (!claimed.changes) throw new SetupError("위임할 수 있는 미응답 Slack 요청이 없습니다.");
-      this.insert({ id, receipt, spec: body, cwd, runner }, main);
+      this.insert({ id, receipt, spec: spec.mode === "read" ? JSON.stringify({ explicitRead: spec }) : body, cwd, runner }, main);
       this.report(receipt, { phase: "running" });
       return id;
     })();

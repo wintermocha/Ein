@@ -6,7 +6,9 @@ import (
 	"errors"
 	"slices"
 	"time"
+	"unicode/utf8"
 
+	"ein.local/sniffer/internal/host"
 	"ein.local/sniffer/internal/ledger"
 	"ein.local/sniffer/internal/model"
 	"ein.local/sniffer/internal/native"
@@ -86,6 +88,15 @@ func carried(path string, epoch int, prior *Pending, snap model.Snapshot, projec
 	if err != nil || d.Decision != "inject" {
 		return nil
 	}
+	// Only the lexical carry check has search.Find's smaller input budget.
+	const lookupBytes = 8192
+	if len(query) > lookupBytes {
+		end := lookupBytes
+		for !utf8.RuneStart(query[end]) {
+			end--
+		}
+		query = query[:end]
+	}
 	hits, err := search.Find(snap, project, query, 20)
 	if err != nil {
 		return nil
@@ -101,6 +112,9 @@ func carried(path string, epoch int, prior *Pending, snap model.Snapshot, projec
 }
 
 func (s *Service) Bootstrap(ctx context.Context, b Binding, query string, prior *Pending, prepared []native.Reference) (Response, error) {
+	if !host.ValidQuery(query) {
+		return Response{}, errors.New("invalid prompt size or encoding")
+	}
 	if b.EventID == "" {
 		return Response{}, errors.New("memory bootstrap requires an event ID")
 	}

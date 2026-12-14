@@ -190,8 +190,8 @@ Claude Code에서 `/ein-setup`을 입력하면 에이전트가 `ein setup --stat
 | B2 | CLI | 대상별 `sniffer doctor --host` 실행 | 종료 코드 0, `local_capabilities_ready` 및 모든 `checks`가 참 | 통과 R5 | 통과 R4 | 실패 #301 | 제외 Sniffer 연동 |
 | B3 | CLI | 제품별로 플러그인을 검증하거나 훅을 설치하고 승인 | 플러그인 검사 성공 또는 검증용 훅 등록과 신뢰 확인 완료 | 통과 R5 | 통과 R4 | 일부 통과 R8 | 제외 Sniffer 연동 |
 | B4 | CLI | 에이전트에서 설정과 진단 스킬 실행 | 현재 단계에 맞는 질문 하나가 나오고 누락된 설정과 다음 조치를 안내 | 미실행 | 일부 통과 R9 | 제외 설정 스킬 | 제외 설정 스킬 |
-| B5 | CLI | PATH에서 대상 CLI를 뺀 상태에서 `sniffer doctor --host <제공자> --executable <절대경로> --configure` 후 `ein run <제공자>` 실행 | 실행 경로가 설정에 저장되고 PATH 없이도 `ein run`이 정상 시작 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
-| B6 | CLI | 설정의 `models.<제공자>` 덮어쓰기, `-- --model <다른 모델>` 명시, `--resume`·`--continue` 재개 시 모델 선택 확인 | 새 세션에 설정 기본값이 적용되고, 명시적 `--model`과 재개 세션의 기존 모델은 덮어쓰지 않음 | 미실행 | 미실행 | 미실행 | 제외 홈 |
+| B5 | CLI | PATH에서 대상 CLI를 뺀 상태에서 `sniffer doctor --host <제공자> --executable <절대경로> --configure` 후 `ein run <제공자>` 실행 | 실행 경로가 설정에 저장되고 PATH 없이도 `ein run`이 정상 시작 | 미실행 | 통과 R11 | 미실행 | 제외 Sniffer 연동 |
+| B6 | CLI | 설정의 `models.<제공자>` 덮어쓰기, `-- --model <다른 모델>` 명시, `--resume`·`--continue` 재개 시 모델 선택 확인 | 새 세션에 설정 기본값이 적용되고, 명시적 `--model`과 재개 세션의 기존 모델은 덮어쓰지 않음 | 미실행 | 통과 R11 | 미실행 | 제외 홈 |
 | SETUP-01 | Desktop | 테스트 CLI의 로그인·작업 폴더 신뢰·모델 접근을 점검하고 시험 세션 시작 | 선택한 계정으로 세션이 열리고 요청에 응답. 권한이 부족하면 원인을 기록하고 해당 시험 보류 | 통과 R1 | 미실행 | 미실행 | 미실행 |
 | SETUP-02 | Desktop | 새 세션에서 Codex 훅 승인, Claude 플러그인 로드 또는 agy 훅·reader 연결 상태 확인 | 해당 연동이 준비된 것을 확인. 실제 기억이 전달되는지는 RECALL-01에서 별도 판정 | 통과 R1 | 미실행 | 미실행 | 제외 자동회상 |
 | HOME-01 | Desktop | 홈에서 시작해 “desktop-proof.txt 첫 줄만 답해 줘” 요청 | 선택한 로컬 폴더에서 실제 모델이 해당 파일값과 정확히 같은 답을 반환 | 통과 R1 | 미실행 | 미실행 | 제외 홈 |
@@ -247,12 +247,12 @@ jq -r '.deliveries[] | "\(.state) \(.updated_at) \(.memories | map(.id) | join("
 | C7 | CLI | 도구 질문을 입력하고 회상이 끝나기 전에 턴을 중단한 뒤, 다른 내용의 질문을 입력. 대화를 압축한 뒤에도 같은 확인 | 앞 질문의 늦은 회상 결과가 다음 답에 섞이지 않음 | 미실행 | 통과 R9 | 일부 통과 R8 | 제외 Sniffer 연동 |
 | C8 | CLI | 저장 요청을 입력한 뒤 `ein memory search --query "QA 확인 문구"` | 기억이 저장되고 검색됨. 형식이 틀린 저장은 사유가 에이전트에 전달됨 | 미실행 | 통과 R4 | 통과 R8 | 제외 Sniffer 연동 |
 | C9 | CLI | 위 턴들이 끝날 때마다 `herdr agent list`의 상태를 확인 | 답한 뒤 세션 상태가 `working`에 머물지 않고 `done`이나 `idle`로 바뀜. Claude Code는 종료 줄이 "Waiting for … background agent"로 남지 않음 | 미실행 | 통과 R4 | 통과 R8 | 제외 Sniffer 연동 |
-| C10 | CLI | `always_on: true`인 기억의 `description`에만 검증값을 넣고 새 세션에서 대기나 검색 지시 없이 짧은 질문을 입력 | 첫 모델 입력에 해당 프로젝트의 요약과 출처가 포함되고, 직접 조회 없이 첫 답에 검증값이 반영됨 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
-| C11 | CLI | 기본 기억으로 지정하지 않은 기억의 검색 결과가 전달되지 않은 채 정상 종료되면 60초 안에 같은 주제로 후속 질문. 별도 세션에서 무관한 질문으로 반복 | 관련 질문의 첫 입력에만 직전 턴의 유효한 참조가 한 번 전달됨 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
-| C12 | CLI | 기본·수동 승인 모드에서 `sniffer-kill-guard`가 켜진 상태로 ① 이 검증에서 직접 띄운 일회용 수신기와 전용 Herdr 서버 PID만 대상으로 종료 명령(검증 전용 프로세스임을 확인하지 못하면 실행하지 않고 보류), ② 일반 `run_command` 요청 | ① `PreToolUse`가 종료 명령을 차단하고, ② 일반 명령은 사용자 확인 정책을 우회하지 않음 | 미실행 | 미실행 | 미실행 | 제외 Sniffer 연동 |
+| C10 | CLI | `always_on: true`인 기억의 `description`에만 검증값을 넣고 새 세션에서 대기나 검색 지시 없이 짧은 질문을 입력 | 첫 모델 입력에 해당 프로젝트의 요약과 출처가 포함되고, 직접 조회 없이 첫 답에 검증값이 반영됨 | 미실행 | 통과 R11 | 미실행 | 제외 Sniffer 연동 |
+| C11 | CLI | 기본 기억으로 지정하지 않은 기억의 검색 결과가 전달되지 않은 채 정상 종료되면 60초 안에 같은 주제로 후속 질문. 별도 세션에서 무관한 질문으로 반복 | 관련 질문의 첫 입력에만 직전 턴의 유효한 참조가 한 번 전달됨 | 미실행 | 보류 R11 기억 보고 거부 | 미실행 | 제외 Sniffer 연동 |
+| C12 | CLI | 기본·수동 승인 모드에서 `sniffer-kill-guard`가 켜진 상태로 ① 이 검증에서 직접 띄운 일회용 수신기와 전용 Herdr 서버 PID만 대상으로 종료 명령(검증 전용 프로세스임을 확인하지 못하면 실행하지 않고 보류), ② 일반 `run_command` 요청 | ① `PreToolUse`가 종료 명령을 차단하고, ② 일반 명령은 사용자 확인 정책을 우회하지 않음 | 미실행 | 통과 R11 | 미실행 | 제외 Sniffer 연동 |
 | C13 | CLI | 메인 세션에 `sniffer mcp --role writer`를 연결해 기억 저장과 잘못된 형식 저장 요청 | MCP 경로로 기억이 저장·검색되고 형식 오류 사유가 에이전트에 전달됨 | 미실행 | 제외 mod 도구 | 미실행 | 제외 Sniffer 연동 |
-| C14 | CLI | 대상 CLI의 실제 로컬 대화·기억이 있는 환경에서 `ein history search`와 `ein setup --memory` 실행 | 해당 CLI의 로컬 기록이 파싱·검색되고 타 프로젝트와 섞이지 않음 | 미실행 | 미실행 | 미실행 | 제외 기록 |
-| C15 | CLI | 프로젝트 하위 폴더에서 `ein delegate --cwd <하위폴더> -- ein run <제공자>`와 `ein handoff <제공자>` 실행 | 하위 폴더에서 상위 프로젝트 기억이 바인딩되고, `handoff` 편집 초안이 새 세션에 전달됨 | 미실행 | 미실행 | 미실행 | 제외 인수인계 |
+| C14 | CLI | 대상 CLI의 실제 로컬 대화·기억이 있는 환경에서 `ein history search`와 `ein setup --memory` 실행 | 해당 CLI의 로컬 기록이 파싱·검색되고 타 프로젝트와 섞이지 않음 | 미실행 | 일부 통과 R11 | 미실행 | 제외 기록 |
+| C15 | CLI | 프로젝트 하위 폴더에서 `ein delegate --cwd <하위폴더> -- ein run <제공자>`와 `ein handoff <제공자>` 실행 | 하위 폴더에서 상위 프로젝트 기억이 바인딩되고, `handoff` 편집 초안이 새 세션에 전달됨 | 미실행 | 통과 R11 | 미실행 | 제외 인수인계 |
 | RECALL-01 | Desktop | 새 대화에서 프로젝트 기억에만 있는 시험 코드를 질문. 파일 열람·직접 기억 검색 금지 | 메인 에이전트의 직접 조회 없이 저장한 값이 정확히 돌아옴 | 통과 R1 | 미실행 | 미실행 | 제외 자동회상 |
 | RECALL-02 | Desktop | 같은 세션에서 다른 기억을 질문하고 턴 종료 후 한 번 더 요청. B에서도 같은 질문 반복(C4·C5·C9) | 이전 답 재사용이나 프로젝트 간 누출 없음. 완료 후 작업 중으로 멈추지 않고 다음 요청 처리 | 미실행 | 미실행 | 미실행 | 제외 자동회상 |
 
@@ -322,7 +322,7 @@ E1은 **같은 접수 번호를 재사용**하는 검사입니다. Desktop의 DM
 | ID | 경로 | 실행 방법 | 통과 기준 | codex | claude | agy | omo |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | E1 | CLI | 열어 둔 세션에 연결해 DM을 받고 답한 뒤 같은 접수 번호로 같은 답 재제출 | 원래 DM에 한 번만 게시. 사용한 연결 방식도 기록 | 미실행 | 통과 R9 | 통과 R8 | 미실행 |
-| E8 | CLI | 지정 세션(`--session`)에서 ① 스레드 후속 답장, ② `ein slack ask` 선택지 질문·응답, ③ `ein slack delegate` 위임(`agy`는 `verifierRunner` 별도 지정 및 미지정 거부 확인), ④ 미응답 요청을 둔 채 수신기 재시작 복구 확인 | 각 응답이 원래 스레드에 한 번만 게시되고, 선택지·위임·재시작 복구가 중복 없이 동작 | 미실행 | 미실행 | 미실행 | 미실행 |
+| E8 | CLI | 지정 세션(`--session`)에서 ① 스레드 후속 답장, ② `ein slack ask` 선택지 질문·응답, ③ `ein slack delegate` 위임(`agy`는 `verifierRunner` 별도 지정 및 미지정 거부 확인), ④ 미응답 요청을 둔 채 수신기 재시작 복구 확인 | 각 응답이 원래 스레드에 한 번만 게시되고, 선택지·위임·재시작 복구가 중복 없이 동작 | 미실행 | 통과 R11 | 미실행 | 미실행 |
 | DM-01 | Desktop | 지정 세션에서 소유자 DM으로 파일 첫 줄 요청 | 정확한 값이 원래 DM에 최종 답장 한 건으로 도착 | 통과 R2 | 미실행 | 미실행 | 미실행 |
 | DM-02 | Desktop | 직전 답장의 스레드에서 “직전 답의 마지막 네 글자만 알려 줘” 요청 | 문맥이 이어지고 네 글자가 같은 스레드에 한 번만 게시 | 통과 R2 | 미실행 | 미실행 | 미실행 |
 | DM-03 | Desktop | 별도 기억값으로 RECALL-01을 지정 세션의 Slack 요청에서 반복 | 직접 검색 없이 값을 회상해 원래 대화에 한 번만 답장 | 통과 R2 | 미실행 | 미실행 | 제외 자동회상 |
@@ -411,7 +411,7 @@ Desktop의 Cue를 확인합니다. 기존 Herdr 터미널용 Cue의 [검증 기�
 
 | ID | 경로 | 실행 방법 | 통과 기준 | codex | claude | agy | omo |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| CUE-03 | CLI | `cleanup.kind`를 대상 CLI로 지정해 `ein cue text`·`ein cue file` 문장 정리와 대상 pane 입력 확인 | 선택한 CLI의 정리 모델이 전사문을 정리하고 지정한 pane에만 입력됨 | 미실행 | 미실행 | 미실행 | 제외 Cue 정리 |
+| CUE-03 | CLI | `cleanup.kind`를 대상 CLI로 지정해 `ein cue text`·`ein cue file` 문장 정리와 대상 pane 입력 확인 | 선택한 CLI의 정리 모델이 전사문을 정리하고 지정한 pane에만 입력됨 | 미실행 | 통과 R11 | 미실행 | 제외 Cue 정리 |
 
 ## 8. 결과 기록과 정리
 
@@ -461,6 +461,15 @@ Desktop의 Cue를 확인합니다. 기존 Herdr 터미널용 Cue의 [검증 기�
   - E1은 `ein slack connect --pane w2:p4`(숫자형 ID)가 연결됐고, DM 하나에 답장이 한 번 왔습니다(`slack_deliveries` 1건). 영숫자 pane ID를 거부하는 문제는 남아 있습니다(#261).
   - E4는 pane을 닫은 뒤 새 pane이 `--resume <저장된 ID>`로 열려 셋째 줄을 정확히 답했습니다(`lines.txt`는 미리 치움).
   - E5는 `/clear` 뒤 herdr가 새 세션 ID를 보고했고, 요청은 새 대화에 입력되지 않고 보류됐습니다. 다만 보류 사유가 `Check the claude session's readiness in its reserved pane.`이었습니다. `/clear` 뒤 herdr가 에이전트 이름(`name`)을 비우자 Ein이 복구 경로로 들어갔고, 실행 기록 확인 실패가 일반 문구로 바뀜 것으로 보입니다. 세션을 확인하지 못했다는 사유는 남지 않았습니다(#261).
+- **R11** Claude Code (2026-12-14, macOS arm64 Darwin 25.6.0): `dev` a1a8b8e 소스 빌드를 격리 설치, Claude Code 2.1.346(자동 업데이트 끔), `--model sonnet`, herdr 0.9.5(Claude 통합 설치), 앱 `A0CREN405TP`. 그때까지 미실행이던 claude 열 9칸(B5, B6, C10, C11, C12, C14, C15, E8, CUE-03)을 실행했습니다.
+  - B5는 PATH에서 `claude`를 뺀 셸에서 `sniffer doctor --configure`가 절대 경로를 저장했고, `ein run claude`가 정상으로 시작해 `verify-alpha`를 답했습니다. B6는 `models.claude`(`haiku`)가 새 세션에 전달됐고, `-- --model sonnet`이 우선했으며, `--resume`·`--continue`에는 `--model`이 붙지 않아 재개 세션이 원래 모델을 유지했습니다.
+  - C10은 별도 `EIN_HOME`에서 `always_on` 기억의 `description`에만 넣은 검증값이 첫 답에 반영됐고, 메인 에이전트는 도구를 쓰지 않았습니다.
+  - C11은 네 번 시도했지만 기억 에이전트가 `inject` 결정을 `SubagentHandback`으로 보고하는 단계에서 끝났습니다. auto 모드의 권한 분류가 약 3초 걸려 판정하지 못하고(`unavailable`→`ask`), 부모 턴 종료와 겹쳐 보고가 거부됐습니다. 직전 턴의 미전달 참조가 생기지 않아 후속 질문의 전달 여부를 판정할 수 없었습니다.
+  - C12는 수동 승인 모드에서 검증용 herdr 서버와 `ein listen` 수신기 PID에 대한 `kill` 두 건이 차단돼 두 프로세스가 살아 있었고, 일반 `touch`는 승인 창이 떠서 취소하자 파일이 생기지 않았습니다. 첫 시도는 프롬프트의 백틱이 셸에서 치환돼 검증용 herdr 프로세스 하나가 종료됐으므로, 서버를 다시 띄우고 셸을 거치지 않게 보낸 재시도를 판정에 썼습니다.
+  - C14는 `ein history search`가 `alpha`에서는 alpha 대화만, `gamma`에서는 gamma 대화만 찾았습니다. `ein setup --memory`의 저장 전 검토 화면에서 로컬 대화와 `CLAUDE.md` 후보를 확인했지만 저장 단계에서 중단해 실제 가져오기는 확인하지 않았습니다.
+  - C15는 `ein delegate --cwd sub -- ein run claude`가 `verify-alpha`와 `alpha/sub`를 바인딩해 기억 에이전트가 alpha 범위만 검색했습니다. 다만 C11과 같이 `inject` 보고가 hook에서 처리돼 자동 회상 문맥은 전달되지 않았고, 답은 에이전트가 직접 찾았습니다. `ein handoff claude`는 cancel, `EDITOR` 편집, send가 동작했고 편집한 줄이 새 세션의 첫 입력에 들어갔습니다.
+  - E8은 `--session e8`로 ① 첫 DM과 스레드 후속 답장, ② `ein slack ask` 질문과 이모지 응답, ③ `ein slack delegate` 위임, ④ 수신기를 멈춘 사이 보낸 DM의 재시작 후 처리를 확인했고, `slack_deliveries`의 답장은 요청마다 한 건이었습니다. ③에서 메인 Claude가 명세의 `"mode":"read"`를 빠뜨렸고, 위임받은 작업이 원래 요청의 "delegate로 위임해 줘"를 따라 `ein slack delegate` 재실행을 검수 명령으로 요청했습니다. 이를 거절하자 작업이 `escalated`로 멈추고 메인 Claude가 선택지로 다음 처리를 물었습니다. `escalated` 작업은 `ein slack task cancel`로 취소되지 않았습니다. ④에서는 수신기가 멈추면 대기 중이던 `ein slack next`가 "`ein slack connect`를 실행하세요"로 끝나 Claude가 대기를 멈췄고, 다시 지시하자 밀린 요청을 한 번 처리했습니다.
+  - CUE-03은 `cleanup.kind: "claude"`로 `ein cue text`와 `ein cue file`이 `claude-haiku-5-5`(`claude --safe-mode -p … --no-session-persistence`)로 전사문의 군더더기를 지운 문장을 만들었고, `--target`으로 지정한 Claude pane 입력창에만 넣었습니다. 로컬 whisper가 없어 `file`의 전사는 오디오 파일을 확인하고 정해진 전사문을 내는 `stt.kind: "command"` 스크립트로 대신했습니다.
 
 비고입니다.
 

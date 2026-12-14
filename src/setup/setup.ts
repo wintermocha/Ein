@@ -75,7 +75,7 @@ async function inputTokens(store: SetupStore, signal: AbortSignal, replace: bool
         continue;
       }
       try {
-        await (kind === "app" ? checkAppToken(value, signal) : setupIdentity(value, signal));
+        await (kind === "app" ? checkAppToken(value, store.read().appId, signal) : setupIdentity(value, signal));
       } catch (error) {
         if (signal.aborted || !(error instanceof SetupError)) throw error;
         notice(`${name}을 저장하지 않았습니다: ${error.message} 다시 입력하세요.`);
@@ -120,7 +120,7 @@ async function chooseVerification(store: SetupStore, signal: AbortSignal, enable
     const choice = (await askSetup("Task Verification을 켤까요? 위임한 작업의 검수와 보완을 자동으로 진행합니다. [y/N]", signal)).toLowerCase();
     if (!["", ...no, ...yes].includes(choice)) throw new SetupError("y 또는 n을 입력하세요.");
     enabled = yes.includes(choice);
-    notice(`Task Verification: ${enabled ? "켭" : "끔"}`);
+    notice(`Task Verification: ${enabled ? "켬" : "끔"}`);
   }
   store.save({ ...store.read(), taskVerification: enabled });
 }

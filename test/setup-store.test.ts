@@ -94,6 +94,7 @@ test("a doubled paste is refused before saving, and a doubled saved token is ask
   const appToken = "xapp-1-AEIN-1234-abcdef";
   expect(() => store.putToken("app", appToken + appToken)).toThrow("두 번 붙여넣었는지");
   expect(() => store.putToken("bot", "xoxb-1-2-abc" + appToken)).toThrow("두 번 붙여넣었는지");
+  expect(() => store.putToken("app", appToken + "\u200b")).toThrow("ASCII가 아닌 문자");
   expect(store.getToken("app")).toBeUndefined();
   store.putToken("app", appToken);
   writeFileSync(join(path + ".setup", "app-token"), appToken + appToken + "\n");

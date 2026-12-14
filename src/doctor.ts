@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import ky from "ky";
 import { z } from "zod";
 import { einCommand, standalone } from "./cli-invocation";
-import { loadConfig, mainHost, token, TokenFileError, type Config } from "./config";
+import { appTokenAppId, loadConfig, mainHost, token, TokenFileError, type Config } from "./config";
 import { expandPath } from "./cue/config";
 import { childEnvironment, runCommand } from "./cue/process";
 import { debugTrace } from "./debug";
@@ -68,7 +68,7 @@ async function checkSlack(kind: "app" | "bot", config: Config | undefined, repor
         report("실패", label, "앱 토큰의 connections:write 권한과 Socket Mode 활성화를 확인하세요.");
         return;
       }
-      const tokenApp = /^xapp-1-(A[A-Z0-9]+)-/.exec(secret)?.[1];
+      const tokenApp = appTokenAppId(secret);
       if (config && tokenApp && tokenApp !== config.appId) {
         report("실패", label, "앱 토큰과 설정의 appId가 같은 Slack 앱인지 확인하세요.");
         return;

@@ -6,6 +6,8 @@
 
 `taskVerification.enabled`를 켜고 `ein orchestrate`를 다시 시작하세요. 예를 들어 Slack에서 “`project:ein` 릴리스 안내에 설치 명령이 있는지 확인해 줘”라고 보내면 메인 세션이 확인할 파일이나 답변의 완료 조건을 적어 워커에 위임합니다. 인사나 감사처럼 대화만으로 답할 수 있는 멘션에는 메인이 바로 답합니다.
 
+`ein orchestrate`의 기본 모드는 `read`이며 워커가 원본 프로젝트를 읽기 전용으로 조사합니다. `write`는 커밋이 있는 Git 저장소 루트가 필요하며 전용 worktree에서 실행합니다. 이 경로의 `checks`는 파일 검사만 지원합니다.
+
 프로젝트를 생략하면 스레드에 연결된 프로젝트에만 위임합니다. 스레드에 연결된 프로젝트가 없으면 전용 채널의 프로젝트를 사용합니다. 다른 프로젝트에서 작업하려면 요청에 `project:<id>`를 적으세요. 메인이 프로젝트를 되물으면 같은 스레드에 `project:<id>`만 답하거나 해당 프로젝트의 이모지 선택지를 고를 수 있습니다.
 
 `project:<id>`로 요청한 작업을 위임하기 전에 메인이 진행 여부를 물으면, 텍스트나 ❌ 선택지로 거절할 수 있습니다. 메인이 요청을 취소하면 워커를 시작하지 않고 원래 대화에 취소를 알립니다. 같은 DM이나 스레드에서 바로 다음 요청을 보낼 수 있습니다.
@@ -66,7 +68,7 @@ sequenceDiagram
 | **완료 조건 검증** | 메인 에이전트가 직접 확인하거나 생략 | 파일·명령 검사(`checks`) + 읽기 전용 Verifier(`criteria`) 검수 |
 | **보완 재작업** | 메인 에이전트가 결과를 보고 다시 지시 | Task Runner가 실패 근거를 담아 최대 2회 자동 재작업 |
 | **Slack 회신 주체** | 메인 에이전트가 `ein slack reply` 실행 | 검수 통과 시 Task Runner가 원래 대화 발송 대기열에 자동 적재 |
-| **쓰기 작업 격리** | 현재 작업 폴더에서 직접 실행 | 전용 작업 폴더에서 수행하고 고정된 스냅샷으로 검수 |
+| **작업 폴더와 권한** | 기본적으로 현재 작업 폴더에서 직접 실행 | `read`와 `write` 모두 전용 작업 폴더에서 실행하고 고정된 스냅샷으로 검수 |
 
 이전 결정에 관한 질문처럼 `memoryQuery`가 지정된 작업에서는 Task Runner가 등록 프로젝트의 **Sniffer**에서 기억을 조회합니다. 워커와 검수 세션은 그 검색 결과를 근거로 사용합니다. 접수 번호·답장 목적지·시도별 판정은 수신기의 **SQLite**에 저장합니다.
 
@@ -99,7 +101,7 @@ flowchart TD
 ```
 
 1. **위임 접수:** 에이전트가 `ein slack delegate`로 작업 명세 JSON을 제출하면, Ein이 단일 SQLite 트랜잭션에서 작업을 저장하고 기존 수신 슬롯을 닫습니다.
-2. **작업 실행:** Task Runner가 대기 중인 작업을 하나씩 꺼내 실행합니다. 조사와 수정 모두 전용 작업 폴더를 사용합니다. Task Runner가 매 시도의 작업 결과를 스냅샷으로 고정합니다. 작업 중 사용자의 결정이나 승인이 필요해 워커가 `{"kind":"ask","question":"..."}`를 반환하면 자동 검사나 재작업을 거치지 않고 즉시 아인 수신함으로 질문을 이관합니다.
+2. **작업 실행:** Task Runner가 대기 중인 작업을 꺼내 실행합니다. `ein slack delegate`는 원본 대신 전용 작업 폴더에서 실행하며, 기본값은 쓰기 모드입니다. 조사만 맡길 때는 `"mode":"read"`를 명시하세요. 이 권한은 재작업에도 유지됩니다. Task Runner가 매 시도의 작업 결과를 스냅샷으로 고정합니다. 작업 중 사용자의 결정이나 승인이 필요해 워커가 `{"kind":"ask","question":"..."}`를 반환하면 자동 검사나 재작업을 거치지 않고 즉시 아인 수신함으로 질문을 이관합니다.
 3. **자동 검사 (`checks`):** Task Runner가 파일 조건을 확인하고, 필요한 검수 명령을 임시 검수 폴더에서 실행합니다. 하나라도 어긋나면 검수 모델을 부르지 않고 즉시 재작업을 예약합니다.
 4. **정성 검수 (`criteria`):** 워커는 모든 작업의 완료 보고를 `{"reply":"...","evidence":["..."]}` 형식으로 제출합니다. `criteria`가 있으면 Task Runner가 별도의 읽기 전용 **Verifier Session**을 열어 각 기준과 실제 답변 본문을 대조합니다. Verifier는 같은 스냅샷을 읽기 전용으로 검수합니다.
 5. **재작업 또는 이관:** 보완할 수 있으면 실패한 기준과 근거를 담아 최대 두 번(총 3회 시도) 재작업합니다. 한도를 넘기거나 상위 판단이 필요하면 메인 세션에 사유를 전달합니다. `ein slack connect`는 새 접수 번호를 만들고, `ein orchestrate`는 기존 작업 번호를 유지합니다.
@@ -109,8 +111,8 @@ flowchart TD
 
 ### 사전 요구사항
 
-- **실행기:** `codex`, `claude` 중 사용할 실행기가 `PATH`에 있어야 합니다.
-- **작업 폴더**는 위임할 프로젝트 경로입니다. 커밋된 Git 저장소 루트에서는 작업 브랜치를 만들고, 일반 폴더에서는 전용 복사본을 사용합니다. Ein 수신기의 설정·상태·토큰 파일이 Git에 추적된 경우에도 해당 파일을 제외한 복사본을 사용합니다.
+- **실행기:** `codex`, `claude`, `omo` 중 작업과 검수에 사용할 실행기가 `PATH`에 있어야 합니다.
+- **작업 폴더**는 위임할 프로젝트 경로입니다. `ein slack delegate`는 커밋된 Git 저장소 루트에서 작업 브랜치를 만들고, 일반 폴더에서는 전용 복사본을 사용합니다. Ein 수신기의 설정·상태·토큰 파일이 Git에 추적된 경우에도 해당 파일을 제외한 복사본을 사용합니다.
 
 ### 켜는 방법
 
@@ -135,14 +137,14 @@ ein setup --confirm <사용자 ID> --task-verification on
 | `taskVerification.enabled` | `false` | `ein slack delegate`와 `ein orchestrate`의 프로젝트 위임에 Task Runner 검수를 활성화합니다. |
 | `taskVerification.maxMinutes` | `null` | `ein slack delegate` 워커와 검수의 누적 활성 시간 상한(분). 대기 및 일시정지 시간은 제외합니다. |
 | `taskVerification.maxTokens` | `null` | `ein slack delegate` 최초 실행, 재작업, 검수 및 검수 재시도의 토큰 합계 상한입니다. |
-| `taskVerification.verifierRunner` | 메인 세션 상속 | `criteria` 검수를 고정할 실행기(`codex`, `claude`)입니다. 생략하면 메인 세션을 따릅니다. |
-| `taskVerification.verifierModel` | 메인 모델 상속 | 검수에 사용할 모델 ID입니다. `verifierRunner` 없이 `verifierModel`만 지정하면 하위 호환을 위해 `codex` 모델 ID로 해석합니다. |
+| `taskVerification.verifierRunner` | 메인 세션 상속 | `criteria` 검수를 고정할 실행기(`codex`, `claude`, `omo`)입니다. |
+| `taskVerification.verifierModel` | 실행기가 같으면 메인 모델 상속 | 검수에 사용할 모델 ID입니다. `verifierRunner` 없이 `verifierModel`만 지정하면 하위 호환을 위해 `codex` 모델 ID로 해석합니다. |
 
 ### 작업 실행기와 검수 실행기(Verifier) 선택 순서
 
 **작업 워커**는 대상 폴더의 작업 환경을 따릅니다.
 
-1. 대상 폴더의 `ein orchestration` 설정 (`ein orchestration enable codex|claude`)
+1. 대상 폴더의 `ein orchestration` 설정 (`ein orchestration enable codex|claude|omo`)
 2. Ein 설정 파일 최상위의 `runner`
 3. 위 두 값이 모두 없으면 `codex`
 
@@ -153,9 +155,8 @@ ein setup --confirm <사용자 ID> --task-verification on
 `ein slack connect`에서는 다음 순서로 선택합니다.
 
 1. **검수 실행기 결정:** `taskVerification.verifierRunner`가 있으면 그 실행기를 씁니다. 없고 `verifierModel`만 지정됐다면 `codex`를 사용합니다. 둘 다 생략하면 위임한 메인 세션 실행기(연결된 `herdr pane` → 호출 에이전트 환경 → `config.runner` → `codex`)를 상속합니다.
-2. **검수 모델 결정:** `taskVerification.verifierModel` → `--main-session`으로 전달된 메인 모델 → `config.models.<runner>` → 해당 실행기 기본값 순으로 선택합니다.
+2. **검수 모델 결정:** `taskVerification.verifierModel` → 같은 실행기일 때만 메인 모델 → `config.models.<runner>` → 해당 실행기 기본값 순으로 선택합니다.
 3. **재작업 일관성:** 위임 시점에 저장된 메인 세션 정보는 이후 자동 재작업에서도 그대로 유지됩니다.
-4. **지원 범위:** 읽기 전용 검수는 `codex`, `claude`를 지원합니다. Antigravity(`agy`)가 메인 세션이면 `taskVerification.verifierRunner`를 `codex`, `claude` 중 하나로 지정해야 합니다.
 
 ## 작업 위임하기 (`ein slack delegate`)
 
@@ -165,6 +166,7 @@ Task Verification이 켜져 있으면 `ein slack read`나 `ein slack next`가 �
 ein slack delegate <RECEIPT> --stdin --main-session codex gpt-6.2-astra <<'EOF'
 {
   "project": "ein",
+  "mode": "read",
   "goal": "지난번에 결정한 배포 방식을 알려줘",
   "memoryQuery": "배포 방식",
   "criteria": ["답변이 밝힌 배포 방식과 결정 근거가 조회한 기억 노트의 결정 내용과 일치한다"]
@@ -174,7 +176,7 @@ EOF
 
 - `--main-session RUNNER MODEL`은 선택 사항입니다. 아인이 현재 모델 ID를 알 때 전달하면 해당 실행기와 모델을 우선 상속합니다. 연결된 `herdr pane`과 다른 실행기를 지정하면 오류가 발생합니다.
 - 성공하면 생성된 작업 ID(UUID)를 출력합니다.
-- **멱등성:** 같은 `RECEIPT`와 완전히 같은 명세 JSON으로 다시 호출하면 새 작업을 만들지 않고 기존 작업 ID를 그대로 돌려줍니다. 같은 `RECEIPT`에 다른 명세를 보내면 오류가 발생합니다.
+- **멱등성:** 같은 `RECEIPT`에 같은 명세를 보내면 기존 작업 ID를 돌려줍니다. `mode` 생략과 `"mode":"write"`는 같게 취급하지만 `read`와 `write`는 다른 명세이므로 같은 접수 번호에서 바꿀 수 없습니다. 이전 버전에서 `mode`를 저장하지 않은 연결형 작업은 쓰기 모드로 남습니다.
 - **이관된 접수 번호:** Task Runner가 판단을 요청하며 되돌려보낸 접수 번호(`task-review:<id>`)는 다시 위임할 수 없으며, 에이전트가 직접 검토한 뒤 `ein slack reply`로 답장해야 합니다.
 
 ### 위임 명세 JSON 필드
@@ -183,6 +185,7 @@ EOF
 | --- | --- | --- | --- |
 | `goal` | 필수 | 문자열 (1~4,000자) | 완료해야 할 작업 목표 |
 | `project` | 선택 | `^[a-z][a-z0-9_-]{0,63}$` | `config.json`의 `projects`에 등록된 ID. 생략하면 `ein slack connect`를 실행한 폴더를 사용 |
+| `mode` | 선택 | `read` 또는 `write` | `read`는 전용 작업 폴더에서 읽기 전용으로 실행. 생략하거나 `write`를 지정하면 전용 작업 폴더에서 쓰기 허용 |
 | `memoryQuery` | 선택 | 문자열 (1~4,000자) | 지정한 `project`의 Sniffer 기억을 최대 8건 조회해 작업·검수 세션에 제공. **`project`와 `criteria`가 모두 있을 때만 사용 가능** |
 | `checks` | 선택* | 배열 (최대 20개) | `{"path":"상대/경로"}` 또는 `{"command":["실행 파일","인자"]}` 형태의 자동 검사. 파일의 `contains`, `sha256`, `jsonPath`와 `equals`, 명령의 `reason`, `stdoutMatches`를 지정할 수 있습니다. |
 | `maxMinutes` / `maxTokens` | 선택 | 양수(토큰은 정수) 또는 `null` | 이 작업의 추가 상한. config와 명세가 모두 지정하면 더 작은 값을 적용합니다. |
@@ -421,10 +424,10 @@ ein task clean <taskId>
 ### 격리 및 보안 경계
 
 - 워커와 Verifier 프로세스는 `EIN_CONFIG`, Slack 토큰·세션 변수(`SLACK_*`), 부모 에이전트 세션 변수를 상속받지 않으며 `EIN_SNIFFER_DELEGATION="none"`으로 실행됩니다.
-- Verifier Session은 읽기 전용 권한으로 제한됩니다(Codex `--sandbox read-only` 및 MCP 서버 비활성화, Claude `--tools Read,Grep,Glob`).
+- 읽기 모드 워커와 Verifier는 Codex에서 `--sandbox read-only`로, Claude와 OMO에서 각각 `Read,Grep,Glob`과 `read,grep,find,ls` 도구로 제한됩니다. 쓰기 모드에서 Codex는 `--sandbox workspace-write`를 쓰고, Claude는 이 읽기 전용 도구 제한을 적용하지 않으며, OMO는 `bash,edit,write`를 추가로 허용합니다. Codex는 두 모드 모두 MCP 서버를 비활성화합니다.
 - 프로젝트 기억, 피드백, 증거, 최종 답변에는 자격 증명 마스킹(`redactCredentials`)이 적용됩니다.
 
 ### 현재 알려진 제약
 
 - **동시 실행:** `ein slack connect`는 연결당 한 작업을 처리합니다. `ein orchestrate`에서는 같은 대화의 작업을 순서대로 처리하고 독립적인 대화는 기존 워커 동시 실행 한도 안에서 처리합니다.
-- **Antigravity 메인 세션:** Antigravity(`agy`)는 읽기 전용 Verifier 실행기로 직접 호출할 수 없으므로 `taskVerification.verifierRunner`를 `codex`, `claude` 중 하나로 지정해야 합니다.
+- **Antigravity 메인 세션:** Antigravity(`agy`)는 Verifier로 실행할 수 없습니다. `criteria` 검수가 필요하면 `taskVerification.verifierRunner`를 `codex`, `claude`, `omo` 중 하나로 지정하세요. 하위 호환 동작으로 `verifierModel`만 지정하면 Codex를 사용합니다.

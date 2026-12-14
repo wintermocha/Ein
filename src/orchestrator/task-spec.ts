@@ -29,9 +29,14 @@ export const projectTask = fields.omit({ project: true }).extend({
   mode: z.enum(["read", "write"]).default("read"), checks: z.array(fileCheck).max(20).default([]),
 }).refine(checksComplete).refine(boundsReviewed, boundsNeedCriteria).refine(withinBudget, { message: taskSpecTooLarge });
 /** Rows already accepted keep the contract they were stored under, so the budget cannot strand them in the queue. */
-export const storedTaskSpec = fields.extend(taskBudgetFields).refine(s => checksComplete(s) && (!s.memoryQuery || s.project !== undefined))
+const acceptedTaskSpec = fields.extend(taskBudgetFields).refine(s => checksComplete(s) && (!s.memoryQuery || s.project !== undefined))
   .refine(boundsReviewed, boundsNeedCriteria);
-export const taskSpec = storedTaskSpec.refine(withinBudget, { message: taskSpecTooLarge });
+// Only storage can mark a read as explicit; legacy rows stored the task fields directly.
+export const storedTaskRecord = z.union([
+  acceptedTaskSpec, z.strictObject({ explicitRead: acceptedTaskSpec.refine(spec => spec.mode === "read") }),
+]);
+export const storedTaskSpec = storedTaskRecord.transform(row => "explicitRead" in row ? row.explicitRead : row);
+export const taskSpec = acceptedTaskSpec.refine(withinBudget, { message: taskSpecTooLarge });
 export type TaskSpec = z.infer<typeof taskSpec>;
 
 export const submission = z.strictObject({

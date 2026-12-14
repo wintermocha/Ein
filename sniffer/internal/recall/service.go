@@ -185,7 +185,7 @@ func (s *Service) Begin(ctx context.Context, in BeginInput) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	if strings.TrimSpace(in.Query) == "" || len(in.Query) > 8192 || len(in.Context) > 32*1024 || !utf8.ValidString(in.Query+in.Context) {
+	if !host.ValidQuery(in.Query) || strings.TrimSpace(in.Query) == "" || len(in.Context) > 32*1024 || !utf8.ValidString(in.Context) {
 		return Response{}, errors.New("invalid observation size or encoding")
 	}
 	path, unlock, err := s.lock(ctx, key)
@@ -234,6 +234,21 @@ func (s *Service) Begin(ctx context.Context, in BeginInput) (Response, error) {
 		return Response{}, errors.New("memory request changed during snapshot")
 	}
 	req := native.Request{ConversationID: in.ConversationID, RequestID: ID(), TurnID: in.TurnID, Query: in.Query, Context: in.Context}
+	// Both native transports cap the encoded request. Escaping can expand the
+	// prompt and its copy in history. Drop older context, never query bytes.
+	const maxRequestBytes = 64 * 1024
+	p, err := json.Marshal(req)
+	for err == nil && len(p) > maxRequestBytes && req.Context != "" {
+		start := (len(req.Context) + 1) / 2
+		for start < len(req.Context) && !utf8.RuneStart(req.Context[start]) {
+			start++
+		}
+		req.Context = req.Context[start:]
+		p, err = json.Marshal(req)
+	}
+	if err != nil || len(p) > maxRequestBytes {
+		return Response{}, errors.New("encoded memory request exceeds budget")
+	}
 	a := active{Request: req, Project: project, Epoch: epoch, Ancestors: anc, Expires: time.Now().Add(3 * time.Minute).Unix(), EventID: in.EventID}
 	if err := ctx.Err(); err != nil {
 		return Response{}, err
@@ -241,7 +256,6 @@ func (s *Service) Begin(ctx context.Context, in BeginInput) (Response, error) {
 	if err = writeActive(path, a); err != nil {
 		return Response{}, err
 	}
-	p, _ := json.Marshal(req)
 	return Response{Status: "started", RequestID: req.RequestID, ProjectID: project, ConversationID: in.ConversationID, Epoch: epoch, Prompt: string(p), SystemPrompt: native.SystemPrompt}, nil
 }
 

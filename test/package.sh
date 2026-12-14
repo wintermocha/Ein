@@ -206,6 +206,61 @@ sniffer project add --id folder-1 --path "$scratch/folder-1"
 sniffer project add --id folder-2 --path "$scratch/folder-2"
 fixture="$root/sniffer/examples/memories/projects/folder-1/m-local-port.md"
 (cd folder-1 && sniffer memory save --input "$fixture" --if-revision new --request-id smoke-save)
+# A Slack alias must not invalidate the merged config for every memory lookup.
+(
+  export EIN_CONFIG="$scratch/slack.json"
+  mkdir web
+  ln -s web web-link
+  cd web
+  ein project add --id web --path .
+  printf '%s\n' '{"team":"TTEST","appId":"ATEST","botUser":"UBOT","ownerUser":"UOWNER","watchChannels":[]}' > "$EIN_CONFIG"
+  cp "$EIN_CONFIG" before.json
+  cp "$EIN_HOME/config.json" local-before.json
+  if ein project connect --id other --runner codex --yes 2>conflict; then
+    echo 'Unexpectedly saved conflicting project alias' >&2
+    exit 1
+  fi
+  cmp before.json "$EIN_CONFIG"
+  cmp local-before.json "$EIN_HOME/config.json"
+  grep -Fq 'Sniffer' conflict
+  (cd ../folder-1 && ein memory search --query PORT) > search.json
+  grep -Fq 'm-local-port' search.json
+  (cd ../web-link && ein project connect --id web --runner codex --yes)
+  ein check
+  ruby -rjson -e '
+    path = ENV.fetch("EIN_CONFIG")
+    settings = JSON.parse(File.read(path))
+    abort unless File.realpath(settings.fetch("projects").fetch("web").fetch("path")) == Dir.pwd
+    settings["projects"] = {"other" => {"path" => "web-link"}}
+    File.write(path, JSON.generate(settings))
+  '
+  cp "$EIN_CONFIG" existing.json
+  if ein check 2>diagnostic; then exit 1; fi
+  grep -Fq 'Sniffer' diagnostic
+  grep -Fq '프로젝트' diagnostic
+  cmp existing.json "$EIN_CONFIG"
+  cmp local-before.json "$EIN_HOME/config.json"
+
+  # A default installation with no local registrations still validates all Slack roots.
+  export HOME="$scratch/default-user"
+  mkdir -p "$HOME/.ein"
+  ln -s "$EIN_HOME/bin" "$HOME/.ein/bin"
+  unset EIN_HOME
+  ein check
+  ruby -rjson -e '
+    path = ENV.fetch("EIN_CONFIG")
+    settings = JSON.parse(File.read(path))
+    settings["projects"]["web"] = {"path" => "web"}
+    File.write(path, JSON.generate(settings))
+  '
+  cp "$EIN_CONFIG" duplicate.json
+  if ein check 2>diagnostic; then exit 1; fi
+  grep -Fq 'Sniffer' diagnostic
+  if (cd ../folder-2 && ein project connect --id fresh --runner codex --yes) 2>conflict; then exit 1; fi
+  grep -Fq 'Sniffer' conflict
+  cmp duplicate.json "$EIN_CONFIG"
+  test ! -e "$HOME/.ein/config.json"
+)
 mkdir folder-1/indexer
 (cd folder-1 && ein delegate --cwd indexer -- ein memory search --query PORT) > delegated-search.json
 ruby -rjson -e '

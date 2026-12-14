@@ -34,6 +34,30 @@ func TestCodexSlackRecallUsesOnlyCurrentQuestion(t *testing.T) {
 	}
 }
 
+func TestPromptBudgetFrames(t *testing.T) {
+	if _, err := Decode("codex", []byte(`{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"`+"\xff"+`"}`)); err == nil {
+		t.Fatal("invalid UTF-8 prompt accepted")
+	}
+	query := strings.Repeat("한", 8192)
+	for _, prefix := range []string{"", "EIN_TURN {}\nEIN_RECALL_QUERY ", "EIN_TURN {}\nEIN_INPUT "} {
+		for _, q := range []string{query, query + "x"} {
+			prompt := q
+			if prefix != "" {
+				if strings.HasSuffix(prefix, "INPUT ") {
+					prompt = `{"text":"` + q + `","history":"excluded"}`
+				}
+				encoded, _ := json.Marshal(prompt)
+				prompt = prefix + string(encoded)
+			}
+			raw, _ := json.Marshal(map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": prompt})
+			e, err := Decode("codex", raw)
+			if q == query && (err != nil || e.Query != q) || q != query && err == nil {
+				t.Errorf("frame %q, input %d bytes: got %d bytes, err=%v", prefix, len(q), len(e.Query), err)
+			}
+		}
+	}
+}
+
 func TestDecodeHosts(t *testing.T) {
 	tests := []struct {
 		host, raw, id, query string

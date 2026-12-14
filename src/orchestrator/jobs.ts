@@ -4,15 +4,16 @@ import { loadConfig, SetupError, type Config } from "../config";
 import { heldBeforeInput } from "./dispatch";
 import { jobDeliveryId, type Job } from "./job-schema";
 import { recheckHeldDelivery } from "./job-recheck";
+import { deliveriesCommand, deliveryHints, deliveryUsage, terminalText } from "./job-deliveries";
+import { cancelChoicePrompt } from "../slack/choice-store";
 import { dropRejectedDelivery, hasDeliveryColumn, resendRejectedDelivery } from "../slack/delivery-store";
 import { transitionProgress } from "../slack/progress-store";
 import { JobCorrections } from "./job-corrections";
-import { redactCredentials } from "../redaction";
 import { checkReceiverIdentity, hasPrivateStateFile, StateError } from "../state-file";
 
 const usage = `사용법: ${einCommand} jobs | jobs show|recheck <작업 번호> | jobs drop|resend <작업 번호> <시도> --pane-cleared | jobs drop|rerun <작업 번호> <시도> --checked
   | jobs resend-reply|drop-reply <작업 번호> [--not-posted]
-  | jobs deliveries | jobs resend-reply|drop-reply --delivery <전송 ID>`;
+  | jobs drop-question <작업 번호> <시도> --checked | ${deliveryUsage}`;
 const rejectedReplyCommands = ["resend-reply", "drop-reply"];
 const positiveId = (value?: string) => value && /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
 // A job held before its first claim is still at attempt 0.
@@ -82,6 +83,7 @@ function status(job: InspectedJob): string {
   if (job.hasAnswer || job.questionDelivery) {
     const purpose = job.questionDelivery ? "질문" : "답장";
     if (!delivery) return `Slack ${purpose} 전송 기록 없음`;
+    if (delivery.terminal && job.status === "done") return `Slack ${purpose} 폐기`;
     if (delivery.rejected) return `Slack ${purpose} 게시 거부`;
     if (delivery.status !== "sent") return `Slack ${purpose} ${deliveryLabels[delivery.status]}`;
   }
@@ -111,9 +113,12 @@ function details(job: InspectedJob): string {
   const purpose = job.questionDelivery ? "질문" : "답장";
   const channel = `${job.channel.startsWith("D") ? "DM" : "채널"} ${job.channel}`;
   const destination = job.threadTs ? `${channel} / 스레드 ${job.threadTs}` : channel;
-  lines.push(`Slack 전송: ${delivery ? purpose + " " + deliveryLabels[delivery.status] : "전송 기록 없음"}`,
+  const dropped = delivery?.terminal && job.status === "done";
+  lines.push(`Slack 전송: ${delivery ? purpose + " " + (dropped ? "폐기" : deliveryLabels[delivery.status]) : "전송 기록 없음"}`,
     `Slack 대화: ${destination}`);
-  if (job.status === "held") {
+  if (dropped) {
+    lines.push(`종결 사유: ${delivery.reason ?? "운영자 폐기"}`);
+  } else if (job.status === "held") {
     lines.push(`보류 사유: ${job.reason ?? "기록 없음"}`, delivery?.terminal
       ? "확인할 곳: 위 Slack 대화에서 봇의 채널 접근과 게시 권한을 확인하세요."
       : "확인할 곳: 수신기 로그와 herdr pane에서 실행기 세션 및 해당 시도의 결과 파일을 확인하세요.");
@@ -134,6 +139,8 @@ function details(job: InspectedJob): string {
     lines.push(`보류 사유: ${delivery.reason ?? "기록 없음"}`,
       "확인할 곳: 위 Slack 대화에서 실제 게시 여부와 봇의 채널 접근 및 기록 조회 권한을 확인하세요.");
     if (!delivery.terminal) lines.push(`게시 기록 재확인: ${einCommand} jobs recheck ${job.id}`);
+    if (job.questionDelivery && job.status === "waiting" && !delivery.terminal) lines.push(
+      `대화를 직접 확인하고 질문과 작업을 함께 폐기: ${einCommand} jobs drop-question ${job.id} ${job.attempt} --checked`);
     if (!delivery.terminal && !job.questionDelivery) lines.push(
       `Slack에 게시되지 않은 것을 직접 확인했다면 재전송: ${einCommand} jobs resend-reply ${job.id} --not-posted`,
       `또는 폐기: ${einCommand} jobs drop-reply ${job.id} --not-posted`);
@@ -146,7 +153,6 @@ function details(job: InspectedJob): string {
 /** Slack refused the POST, so the reply never appeared and is safe to resend under the same delivery ID. */
 function rejectedReplyDetails(id: number, delivery: Delivery): string[] {
   const lines = [`Slack 게시 거부 사유: ${delivery.reason ?? "기록 없음"}`];
-  if (delivery.terminal) return [...lines, "운영자가 이 답장을 폐기했습니다. 같은 대화의 다음 답장은 계속 전송됩니다."];
   return [...lines,
     "같은 대화의 다음 답장은 이 답장을 기다리지 않고 전송됩니다.",
     "확인할 곳: 위 Slack 대화에서 봇의 채널 접근과 게시 권한, 토큰 상태를 확인하세요.",
@@ -166,70 +172,15 @@ function settleRejectedReply(db: Database, job: InspectedJob, command: string, n
   console.log(command === "resend-reply" ? "수신기가 같은 답장을 다시 전송합니다." : "답장을 폐기했습니다.");
 }
 
-function terminalText(value: string): string {
-  return redactCredentials(Bun.stripANSI(value)).replace(/[\p{Cc}]/gu, " ");
-}
-
-type RejectedDelivery = { id: string; channel: string; threadTs: string | null; reason: string | null; createdAt: number };
-
-/** Refused, unsettled deliveries. A job question is excluded: only its own job flow may retire it. */
-function readRejectedDeliveries(db: Database, config: Config, id?: string): RejectedDelivery[] {
-  return db.transaction(() => {
-    if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'slack_deliveries'").get()) return [];
-    checkReceiverIdentity(db, config.team, config.botUser);
-    if (!hasDeliveryColumn(db, "terminal") || !hasDeliveryColumn(db, "rejected")) return [];
-    const notQuestion = db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jobs'").get()
-      ? "AND NOT EXISTS (SELECT 1 FROM jobs WHERE questionDelivery = d.id)" : "";
-    return db.query<RejectedDelivery, [string | null]>(`SELECT id, channel, threadTs, reason, createdAt FROM slack_deliveries d
-      WHERE status = 'held' AND rejected = 1 AND terminal = 0 AND text IS NOT NULL ${notQuestion}
-      AND (?1 IS NULL OR id = ?1) ORDER BY seq`).all(id ?? null);
-  }).deferred();
-}
-
-function deliveryKind(id: string): string {
-  if (id.startsWith("[")) return id.endsWith("\"reply\"]") ? "작업 답장" : "작업 질문";
-  return id.split(":")[0] ?? id;
-}
-
-function listRejectedDeliveries(deliveries: RejectedDelivery[]): void {
-  if (!deliveries.length) {
-    console.log("Slack이 게시를 거부한 전송이 없습니다.");
-    return;
-  }
-  console.log("전송 ID\t종류\t대화\t거부 사유\t생성 시각");
-  for (const d of deliveries) {
-    console.log([d.id, deliveryKind(d.id), `${d.channel}${d.threadTs ? " / " + d.threadTs : ""}`, d.reason ?? "기록 없음",
-      new Date(d.createdAt).toISOString()].map(terminalText).join("\t"));
-  }
-  console.log(`원인을 고친 뒤 재전송: ${einCommand} jobs resend-reply --delivery <전송 ID>`,
-    `\n폐기: ${einCommand} jobs drop-reply --delivery <전송 ID>`);
-}
-
-async function deliveriesCommand(configPath: string, args: string[]): Promise<void> {
-  const [command, flag, deliveryId] = args;
-  const list = command === "deliveries";
-  if (list ? args.length !== 1 : args.length !== 3 || flag !== "--delivery" || !deliveryId) throw new SetupError(usage);
-  const config = loadConfig(configPath);
-  try {
-    using db = hasPrivateStateFile(config.stateFile) ? new Database(config.stateFile,
-      list ? { readonly: true, strict: true } : { readwrite: true, strict: true }) : null;
-    db?.exec("PRAGMA busy_timeout = 200");
-    if (list) {
-      listRejectedDeliveries(db ? readRejectedDeliveries(db, config) : []);
-      return;
-    }
-    // Only a refused delivery qualifies, so --not-posted does not exist on this path.
-    const target = db ? readRejectedDeliveries(db, config, deliveryId)[0] : undefined;
-    const changed = db !== null && target !== undefined &&
-      (command === "resend-reply" ? resendRejectedDelivery(db, target.id) : dropRejectedDelivery(db, target.id));
-    if (!changed) throw new SetupError(`Slack이 게시를 거부한 전송 중 ID가 일치하는 것이 없습니다. ${einCommand} jobs deliveries로 목록을 확인하세요. 게시 확인 중이거나 --not-posted 확인이 필요한 보류 전송은 작업 번호로 처리하세요.`);
-    console.log(command === "resend-reply" ? "수신기가 같은 전송을 다시 보냅니다." : "전송을 폐기했습니다.");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
-      throw new StateError("상태 파일이 잠겨 있습니다. 잠시 후 다시 시도하세요.");
-    }
-    throw error;
-  }
+/** Run inside the job transition. A confirmed receipt or a different attempt must win over a stale drop. */
+function retireQuestion(db: Database, delivery: string, unconfirmed: boolean): void {
+  const result = db.query(`UPDATE slack_deliveries SET terminal = 1, text = NULL
+    WHERE id = ? AND status = 'held' AND terminal = ? AND rejected = 0`).run(delivery, unconfirmed ? 0 : 1);
+  if (!result.changes) throw new SetupError("해당 질문이 보류 상태가 아닙니다. 게시 여부와 작업 상태를 다시 확인하세요.");
+  if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'slack_choice_prompts'").get()) return;
+  cancelChoicePrompt(db, delivery);
+  db.query(`UPDATE slack_choice_prompts SET question = '', optionsJson = '[]'
+    WHERE deliveryId = ? AND targetKind = 'orchestrate' AND status = 'cancelled'`).run(delivery);
 }
 
 export async function jobsCommand(configPath: string, args: string[], signal: AbortSignal): Promise<void> {
@@ -238,10 +189,12 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
     return;
   }
   const [command, value, attemptText, confirmation] = args;
-  if (command === "deliveries" || (rejectedReplyCommands.includes(command ?? "") && value === "--delivery")) {
-    return deliveriesCommand(configPath, args);
+  if (command === "deliveries" || command === "dismiss" ||
+      ((command === "recheck" || rejectedReplyCommands.includes(command ?? "")) && value === "--delivery")) {
+    return deliveriesCommand(configPath, args, signal);
   }
-  const recover = command === "drop" || command === "resend" || command === "rerun";
+  const dropQuestion = command === "drop-question";
+  const recover = dropQuestion || command === "drop" || command === "resend" || command === "rerun";
   // --pane-cleared confirms a DELIVERY-AMBIGUOUS pane; --checked confirms any other hold's cause.
   const ambiguous = confirmation === "--pane-cleared";
   const recheck = command === "recheck";
@@ -251,7 +204,7 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
   const attempt = attemptNumber(attemptText);
   if (args.length) {
     if (!id || (recover ? args.length !== 4 || attempt === undefined ||
-      (ambiguous ? command === "rerun" || !attempt : confirmation !== "--checked" || command === "resend") :
+      (ambiguous ? dropQuestion || command === "rerun" || !attempt : confirmation !== "--checked" || command === "resend") :
       rejectedReply ? args.length !== (notPosted ? 3 : 2) :
       (command !== "show" && !recheck) || args.length !== 2)) throw new SetupError(usage);
   }
@@ -274,13 +227,17 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
         }
         // Same stage and session; a rerun is a new attempt with its own durable reservation.
         const rerun = command === "rerun";
+        const { questionDelivery } = job;
         db.transaction(() => {
-          const changed = db.query<{ key: string; stage: string }, [number, number, number, number, number, number]>(`UPDATE jobs
+          if (dropQuestion && !questionDelivery) throw new SetupError("보류된 작업 질문이 없습니다.");
+          if (questionDelivery) retireQuestion(db, questionDelivery, dropQuestion);
+          const changed = db.query<{ key: string; stage: string }, [number, number, number, number, number, string, string | null]>(`UPDATE jobs
           SET status = CASE WHEN ? = 0 THEN 'done' WHEN stage = 'new' THEN 'queued' ELSE 'active' END,
             reason = NULL, attempt = attempt + ?,
-            question = CASE WHEN ? = 0 THEN question END, questionDelivery = CASE WHEN ? = 0 THEN questionDelivery END
-          WHERE id = ? AND attempt = ? AND status = 'held' AND reason IS NOT 'DELIVERY-AMBIGUOUS' RETURNING key, stage`)
-            .get(Number(rerun), Number(rerun), Number(rerun), Number(rerun), id, attempt);
+            question = NULL, questionDelivery = CASE WHEN ? = 0 THEN questionDelivery END
+          WHERE id = ? AND attempt = ? AND status = ? AND questionDelivery IS ?
+            AND reason IS NOT 'DELIVERY-AMBIGUOUS' RETURNING key, stage`)
+            .get(Number(rerun), Number(rerun), Number(rerun), id, attempt, dropQuestion ? "waiting" : "held", questionDelivery);
           if (!changed) throw new SetupError("해당 보류 시도를 찾을 수 없습니다. 작업 번호와 시도를 확인하세요.");
           if (!rerun) new JobCorrections(db, () => undefined).finishJob(id, attempt);
           transitionProgress(db, "job:" + changed.key, !rerun ? { phase: "completed", detail: "운영자 폐기" } :
@@ -323,8 +280,7 @@ export async function jobsCommand(configPath: string, args: string[], signal: Ab
     } else {
       console.log("기록된 작업이 없습니다.");
     }
-    const refused = id === undefined && db ? readRejectedDeliveries(db, config).length : 0;
-    if (refused) console.log(`Slack이 게시를 거부한 전송 ${refused}건: ${einCommand} jobs deliveries`);
+    if (id === undefined && db) deliveryHints(db, config);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") {
       throw new StateError("상태 파일이 잠겨 있습니다. 잠시 후 다시 조회하세요. 문제가 계속되면 수신기 버전을 확인하세요.");

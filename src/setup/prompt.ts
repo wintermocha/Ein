@@ -7,6 +7,11 @@ export function hasSetupTerminal(): boolean {
   return Boolean(process.stdin.isTTY && process.stderr.isTTY);
 }
 
+/** Prints setup guidance on the stream the questions use, so it always lands right before the next question. */
+export function notice(text: string): void {
+  process.stderr.write(text + "\n");
+}
+
 export async function askSetup(question: string, signal: AbortSignal, hidden = false): Promise<string> {
   if (!hasSetupTerminal()) throw new SetupError(`직접 사용하는 터미널에서 ${einCommand} setup을 실행하세요.`);
   signal.throwIfAborted();

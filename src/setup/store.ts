@@ -7,7 +7,8 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
-import { SetupError } from "../config";
+import { SetupError, slackTokenProblem } from "../config";
+import { einCommand } from "../cli-invocation";
 import { ensurePrivateDirectory } from "../private-directory";
 
 const appId = z.string().regex(/^A[A-Z0-9]+$/);
@@ -28,6 +29,8 @@ const progress = z.strictObject({
 const installation = owner.extend({ appId });
 export type SetupProgress = z.infer<typeof progress>;
 type TokenKind = "app" | "bot";
+const tokenName = { app: "앱 토큰", bot: "봇 토큰" } as const;
+const tokenEnv = { app: "EIN_APP_TOKEN", bot: "EIN_BOT_TOKEN" } as const;
 
 function fsCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
@@ -40,11 +43,10 @@ function checkPrivateFile(info: Stats, sharedRead = false): void {
   }
 }
 
-function checkedToken(kind: TokenKind, value: string): string {
+function checkedToken(kind: TokenKind, value: string, hint = ""): string {
   const token = value.trim();
-  if (!token.startsWith(kind === "app" ? "xapp-" : "xoxb-") || /\s/.test(token)) {
-    throw new SetupError(`Expected a Slack ${kind} token.`);
-  }
+  const problem = slackTokenProblem(kind, token);
+  if (problem) throw new SetupError(`${tokenName[kind]} 형식이 올바르지 않습니다: ${problem}.${hint}`);
   return token;
 }
 
@@ -153,9 +155,20 @@ export class SetupStore {
   }
 
   getToken(kind: TokenKind): string | undefined {
-    const env = process.env[kind === "app" ? "EIN_APP_TOKEN" : "EIN_BOT_TOKEN"]?.trim();
-    const raw = env || this.readPrivate(kind + "-token");
-    return raw === undefined ? undefined : checkedToken(kind, raw);
+    return this.token(kind, false);
+  }
+
+  /** Like getToken, but a malformed saved token counts as missing so setup asks for it again. */
+  usableToken(kind: TokenKind): string | undefined {
+    return this.token(kind, true);
+  }
+
+  private token(kind: TokenKind, skipMalformedSaved: boolean): string | undefined {
+    const env = process.env[tokenEnv[kind]]?.trim();
+    if (env) return checkedToken(kind, env, ` ${tokenEnv[kind]} 값을 확인하세요.`);
+    const raw = this.readPrivate(kind + "-token");
+    if (raw === undefined || (skipMalformedSaved && slackTokenProblem(kind, raw.trim()))) return undefined;
+    return checkedToken(kind, raw, ` ${einCommand} setup --tokens로 다시 입력하세요.`);
   }
 
   putToken(kind: TokenKind, value: string): void {

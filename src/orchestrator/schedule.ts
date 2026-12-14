@@ -21,9 +21,17 @@ function duration(value: string): number {
 }
 
 function localTime(value: string): number {
-  const ms = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/u.test(value) ? Date.parse(value) : Number.NaN;
-  if (Number.isNaN(ms)) throw new SetupError("시각은 2026-12-10T09:00처럼 로컬 시각으로 적으세요.");
-  return ms;
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/u.exec(value);
+  if (parts) {
+    // Parsing can silently roll an impossible date or a skipped DST hour forward.
+    const date = new Date(value);
+    if (date.getFullYear() === Number(parts[1]) && date.getMonth() + 1 === Number(parts[2])
+      && date.getDate() === Number(parts[3]) && date.getHours() === Number(parts[4])
+      && date.getMinutes() === Number(parts[5]) && date.getSeconds() === Number(parts[6] ?? 0)) {
+      return date.getTime();
+    }
+  }
+  throw new SetupError("시각은 2026-12-10T09:00처럼 유효한 로컬 시각으로 적으세요.");
 }
 
 function cronStart(expression: string, now: number): number {

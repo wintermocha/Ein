@@ -488,15 +488,7 @@ func (a app) project(args []string) error {
 		return errors.New("project subcommand required")
 	}
 	if args[0] == "list" {
-		f := a.flags("project list")
-		if err := parse(f, args[1:]); err != nil {
-			return err
-		}
-		c, err := config.Load(a.paths)
-		if err != nil {
-			return err
-		}
-		return a.json(c.Projects)
+		return a.projectList(args[1:])
 	}
 	if args[0] != "add" {
 		return errors.New("usage: project add|list")

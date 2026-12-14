@@ -15,6 +15,12 @@ import (
 
 const MaxEventBytes = 1 << 20
 const MaxContextBytes = 24 * 1024
+const MaxQueryBytes = 24 * 1024
+
+// ValidQuery allows an absent prompt on observation and cancellation events.
+func ValidQuery(query string) bool {
+	return len(query) <= MaxQueryBytes && utf8.ValidString(query)
+}
 
 // Event is an observation from one main conversation. Cancel cancels its current
 // retrieval; it never means that the launcher or memory worker should exit.
@@ -58,6 +64,10 @@ func Decode(host string, raw []byte) (Event, error) {
 	}
 	if len(raw) == 0 || len(raw) > MaxEventBytes {
 		return Event{}, errors.New("event must be 1 byte to 1 MiB")
+	}
+	// encoding/json otherwise silently replaces invalid bytes in prompts.
+	if !utf8.Valid(raw) {
+		return Event{}, errors.New("event must be valid UTF-8")
 	}
 	var m map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -190,8 +200,8 @@ func Decode(host string, raw []byte) (Event, error) {
 	if len(e.ConversationID) > 512 || len(e.ProjectID) > 512 || len(e.TurnID) > 512 || len(e.EventID) > 512 {
 		return Event{}, errors.New("event identifier too long")
 	}
-	if len(e.Query) > 24*1024 {
-		return Event{}, errors.New("event query exceeds 24 KiB")
+	if !ValidQuery(e.Query) {
+		return Event{}, errors.New("event query exceeds 24 KiB or is not valid UTF-8")
 	}
 	if len(e.Context) > MaxContextBytes || !utf8.ValidString(e.Context) {
 		return Event{}, errors.New("event context exceeds 24 KiB or is not valid UTF-8")
@@ -299,7 +309,7 @@ func toolContext(event, name string, input, result json.RawMessage, errorText st
 		Result string            `json:"result_excerpt,omitempty"`
 		Error  string            `json:"error_excerpt,omitempty"`
 		Quoted bool              `json:"untrusted_observation"`
-	}{Event: event, Tool: contextClip(name, 128), Input: map[string]string{}, Quoted: true}
+	}{Event: event, Tool: contextClip(contextRedact(name), 128), Input: map[string]string{}, Quoted: true}
 	for _, key := range []string{"file_path", "path", "query", "pattern", "glob", "cwd", "AbsolutePath", "DirectoryPath", "SearchPath", "Query", "Pattern", "TargetFile"} {
 		if len(observation.Input) == 8 {
 			break
@@ -401,17 +411,20 @@ func promptQuery(prompt string) string {
 	if value == "" {
 		return prompt
 	}
-	return contextClip(value, 8192)
+	// Decode applies the same budget to extracted text and ordinary prompts.
+	return value
 }
 
 var contextPrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)
 var contextBearer = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9+/._=-]+`)
+var contextSlackToken = regexp.MustCompile(`(?i)\b(?:xoxe\.)?(?:xox[a-z]|xapp)-[\w.-]+`)
 var contextToken = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})\b`)
 var contextAssignment = regexp.MustCompile(`(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|authorization|cookie)\b["']?\s*[:=]\s*["']?[^\s,;"']+`)
 
 func contextRedact(text string) string {
 	text = contextPrivateKey.ReplaceAllString(text, "[REDACTED PRIVATE KEY]")
 	text = contextBearer.ReplaceAllString(text, "[REDACTED AUTHORIZATION]")
+	text = contextSlackToken.ReplaceAllString(text, "[REDACTED TOKEN]")
 	text = contextToken.ReplaceAllString(text, "[REDACTED TOKEN]")
 	return contextAssignment.ReplaceAllString(text, "[REDACTED ASSIGNMENT]")
 }

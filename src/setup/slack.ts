@@ -15,20 +15,39 @@ const directMessage = z.object({
 const installations = z.array(z.object({
   team_id: z.string().nullish(), user_id: z.string().nullish(), is_bot: z.boolean(),
 }));
-export async function setupIdentity(botToken: string, signal: AbortSignal) {
-  let raw: unknown;
+const opened = z.object({ ok: z.literal(true), url: z.string() });
+const slackError = z.object({ ok: z.literal(false), error: z.string().regex(/^[a-z_]+$/) });
+
+async function callSlack(method: string, token: string, signal: AbortSignal): Promise<unknown> {
   try {
-    raw = await ky.post("https://slack.com/api/auth.test", {
-      headers: { Authorization: `Bearer ${botToken}` },
+    return await ky.post(`https://slack.com/api/${method}`, {
+      headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       timeout: 15_000, redirect: "error", retry: 0,
     }).json();
   } catch {
-    throw new SetupError("Slack auth.test 요청을 완료하지 못했습니다.");
+    throw new SetupError(`Slack ${method} 요청을 완료하지 못했습니다.`);
   }
+}
+
+function errorCode(raw: unknown): string {
+  const error = slackError.safeParse(raw);
+  return error.success ? ` (${error.data.error})` : "";
+}
+
+export async function setupIdentity(botToken: string, signal: AbortSignal) {
+  const raw = await callSlack("auth.test", botToken, signal);
   const result = identity.safeParse(raw);
-  if (!result.success) throw new SetupError("Slack auth.test에 실패했습니다. 봇 토큰을 확인하세요.");
+  if (!result.success) throw new SetupError(`Slack auth.test에 실패했습니다${errorCode(raw)}. 봇 토큰을 확인하세요.`);
   return { team: result.data.team_id, botUser: result.data.user_id };
+}
+
+/** Asks Slack for a Socket Mode URL without connecting, which proves the app token works. */
+export async function checkAppToken(appToken: string, signal: AbortSignal): Promise<void> {
+  const raw = await callSlack("apps.connections.open", appToken, signal);
+  if (!opened.safeParse(raw).success) {
+    throw new SetupError(`Slack apps.connections.open에 실패했습니다${errorCode(raw)}. connections:write 권한의 앱 토큰인지와 Socket Mode가 켜져 있는지 확인하세요.`);
+  }
 }
 
 type SetupSocket = {

@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { loadConfig, SetupError } from "../config";
-import { askSetup, hasSetupTerminal } from "./prompt";
+import { loadConfig, SetupError, slackTokenProblem } from "../config";
+import { askSetup, hasSetupTerminal, notice } from "./prompt";
 import { confirmSetupReply } from "./reply";
-import { setupIdentity, waitForSetupDm } from "./slack";
+import { checkAppToken, setupIdentity, waitForSetupDm } from "./slack";
 import { SetupStore } from "./store";
 import { prepareSetupWorkspace, workspaceGuide } from "./workspace";
 import { einCommand } from "../cli-invocation";
@@ -19,6 +19,8 @@ const tokenGuide = {
   app: "Basic Information → App-Level Tokens에서 connections:write 권한의 앱 토큰을 만드세요.",
   bot: "OAuth & Permissions에서 워크스페이스에 앱을 설치한 뒤 Bot User OAuth Token을 복사하세요.",
 } as const;
+const yes = ["y", "yes", "예"];
+const no = ["n", "no", "아니오", "아니요"];
 const usage = `${command}
   --slack            현재 에이전트에 사용할 Slack 앱과 소유자 DM만 연결
   --memory [폴더 ...]    도구의 기억과 대화를 검토해 가져오기 (Slack 연결 없이 사용 가능)
@@ -38,7 +40,7 @@ function status(store: SetupStore): string {
   if (store.configExists()) return existing;
   const { appId, owner, reply } = store.read();
   if (!appId) return `1/3 Slack 앱 선택 · ${apps}\n새 앱은 From a manifest에서 ${command} --manifest의 JSON으로 만드세요. 기존 앱도 사용할 수 있습니다.\n다음: ${command} --app <App ID>`;
-  const missing = (["app", "bot"] as const).filter(kind => !store.getToken(kind));
+  const missing = (["app", "bot"] as const).filter(kind => !store.usableToken(kind));
   if (missing.length) {
     return `2/3 앱 ${appId} · 토큰 준비\n${missing.map(kind => tokenGuide[kind]).join("\n")}\n다음: 내 터미널에서 ${command} --tokens`;
   }
@@ -48,23 +50,42 @@ function status(store: SetupStore): string {
 }
 
 async function inputTokens(store: SetupStore, signal: AbortSignal, replace: boolean): Promise<void> {
-  console.log("2/3 토큰 연결 · 토큰은 내 터미널에만 입력하세요. 입력 내용은 표시되지 않습니다.");
+  notice("2/3 토큰 연결 · 토큰은 내 터미널에만 입력하세요. 입력 내용은 화면에 표시되지 않으니 한 번만 붙여넣고 Enter를 누르세요.");
   for (const kind of ["app", "bot"] as const) {
     const env = kind === "app" ? "EIN_APP_TOKEN" : "EIN_BOT_TOKEN";
+    const name = kind === "app" ? "앱 토큰" : "봇 토큰";
     const label = kind === "app" ? "앱 토큰(xapp-)" : "봇 토큰(xoxb-)";
     if (process.env[env]?.trim()) {
       store.getToken(kind);
       console.log(`${label}은 ${env}에서 읽습니다.`);
       continue;
     }
-    const present = Boolean(store.getToken(kind));
+    const present = Boolean(store.usableToken(kind));
     if (present && !replace) continue;
-    console.log(tokenGuide[kind]);
-    const value = await askSetup(label + (present ? " [Enter로 기존 값 유지]" : ""), signal, true);
-    if (value || !present) {
+    notice(tokenGuide[kind]);
+    for (;;) {
+      const value = await askSetup(label + (present ? " [Enter로 기존 값 유지]" : ""), signal, true);
+      if (!value && present) {
+        notice(`기존 ${name}을 유지합니다.`);
+        break;
+      }
+      const problem = value ? slackTokenProblem(kind, value) : "입력된 값이 없습니다";
+      if (problem) {
+        notice(`${name}을 저장하지 않았습니다: ${problem}. 다시 입력하세요.`);
+        continue;
+      }
+      try {
+        await (kind === "app" ? checkAppToken(value, signal) : setupIdentity(value, signal));
+      } catch (error) {
+        if (signal.aborted || !(error instanceof SetupError)) throw error;
+        notice(`${name}을 저장하지 않았습니다: ${error.message} 다시 입력하세요.`);
+        continue;
+      }
       store.putToken(kind, value);
+      notice(`${name}을 Slack에서 확인하고 저장했습니다 (길이 ${value.length}자).`);
       const current = store.read();
       if (current.appId && current.owner) store.save({ appId: current.appId });
+      break;
     }
   }
 }
@@ -85,10 +106,10 @@ async function pair(store: SetupStore, appId: string, signal: AbortSignal): Prom
   const code = "ein-" + randomBytes(12).toString("hex");
   const match = await waitForSetupDm({ appId, appToken, ...identity, code, signal,
     onReady() {
-      console.log(`3/3 워크스페이스 ${identity.team} · 아래 링크에서 Ein에게 이 코드를 DM으로 보내세요.\nhttps://slack.com/app_redirect?app=${appId}&team=${identity.team}\n${code}`);
+      console.log(`3/3 워크스페이스 ${identity.team} · 아래 링크에서 Ein에게 이 코드를 DM으로 보내세요.\nhttps://slack.com/app_redirect?app=${appId}&team=${identity.team}\n${code}\nDM을 기다리는 중입니다(최대 5분). 받으면 바로 다음 질문으로 넘어갑니다.`);
     },
   });
-  console.log(`DM을 받았습니다 · 워크스페이스 ${identity.team} · 보낸 사용자 ${match.ownerUser}`);
+  notice(`\nDM을 받았습니다 · 워크스페이스 ${identity.team} · 보낸 사용자 ${match.ownerUser}`);
   store.save({ appId, owner: { ...identity, ...match },
     appTokenHash: createHash("sha256").update(appToken).digest("hex") });
 }
@@ -97,8 +118,9 @@ async function chooseVerification(store: SetupStore, signal: AbortSignal, enable
   if (enabled === undefined) {
     if (store.read().taskVerification !== undefined || !hasSetupTerminal()) return;
     const choice = (await askSetup("Task Verification을 켤까요? 위임한 작업의 검수와 보완을 자동으로 진행합니다. [y/N]", signal)).toLowerCase();
-    if (!["", "n", "no", "아니오", "아니요", "y", "yes", "예"].includes(choice)) throw new SetupError("y 또는 n을 입력하세요.");
-    enabled = ["y", "yes", "예"].includes(choice);
+    if (!["", ...no, ...yes].includes(choice)) throw new SetupError("y 또는 n을 입력하세요.");
+    enabled = yes.includes(choice);
+    notice(`Task Verification: ${enabled ? "켭" : "끔"}`);
   }
   store.save({ ...store.read(), taskVerification: enabled });
 }
@@ -140,16 +162,20 @@ async function wizard(store: SetupStore, signal: AbortSignal, slackOnly: boolean
     appId = await askSetup("Basic Information → App ID", signal);
     selectApp(store, appId);
   }
-  if (!store.getToken("app") || !store.getToken("bot")) await inputTokens(store, signal, false);
+  if (!store.usableToken("app") || !store.usableToken("bot")) await inputTokens(store, signal, false);
   if (!store.read().owner) await pair(store, appId, signal);
   const { owner, reply } = store.read();
   if (!owner) throw new SetupError("등록할 DM을 먼저 확인하세요.");
   await chooseVerification(store, signal);
   if (reply && !reply.retryAt) return confirm(store, owner.ownerUser, signal, slackOnly);
-  console.log("본인 계정이면 y를 입력하고 Enter를 누르세요. Enter만 누르면 확정을 보류합니다.");
-  const answer = await askSetup(`워크스페이스 ${owner.team}의 ${owner.ownerUser} 계정을 소유자로 등록하고 DM으로 답장할까요? [y/N]`, signal);
-  if (["y", "yes", "예"].includes(answer.toLowerCase())) await confirm(store, owner.ownerUser, signal, slackOnly);
-  else console.log(`확정을 보류했습니다. 이어서 진행하려면 ${command}${slackOnly ? " --slack" : ""}, 다른 계정으로 연결하려면 ${command} --pair를 실행하세요.`);
+  notice("본인 계정이면 y를 입력하고 Enter를 누르세요. 확정을 미루려면 n을 입력하세요.");
+  for (;;) {
+    const answer = (await askSetup(`워크스페이스 ${owner.team}의 ${owner.ownerUser} 계정을 소유자로 등록하고 DM으로 답장할까요? [y/n]`, signal)).toLowerCase();
+    if (yes.includes(answer)) return confirm(store, owner.ownerUser, signal, slackOnly);
+    if (no.includes(answer)) break;
+    notice("y 또는 n을 입력하세요. Enter만 누르면 아무것도 바뀌지 않습니다.");
+  }
+  console.log(`확정을 보류했습니다. 설정 파일은 아직 만들어지지 않았습니다.\n본인 계정으로 확정하려면 ${command} --confirm ${owner.ownerUser}\n다른 계정으로 다시 연결하려면 ${command} --pair`);
 }
 
 export async function setup(configPath: string, args: string[]): Promise<void> {
@@ -186,7 +212,7 @@ export async function setup(configPath: string, args: string[]): Promise<void> {
       const imported = await importMemory(args.slice(1), controller.signal);
       if (imported || !memoryOnly) store.finishMemoryReview(memoryHome);
       if (memoryOnly) return;
-      if (imported && !["y", "yes", "예"].includes((await askSetup("Slack 연결도 이어서 할까요? [y/N]", controller.signal)).toLowerCase())) return;
+      if (imported && !yes.includes((await askSetup("Slack 연결도 이어서 할까요? [y/N]", controller.signal)).toLowerCase())) return;
     }
     if (store.configExists()) { console.log(existing); return; }
     if (!action || slackOnly) return await wizard(store, controller.signal, slackOnly);

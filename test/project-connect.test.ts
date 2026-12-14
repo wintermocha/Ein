@@ -35,6 +35,18 @@ function connect(cwd: string, ...args: string[]) {
   });
 }
 
+test("project connect preserves settings if the installed engine cannot validate the candidate", () => {
+  const bin = join(root, ".ein", "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "sniffer"), "#!/bin/sh\necho private-marker >&2\nexit 1\n", { mode: 0o700 });
+  const before = readFileSync(configFile);
+  const result = connect(project, "--id", "tracker", "--runner", "codex", "--channel", "CNEW");
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("Sniffer");
+  expect(result.stderr.toString()).not.toContain("private-marker");
+  expect(readFileSync(configFile)).toEqual(before);
+});
+
 test.each([
   { channel: "CNEW", text: "Review this repository", args: ["--channel", "CNEW"] },
   { channel: "DDM", text: "project:tracker Review this repository", args: [] },

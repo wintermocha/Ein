@@ -191,7 +191,7 @@ export class TaskRunner {
     const memory = lookup ?? "";
     const memoryUnavailable = lookup === undefined;
     const output = await this.observeExit("워커", runWorker({ purpose: "task", runner: task.runner, model: sessionModel(task.runner, this.config.models),
-      access: attached ? "write" : task.spec.mode ?? "read", cwd, signal: this.signal, ...this.tracking(task), task: [
+      access: task.spec.mode ?? (attached ? "write" : "read"), cwd, signal: this.signal, ...this.tracking(task), task: [
         'On completion, return only JSON {"reply":"requester-facing reply in their language","evidence":["specific observations and artifact references"]}.',
         ...(attached ? ['Identify commands needed to verify this request and the work actually performed. Add them to the result as "commands":[{"command":["executable","argument"],"reason":"why this check is needed"}]. Task Runner obtains owner approval and executes the checks. Clearly mark checks that have not run.'] : []),
         "Use the provided project memory when relevant. Never send Slack messages. Keep internal notes and credentials private.",

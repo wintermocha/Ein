@@ -101,10 +101,12 @@ export class ReceiverState {
 
   consume(event: unknown, policy: Policy & BookmarkPolicy, transcribeVoice = true): RoutedEvent["track"] {
     const ownsThread = (channel: string, threadTs: string) => {
-      if (this.#threads.owns(channel, threadTs)) return true;
+      const ownership = this.#threads.ownership(channel, threadTs);
+      // Directly queued attached work can own a live conversation before its first recorded event.
+      if (ownership === "owned" || this.inbox?.ownsThread(channel, threadTs)) return true;
+      if (ownership === "untracked") return false;
       // Orchestration accepts follow-ups as soon as a first mention queues, even before our reply.
       if (this.mode !== "listen" && this.voice.ownsThread(channel, threadTs)) return true;
-      if (this.inbox) return this.inbox.ownsThread(channel, threadTs);
       return this.mode === "orchestrate" && Boolean(this.#db.query(`SELECT 1 FROM jobs
         WHERE channel = ? AND threadTs = ? AND source IN ('mention', 'thread-mention') LIMIT 1`)
         .get(channel, threadTs));
@@ -117,15 +119,17 @@ export class ReceiverState {
     });
     if (!track && !inbound) return;
     return this.#db.transaction(() => {
-      if (track) this.#threads.record(track, true);
+      if (track && !inbound) this.#threads.record(track, true);
       if (inbound) {
-        if (inbound.recoverThread !== false) this.#threads.record(inbound, false);
         const { key, channel, source, user, ts } = inbound;
         const voiceBlocker = !inbound.voice && !inbound.reaction ? this.voice.blockingVoice(inbound) : null;
         const line = this.mode === "listen" && !inbound.voice && voiceBlocker === null ? inbound.line : null;
         const marker = this.#db.query(`INSERT OR IGNORE INTO outbox (key, line, voiceBlocker, deferredInbound)
           VALUES (?, ?, ?, ?)`).run(key, line, voiceBlocker, voiceBlocker === null ? null : JSON.stringify(inbound));
         if (marker.changes) {
+          // Replayed inputs must not re-enroll a thread already removed by retention.
+          if (track) this.#threads.record(track, true);
+          if (inbound.recoverThread !== false) this.#threads.record(inbound, false);
           if (inbound.voice && source !== "reaction") {
             if (transcribeVoice) this.voice.enqueue({
               key,

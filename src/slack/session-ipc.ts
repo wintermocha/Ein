@@ -185,6 +185,8 @@ export async function sessionRequest(stateFile: string, cwd: string, request: Se
 function socketDirectoryChange(signal: AbortSignal) {
   const changed = Promise.withResolvers<void>();
   const watcher = watch(socketDirectory(), () => changed.resolve());
+  // A removed directory or watch failure ends this wait; the next attempt recreates the directory.
+  watcher.once("error", () => changed.resolve());
   const aborted = () => changed.resolve();
   signal.addEventListener("abort", aborted, { once: true });
   return {

@@ -189,11 +189,28 @@ export function requireOrchestration(config: Config): Runner {
   return config.runner;
 }
 
+/** Why a value cannot be a Slack token of this kind, phrased without echoing any part of it. */
+export function slackTokenProblem(kind: "app" | "bot", value: string): string | undefined {
+  const prefix = kind === "app" ? "xapp-" : "xoxb-";
+  if (!value.startsWith(prefix)) return `${prefix}로 시작해야 합니다`;
+  if (/\s/.test(value)) return "공백이나 줄바꿈이 들어 있습니다";
+  // Hidden input has no echo, so a zero-width space or IME character would otherwise surface later as a request failure.
+  if (/[^\x21-\x7e]/.test(value)) return "보이지 않는 문자나 ASCII가 아닌 문자가 들어 있습니다";
+  // Slack token segments never contain another token prefix, so one usually means a second paste.
+  if (/x(?:app|ox[a-z])-/.test(value.slice(prefix.length))) return "중간에 토큰 접두사가 다시 나옵니다. 두 번 붙여넣었는지 확인하세요";
+  return undefined;
+}
+
+/** The Slack app an app-level token belongs to, when the token carries it. */
+export function appTokenAppId(appToken: string): string | undefined {
+  return /^xapp-1-(A[A-Z0-9]+)-/.exec(appToken)?.[1];
+}
+
 export function token(kind: "app" | "bot", file?: string): string {
   const env = kind === "app" ? "EIN_APP_TOKEN" : "EIN_BOT_TOKEN";
   let value = process.env[env]?.trim();
   if (!value && file) value = readTokenFile(kind, file).trim();
-  if (!value || !value.startsWith(kind === "app" ? "xapp-" : "xoxb-") || /\s/.test(value)) {
+  if (!value || slackTokenProblem(kind, value)) {
     throw new PublicSetupError(`${env} 또는 ${kind}TokenFile에 유효한 Slack 토큰을 지정하세요.`);
   }
   return value;

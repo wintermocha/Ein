@@ -79,7 +79,7 @@ test("finish preserves existing hand-edited config and independent config paths 
 test("rejects malformed input and linked credentials without exposing or changing their contents", () => {
   expect(() => store.save({ appTokenHash: "xapp-sensitive" })).toThrow("Invalid setup progress.");
   expect(() => store.save({ appId: "xapp-sensitive" })).toThrow("Invalid setup progress.");
-  expect(() => store.putToken("bot", "xapp-sensitive")).toThrow("Expected a Slack bot token.");
+  expect(() => store.putToken("bot", "xapp-sensitive")).toThrow("봇 토큰 형식이 올바르지 않습니다");
   store.finish(install);
   const tokenPath = loadConfig(path).botTokenFile ?? "";
   const target = join(folder, "target");
@@ -88,6 +88,20 @@ test("rejects malformed input and linked credentials without exposing or changin
   expect(() => store.putToken("bot", "xoxb-new")).toThrow("private regular file");
   expect(() => store.getToken("bot")).toThrow("Cannot open private setup file");
   expect(readFileSync(target, "utf8")).toBe("private-marker");
+});
+
+test("a doubled paste is refused before saving, and a doubled saved token is asked for again", () => {
+  const appToken = "xapp-1-AEIN-1234-abcdef";
+  expect(() => store.putToken("app", appToken + appToken)).toThrow("두 번 붙여넣었는지");
+  expect(() => store.putToken("bot", "xoxb-1-2-abc" + appToken)).toThrow("두 번 붙여넣었는지");
+  expect(() => store.putToken("app", appToken + "\u200b")).toThrow("ASCII가 아닌 문자");
+  expect(store.getToken("app")).toBeUndefined();
+  store.putToken("app", appToken);
+  writeFileSync(join(path + ".setup", "app-token"), appToken + appToken + "\n");
+  expect(() => store.getToken("app")).toThrow("setup --tokens");
+  expect(store.usableToken("app")).toBeUndefined();
+  process.env.EIN_APP_TOKEN = appToken + appToken;
+  expect(() => store.usableToken("app")).toThrow("EIN_APP_TOKEN");
 });
 
 test("lock excludes another process and closes automatically on abrupt process exit", async () => {

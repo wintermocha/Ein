@@ -179,9 +179,9 @@ test("setup resumes pairing and recovers an accepted confirmation from the owner
   expect(visible).not.toContain(botToken);
 }, 25_000);
 
-test("the wizard keeps tokens private when confirmation is deferred to a later process", async () => {
+test("the wizard re-asks rejected tokens and a blank owner answer, keeping tokens private until a later confirmation", async () => {
   envTokens = undefined;
-  peer = startPeerTLS({ async onPost() {
+  peer = startPeerTLS({ tokens: { app: appToken, bot: botToken }, async onPost() {
     return Response.json({ ok: true, channel: owner.ownerDm, ts: "1700000000.000001" });
   } });
   let transcript = "";
@@ -190,22 +190,42 @@ test("the wizard keeps tokens private when confirmation is deferred to a later p
   const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", "./test/fixtures/sdk-slack-redirect.ts",
     "src/cli.ts", "setup"], { terminal, timeout: 12_000, killSignal: "SIGKILL",
     env: { HOME: root, PATH: root, EIN_CONFIG: config, NODE_EXTRA_CA_CERTS: peer.caFile, EIN_TEST_SLACK_API: peer.apiUrl } });
+  // Each expected line must appear after the previous one, so a re-asked question is told apart from the first.
+  let cursor = 0;
+  async function shows(text: string) {
+    await waitFor(() => transcript.includes(text, cursor) || child.exitCode !== null, text);
+    const at = transcript.indexOf(text, cursor);
+    expect(at).toBeGreaterThanOrEqual(0);
+    cursor = at + text.length;
+  }
   async function answer(prompt: string, value: string) {
-    await waitFor(() => transcript.includes(prompt) || child.exitCode !== null, prompt);
-    expect(transcript).toContain(prompt);
+    await shows(prompt);
     terminal.write(value + "\r");
   }
   try {
     await answer("기존 앱]", "2");
     await answer("Basic Information → App ID", owner.appId);
+    await answer("(xapp-)", "xapp-1-AOTHER-1-abcdef");
+    await shows(`선택한 앱 ${owner.appId}가 아니라 다른 앱(AOTHER)의 앱 토큰입니다`);
+    await answer("(xapp-)", appToken + appToken);
+    await shows("두 번 붙여넣었는지 확인하세요");
     await answer("(xapp-)", appToken);
+    await shows(`앱 토큰을 Slack에서 확인하고 저장했습니다 (길이 ${appToken.length}자)`);
+    await answer("(xoxb-)", "xoxb-fixture-setup-wrong");
+    await shows("봇 토큰을 저장하지 않았습니다: Slack auth.test에 실패했습니다 (invalid_auth)");
     await answer("(xoxb-)", botToken);
+    await shows(`봇 토큰을 Slack에서 확인하고 저장했습니다 (길이 ${botToken.length}자)`);
     await waitFor(() => challengePattern.test(transcript), "terminal DM challenge");
     const code = transcript.match(challengePattern)?.[0];
     if (!code) throw new Error("Missing terminal challenge");
     peer.send(1, dm(code, "interactive"));
+    await shows("DM을 받았습니다");
     await answer("Task Verification을 켤까요?", "y");
+    await shows("Task Verification: 켬");
     await answer("DM으로 답장할까요?", "");
+    await shows("y 또는 n을 입력하세요");
+    await answer("DM으로 답장할까요?", "n");
+    await shows(`--confirm ${owner.ownerUser}`);
     expect(await child.exited).toBe(0);
     expect(transcript).not.toContain(appToken);
     expect(transcript).not.toContain(botToken);

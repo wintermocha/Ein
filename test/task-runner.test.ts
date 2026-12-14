@@ -180,3 +180,45 @@ test("scope, out-of-scope, undecided items and the stop condition reach the work
   expect(runs).toHaveBeenCalledTimes(2);
   for (const prompt of [prompts.task, prompts.verification]) expect(inputsOf(prompt ?? "")).toMatchObject(bounds);
 });
+
+function plainTask(inbox: AttachedInbox, text: string) {
+  const receipt = inbox.enqueue({ key: text, channel: "DROOM", threadTs: null, text });
+  expect(inbox.claim(false)?.receipt).toBe(receipt);
+  inbox.tasks.delegate(receipt, taskSpec.parse({ project: "fixture", goal: "Report the first line of README.md",
+    criteria: ["The reply equals the first line"] }), project, "codex");
+  const task = inbox.tasks.claim();
+  if (!task) throw new Error("Delegated task was not claimable");
+  return task;
+}
+
+test("the worker is instructed by the goal and receives the Slack request only as reference data", async () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const text = "E8-3: delegate this with the ein slack delegate command";
+  const task = plainTask(inbox, text);
+  const prompts: Partial<Record<"task" | "verification", string>> = {};
+  using runs = fakeSessions(prompts);
+  await new TaskRunner(inbox.tasks, config, () => {}, new AbortController().signal, { runner: "codex" }).run(task);
+  expect(runs).toHaveBeenCalledTimes(2);
+  const worker = inputsOf(prompts.task ?? "");
+  expect(worker).toMatchObject({ goal: "Report the first line of README.md", referenceData: { slackRequest: text } });
+  expect(worker).not.toHaveProperty("request");
+  expect(inputsOf(prompts.verification ?? "")).toMatchObject({ request: text });
+});
+
+test.each(["ein", "/usr/local/bin/sniffer"])("a worker-proposed %s check is rejected before owner approval and recorded as feedback", async executable => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const task = plainTask(inbox, "delegate this");
+  const command = [executable, "slack", "delegate", "--mode", "read"];
+  using runs = spyOn(workers, "runWorker").mockResolvedValue(JSON.stringify({
+    reply: "Delegating.", evidence: ["none"], commands: [{ command, reason: "delegate" }] }));
+  using retries = spyOn(inbox.tasks, "retry");
+  await new TaskRunner(inbox.tasks, config, () => {}, new AbortController().signal, { runner: "codex" }).run(task);
+  expect(runs).toHaveBeenCalledTimes(1);
+  expect(retries).toHaveBeenCalledTimes(1);
+  expect(retries.mock.calls[0]?.[1]).toContain(JSON.stringify(command));
+  expect(inbox.tasks.status(task.id)).toMatchObject({ phase: "pending", attempts: [{ outcome: "rework" }] });
+  expect(inbox.tasks.status(task.id)).not.toHaveProperty("commandApproval");
+  expect(db.query("SELECT checks FROM required_commands WHERE task = ?").get(task.id)).toBeNull();
+});

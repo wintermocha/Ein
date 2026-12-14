@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { SetupError } from "../config";
@@ -30,6 +30,9 @@ export const commandCheck = z.strictObject({
   stdoutMatches: z.string().min(1).max(512).refine(value => !/[\r\n\0]/u.test(value) && redactCredentials(value) === value).optional(),
 });
 export type CommandCheck = z.infer<typeof commandCheck>;
+
+/** A required check must never drive Ein or Sniffer, whatever path the executable is given by. */
+export const invokesEinCli = (check: CommandCheck) => ["ein", "sniffer"].includes(basename(check.command[0] ?? ""));
 
 const fileEvidence = fileFields.extend({ matched: z.boolean(), hash: z.string() });
 export const commandEvidence = z.strictObject({

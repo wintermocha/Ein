@@ -3,6 +3,7 @@ import { SetupError } from "../config";
 import { redactCredentials } from "../redaction";
 import type { DeliveryStore } from "../slack/delivery-store";
 import type { ProgressPhase, ProgressStore } from "../slack/progress-store";
+import { cancelChoicePrompt } from "../slack/choice-store";
 import { compareSlackTs } from "../slack/thread-history";
 import type { HookEvent, LifecycleRecorder } from "./lifecycle-hooks";
 import type { BudgetSample } from "./task-budget";
@@ -14,6 +15,14 @@ const phasesByAction = new Map<string, string[]>([
   ["cancel", ["pending", "running", "paused", "resume_pending", "awaiting_approval", "awaiting_command", "cancel_unverified", "pause_unverified"]],
   ["confirm", ["awaiting_approval"]],
 ]);
+
+// An escalated task stays cancellable only while the main session still owes its review an
+// answer: the review is unanswered, or a choice question on it is open or awaits recovery.
+// Once answered the task is finished even though its phase stays 'escalated'.
+const openEscalation = (task: string) => `(${task}.phase = 'escalated' AND EXISTS (
+  SELECT 1 FROM attached_inbox review WHERE review.session = ${task}.session AND review.receipt = ${task}.escalation
+    AND (review.answerHash IS NULL OR EXISTS (SELECT 1 FROM slack_choice_prompts p WHERE p.sourceReceipt = review.receipt
+      AND p.targetKind = 'attached' AND p.targetId = ${task}.session AND p.status IN ('queued','pending','held','cancelled')))))`;
 
 // Delivery records `done` itself because only it holds the answer text.
 const hookStatus: Readonly<Record<ProgressPhase, HookEvent["status"] | undefined>> = {
@@ -167,18 +176,34 @@ export abstract class TaskControlStore extends VerificationLedger {
 
   cancelTask(id: string): boolean {
     return this.db.transaction(() => {
+      // Read the open review before the update: once withdrawn it no longer looks open.
+      const review = this.db.query<{escalation: string}, [string, string]>(
+        `SELECT escalation FROM verified_tasks WHERE session = ? AND id = ? AND ${openEscalation("verified_tasks")}`).get(this.session, id)?.escalation;
       const row = this.db.query<{receipt: string}, [string, string]>(`UPDATE verified_tasks SET phase = 'cancelled', pausedFrom = NULL, holdReason = NULL,
         processGroup = NULL, processGroupBootId = NULL, groupCleanup = NULL
         WHERE session = ? AND id = ? AND (phase IN ('pending','running','paused','resume_pending','awaiting_approval','awaiting_command','cancelling','pause_unverified')
-        OR (phase = 'cancel_unverified' AND (processGroup IS NOT NULL OR groupCleanup = 'exited')))
+        OR ${openEscalation("verified_tasks")} OR (phase = 'cancel_unverified' AND (processGroup IS NOT NULL OR groupCleanup = 'exited')))
         RETURNING receipt`).get(this.session, id);
       if (!row) return false;
+      if (review) this.withdrawReview(review);
       this.withdrawConfirmation(id);
       this.notify(row.receipt, "attached:" + row.receipt, `작업 ${id}을 취소했습니다.`);
       this.db.query("UPDATE attached_inbox SET text = NULL WHERE session = ? AND receipt = ?").run(this.session, row.receipt);
       this.report(row.receipt, { phase: "held", detail: "취소됨" });
       return true;
     })();
+  }
+
+  /** Retires the handed-off review of an escalated task so the main session is neither asked again nor blocked by its question. */
+  private withdrawReview(review: string) {
+    // A pending choice question already hashed the review; its text must go as well.
+    this.db.query("UPDATE attached_inbox SET answerHash = COALESCE(answerHash, 'cancelled'), text = NULL WHERE session = ? AND receipt = ?")
+      .run(this.session, review);
+    const prompts = this.db.query<{deliveryId: string}, [string]>(
+      "SELECT deliveryId FROM slack_choice_prompts WHERE targetKind = 'attached' AND sourceReceipt = ?").all(review);
+    for (const { deliveryId } of prompts) cancelChoicePrompt(this.db, deliveryId);
+    this.db.query(`UPDATE slack_deliveries SET status = 'held', terminal = 1, text = NULL, reason = 'task_cancelled'
+      WHERE terminal = 0 AND status != 'sent' AND id = ?`).run("attached-ask:" + review);
   }
 
   private withdrawConfirmation(id: string) {
@@ -229,7 +254,7 @@ export abstract class TaskControlStore extends VerificationLedger {
       LEFT JOIN slack_deliveries prompt ON prompt.id = 'check-approval:' || r.id
       WHERE t.session = ? AND i.channel = ? AND (i.threadTs IS ? OR (i.threadTs IS NULL
         AND (i.messageTs = ? OR q.slackTs = ? OR prompt.slackTs = ?)))
-      AND (? = 1 OR t.phase IN (${phases.map(() => "?").join(",")})) ORDER BY t.rowid`)
+      AND (? = 1 OR t.phase IN (${phases.map(() => "?").join(",")})${action === "cancel" ? ` OR ${openEscalation("t")}` : ""}) ORDER BY t.rowid`)
       .all(action, this.session, channel, threadTs, threadTs, threadTs, threadTs, Number(anyPhase), ...phases);
     return rows.filter(row => {
       if (eventTs && row.messageTs && compareSlackTs(eventTs, row.messageTs) <= 0) return false;

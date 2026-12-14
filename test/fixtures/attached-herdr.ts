@@ -8,7 +8,7 @@ const dir = process.env.FIXTURE;
 const scenario = process.env.SCENARIO;
 const read = key => existsSync(dir + "/" + key) ? readFileSync(dir + "/" + key, "utf8") : "";
 const save = (key, value) => writeFileSync(dir + "/" + key, value);
-const pane = scenario === "reconnect" && read("reopened") ? "w3:p2" : "w2:p7";
+const pane = scenario === "alphanumeric" ? "w5Z:pB" : scenario === "reconnect" && read("reopened") ? "w3:p2" : "w2:p7";
 const socket = dir + "/herdr.sock";
 function reply(result) { console.log(JSON.stringify({ result })); }
 if (first === "status" && second === "server") {

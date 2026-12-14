@@ -394,3 +394,53 @@ test("an unverified resume rollback blocks dispatch while the worker is still cl
     await scheduler.stopped();
   }
 }, 10000);
+
+test("an escalated task whose review the main session answered is finished and never cancellable", () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const id = delegate(inbox, "answered review");
+  inbox.tasks.escalate(id, inbox.tasks.claim()!.attempt, "needs a decision");
+  const review = inbox.claim(false)!;
+  expect(inbox.tasks.matchingTasks("DROOM", null, "cancel")).toEqual([id]);
+  inbox.reply(review.receipt, "explained the outcome");
+  // A DM root conversation matches every task in it, so a finished one must not stay a candidate.
+  expect(inbox.tasks.matchingTasks("DROOM", null, "cancel")).toEqual([]);
+  expect(inbox.tasks.cancelTask(id)).toBe(false);
+  expect(inbox.tasks.controlPhase(id)).toBe("escalated");
+});
+
+test("cancelling an escalated task with a pending choice question clears the review text", () => {
+  using db = new Database(":memory:", { strict: true });
+  const inbox = new AttachedInbox(db, new DeliveryStore(db), "lead");
+  const id = delegate(inbox, "question pending");
+  inbox.tasks.escalate(id, inbox.tasks.claim()!.attempt, "needs a decision");
+  const review = inbox.claim(false)!;
+  inbox.ask(review.receipt, "Proceed?", { mode: "yesno" }, "UOWNER");
+  expect(inbox.tasks.matchingTasks("DROOM", null, "cancel")).toEqual([id]);
+  expect(inbox.tasks.cancelTask(id)).toBe(true);
+  expect(db.query<{ text: string | null }, [string]>("SELECT text FROM attached_inbox WHERE receipt = ?").get(review.receipt))
+    .toEqual({ text: null });
+});
+
+test("an escalated task can be cancelled without asking the main session again", async () => {
+  using db = new Database(":memory:", { strict: true });
+  const deliveries = new DeliveryStore(db);
+  const inbox = new AttachedInbox(db, deliveries, "lead");
+  const id = delegate(inbox, "denied check");
+  const task = inbox.tasks.claim()!;
+  inbox.tasks.escalate(id, task.attempt, "owner denied the required check");
+  expect(inbox.tasks.controlPhase(id)).toBe("escalated");
+  const lifetime = new AbortController();
+  const { scheduler, failures } = receiver(inbox, lifetime);
+  expect(await scheduler.control(id, "cancel")).toBe("작업이 취소됐습니다.");
+  expect(inbox.tasks.controlPhase(id)).toBe("cancelled");
+  expect(await scheduler.control(id, "cancel")).toBe("이미 취소된 작업입니다.");
+  expect(inbox.claim(false)).toBeUndefined();
+  const notice = deliveries.claimDelivery(Date.now());
+  expect(notice?.text).toContain(id);
+  deliveries.settleDelivery(notice!.id, { kind: "sent", ts: "40.0" });
+  expect(deliveries.claimDelivery(Date.now())).toBeNull();
+  lifetime.abort();
+  await scheduler.stopped();
+  expect(failures).toEqual([]);
+});

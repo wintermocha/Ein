@@ -9,7 +9,8 @@ async function exercise(scenario: string) {
   try {
     installFixtureHerdr(dir);
     const source = `import {resolveAttachedPane} from "./src/herdr/attached-pane"; const signal = AbortSignal.timeout(6000);
-      const bound = await resolveAttachedPane(process.env.SCENARIO === "agent-name" ? "existing" : "w2:p7", signal);
+      const target = { "agent-name": "existing", malformed: "w5Z:p-B", alphanumeric: "w5Z:pB" }[process.env.SCENARIO] ?? "w2:p7";
+      const bound = await resolveAttachedPane(target, signal);
       if (process.env.SCENARIO === "reconnect") {
         await Bun.write(process.env.FIXTURE + "/reopened", "yes");
         const reopened = await resolveAttachedPane("w3:p2", signal);
@@ -29,7 +30,7 @@ async function exercise(scenario: string) {
   }
 }
 
-for (const scenario of ["busy", "unnamed", "reconnect"]) {
+for (const scenario of ["busy", "unnamed", "reconnect", "alphanumeric"]) {
   test(`delivers sanitized text to the bound foreground agent once ready (${scenario})`, async () => {
     const out = await exercise(scenario);
     expect(out.error).toBe("");
@@ -39,7 +40,7 @@ for (const scenario of ["busy", "unnamed", "reconnect"]) {
 }
 for (const [scenario, reason] of [["replacement", "bound herdr agent changed"], ["suspended", "verified foreground process"],
   ["other-directory", "same working directory"], ["blocked", "not ready for a prompt"],
-  ["missing-native", "native session ID"], ["agent-name", "Specify the herdr pane ID"], ["exited-before-write", "herdr agent prompt failed"]] as const) {
+  ["missing-native", "native session ID"], ["agent-name", "Specify the herdr pane ID"], ["malformed", "Specify the herdr pane ID"], ["exited-before-write", "herdr agent prompt failed"]] as const) {
   test(`withholds the prompt from a different target (${scenario})`, async () => {
     const out = await exercise(scenario);
     expect(out.code).not.toBe(0);

@@ -304,6 +304,23 @@ test("herdr holds keep the failed subcommand and code, drop untrusted text, and 
   }
 });
 
+test("unverified Claude sessions hold as identity failures before any input", async () => {
+  const { RunnerError, claudeSessionUnreported } = await import("../src/herdr/runners");
+  const { heldBeforeInput } = await import("../src/orchestrator/dispatch");
+  const issues = [new RunnerError(claudeSessionUnreported), new RunnerError("Native session identity could not be verified.")];
+  const h = createHarness(async req => { throw issues[req.jobId - 1]; }, { runner: "claude" });
+  try {
+    for (const _ of issues) h.send("project:web request");
+    await h.dispatcher.idle();
+    const jobs = issues.map((_, index) => h.state.jobs.get(index + 1));
+    expect(jobs[0]?.reason).toContain("herdr integration install claude");
+    expect(jobs[1]?.reason).toStartWith("Verify the saved claude session identity");
+    expect(jobs.every(job => job && heldBeforeInput(job) && !job.reason?.includes("readiness"))).toBe(true);
+  } finally {
+    await h.close();
+  }
+});
+
 test("after restart the shared main finishes its interrupted turn before an older newly clarified request", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ein-main-resume-"));
   const file = join(dir, "state.sqlite");

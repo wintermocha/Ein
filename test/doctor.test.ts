@@ -57,8 +57,11 @@ function executable(name: string, script: string) {
   writeFileSync(join(bin, name), "#!/bin/sh\n" + script + "\n", { mode: 0o700 });
 }
 
-function herdr(running: boolean) {
-  executable("herdr", `[ "$*" = "--session ein status server --json" ] || exit 2
+function herdr(running: boolean, claude = "current (v11)") {
+  executable("herdr", `if [ "$*" = "integration status" ]; then
+  echo 'codex: not installed (/fixture/codex-hook.sh)'; echo 'claude: ${claude} (/fixture/claude-hook.sh)'; exit 0
+fi
+[ "$*" = "--session ein status server --json" ] || exit 2
 echo '{"running":${running}}'`);
 }
 
@@ -96,7 +99,7 @@ test("validates both Slack credentials, the selected runner and local readiness 
   const slack = configure();
   const { code, output } = await doctor();
   expect(code).toBe(0);
-  for (const label of ["설정 파일", "설정 파일 권한", "Slack 봇 토큰", "Slack 앱 토큰", "claude", "herdr", "Sniffer", "Cue"]) {
+  for (const label of ["설정 파일", "설정 파일 권한", "Slack 봇 토큰", "Slack 앱 토큰", "claude", "herdr", "herdr Claude 연동", "Sniffer", "Cue"]) {
     expect(output).toContain(`[통과] ${label} ·`);
   }
   expect(slack.calls.map(call => call.method).sort()).toEqual(["apps.connections.open", "auth.test"]);
@@ -136,6 +139,16 @@ test("reports unsafe file permissions, a stopped herdr and a missing configured 
   const { code, output } = await doctor();
   expect(code).toBe(1);
   for (const label of ["설정 파일 권한", "herdr", "claude"]) expect(output).toContain(`[실패] ${label} ·`);
+});
+
+test("a Claude runner without herdr's Claude integration fails with its install command", async () => {
+  configure();
+  herdr(true, "not installed");
+  const { code, output } = await doctor();
+  expect(code).toBe(1);
+  expect(output).toMatch(/\[실패\] herdr Claude 연동 · .*herdr integration install claude/u);
+  writeFileSync(configPath, JSON.stringify({ ...config, runner: "codex" }), { mode: 0o600 });
+  expect((await doctor()).output).not.toContain("herdr Claude 연동");
 });
 
 test("an installed but unready Sniffer and an incomplete Cue configuration produce warnings", async () => {

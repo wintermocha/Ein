@@ -10,6 +10,7 @@ import { childEnvironment, runCommand } from "./cue/process";
 import { debugTrace } from "./debug";
 import { snifferEnvironment } from "./memory/sniffer";
 import { setupIdentity } from "./setup/slack";
+import { herdrIntegrationState } from "./herdr/herdr-integration";
 
 type Status = "통과" | "경고" | "실패";
 type Report = (status: Status, label: string, detail: string, cause?: unknown) => void;
@@ -102,6 +103,18 @@ async function checkHerdr(report: Report) {
   }
 }
 
+async function checkClaudeIntegration(report: Report) {
+  const label = "herdr Claude 연동";
+  const install = "herdr integration install claude를 실행해 Claude 세션 ID 보고 hook을 설치하세요.";
+  try {
+    const state = await herdrIntegrationState("claude", AbortSignal.timeout(deadlineMs));
+    if (state === "current") report("통과", label, "Claude 세션 ID 보고 hook 설치 확인");
+    else report("실패", label, install);
+  } catch (error) {
+    report("실패", label, "herdr 설치와 PATH를 확인하고 " + install, error);
+  }
+}
+
 async function checkSniffer(config: Config | undefined, configPath: string, report: Report) {
   const paths = snifferEnvironment();
   const host = config?.runner === "claude" || config?.runner === "codex" ? config.runner :
@@ -149,5 +162,6 @@ export async function doctor(configPath: string, debug = false): Promise<void> {
       available ? `${role}를 PATH에서 확인` : `${role}를 사용하려면 ${runner}를 설치하고 PATH를 확인하세요.`);
   }
   await Promise.all([checkSlack("bot", config, report), checkSlack("app", config, report),
-    checkHerdr(report), checkSniffer(config, path, report), checkCue(report)]);
+    checkHerdr(report), checkSniffer(config, path, report), checkCue(report),
+    ...(config?.runner === "claude" ? [checkClaudeIntegration(report)] : [])]);
 }

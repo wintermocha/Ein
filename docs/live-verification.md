@@ -102,6 +102,8 @@ done
 | 설정 스킬(B4) | `/ein-setup`, `/ein-install` | `$ein-setup`, `$ein-install` | 없음 |
 | Slack 연결(E1) | `--pane` 또는 `--session` | `--pane` 또는 `--session` | `--session` |
 
+Claude Code를 검증하기 전에 `herdr integration install claude`로 herdr Claude 연동을 설치하고 `ein doctor`의 `herdr Claude 연동` 항목이 통과인지 확인합니다. 연동이 없으면 Ein이 Claude 세션 ID를 확인할 수 없어 후속 요청을 pane에 입력하지 않고 보류합니다.
+
 연동 방식의 상세는 [CLI 연결과 native memory agent](../sniffer/docs/INTEGRATIONS.md)에 있습니다.
 
 **OMO**는 작업 위임과 Slack 자동 배정 실행기입니다. 홈의 직접 실행과 Sniffer 훅 검사는 제공하지 않습니다. 지정 세션은 같은 폴더에서 셸 명령을 실행할 수 있는 OMO 세션으로 확인합니다. `agy`의 자동 배정·pane 연결·위임 지원은 [#79](https://github.com/wintermocha/Ein/issues/79), [#80](https://github.com/wintermocha/Ein/issues/80), [#81](https://github.com/wintermocha/Ein/issues/81)에서 추적합니다.

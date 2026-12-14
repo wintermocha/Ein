@@ -181,13 +181,13 @@ function routeMessage(event: Message, policy: Policy, context: RoutingContext): 
     }
     if (audioFiles.length > 0) {
       if (user === policy.ownerUser) {
-        const caption = event.text.trim();
-        const record = { source, channel, threadTs, ts, user, text: caption, key: `m:${channel}:${ts}` };
+        const record = { source, channel, threadTs, ts, user, text: event.text.trim(), key: `m:${channel}:${ts}` };
+        const inbound = formatInboundRecord(record, policy, context);
         return {
           ...(ownRoot ? { track: { channel, threadTs, ts: threadTs } } : {}),
           inbound: {
-            ...formatInboundRecord(record, policy, context),
-            voice: { files: audioFiles.map(toAudioAttachment), caption },
+            ...inbound,
+            voice: { files: audioFiles.map(toAudioAttachment), caption: inbound.text },
           },
         };
       }

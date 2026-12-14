@@ -196,6 +196,77 @@ describe("Slack voice conversation order (#111)", () => {
     expect(takeReady(state, "orchestrate")).toEqual(["범위 수정"]);
     expect(state.voiceNotices.claimDelivery(Date.now())).toBeNull();
   });
+
+  test.each(["download deadline", "caller cancellation"] as const)(
+    "settles a rate-limited voice request according to %s (#297)",
+    async outcome => {
+      const dbPath = join(dir, "rate-limit.sqlite");
+      const state = openState("orchestrate", dbPath);
+      const voiceConfig = join(dir, "voice.json");
+      writeFileSync(voiceConfig, "{}");
+      const deadline = outcome === "download deadline";
+      const config: Config = {
+        ...baseConfig, slackVoice: { enabled: true, voiceConfig, timeoutMs: deadline ? 50 : 5_000 },
+      };
+      state.consume(firstVoice, config);
+      state.consume(followUp, config);
+      expect(state.jobs.ready()).toEqual([]);
+
+      const receiver = AbortSignal.timeout(3_000);
+      const caller = new AbortController();
+      let requests = 0;
+      let delivered = 0;
+      const voice = () => new Response(new Uint8Array(makePcm16kMonoWav(0.01)));
+      const deps = {
+        botToken: "xoxb-fixture",
+        tempRoot,
+        fetch: Object.assign(async () => {
+          if (++requests !== 1) return voice();
+          const body = new ReadableStream({
+            cancel() {
+              if (!deadline) {
+                AbortSignal.timeout(25).addEventListener("abort", () => caller.abort(), { once: true });
+              }
+            },
+          });
+          return new Response(body, { status: 429, headers: { "retry-after": "2" } });
+        }, { preconnect: globalThis.fetch.preconnect }),
+        transcribe: async () => "음성 요청",
+        onDelivered: () => { delivered++; },
+      };
+      await processSlackVoice(state, config, { ...deps, signal: AbortSignal.any([receiver, caller.signal]) });
+      expect(receiver.aborted).toBe(false);
+      expect(requests).toBe(1);
+      expect(readdirSync(tempRoot)).toEqual([]);
+
+      state.close();
+      const reopened = openState("orchestrate", dbPath);
+      if (deadline) {
+        expect(delivered).toBe(1);
+        expect(reopened.nextVoice()).toBeUndefined();
+        expect(reopened.voiceNotices.claimDelivery(Date.now())).toMatchObject({
+          channel: firstVoice.channel,
+          threadTs: root,
+          text: "음성 전사에 실패했습니다: Slack 오디오 다운로드 시간이 초과되었습니다.",
+        });
+        expect(takeReady(reopened, "orchestrate")).toEqual([followUp.text]);
+      } else {
+        expect(caller.signal.aborted).toBe(true);
+        expect(delivered).toBe(0);
+        expect(reopened.nextVoice()?.ts).toBe(firstVoice.ts);
+        expect(reopened.voiceNotices.claimDelivery(Date.now())).toBeNull();
+        expect(reopened.jobs.ready()).toEqual([]);
+
+        await processSlackVoice(reopened, config, {
+          ...deps,
+          signal: AbortSignal.timeout(3_000),
+          fetch: Object.assign(async () => voice(), { preconnect: globalThis.fetch.preconnect }),
+        });
+        expect(reopened.nextVoice()).toBeUndefined();
+        expect(takeReady(reopened, "orchestrate")).toEqual(["음성 요청", followUp.text]);
+      }
+    },
+  );
 });
 
 describe("Slack voice transcription worker", () => {
@@ -350,6 +421,33 @@ describe("Slack voice transcription worker", () => {
     listenState.drain(line => lines.push(line));
     expect(lines).toEqual(['INBOUND dm DDM 1730000012.000001 1730000012.000001 UOWNER "리슨 모드 테스트"']);
     expect(readdirSync(tempRoot)).toEqual([]);
+  });
+
+  test("persists only the redacted owner caption before transcription and delivers it after restart (#282-4)", async () => {
+    const dbPath = join(dir, "caption.sqlite");
+    const state = openState("orchestrate", dbPath);
+    state.consume({ ...scopedVoice, text: '  확인: xoxb-caption-fixture\napi_key="fixture value"  ' }, baseConfig);
+    const caption = '확인: [REDACTED]\napi_key="[REDACTED]"';
+    expect(state.nextVoice()?.caption).toBe(caption);
+    state.close();
+
+    const reopened = openState("orchestrate", dbPath);
+    expect(reopened.nextVoice()?.caption).toBe(caption);
+    expect(reopened.jobs.ready()).toEqual([]);
+    await processSlackVoice(reopened, baseConfig, {
+      botToken: "xoxb-fixture",
+      signal: AbortSignal.timeout(3_000),
+      tempRoot,
+      fetch: Object.assign(async () => new Response(new Uint8Array(makePcm16kMonoWav(0.01))), {
+        preconnect: globalThis.fetch.preconnect,
+      }),
+      transcribe: async () => "전사 완료",
+    });
+    expect(reopened.jobs.ready().map(job => job.text)).toEqual([`${caption}\n전사 완료`]);
+    expect(reopened.nextVoice()).toBeUndefined();
+    reopened.close();
+    using db = new Database(dbPath, { readonly: true });
+    expect(db.query("SELECT phase, caption FROM slack_voice_inputs").all()).toEqual([{ phase: "done", caption: null }]);
   });
 
   test("invokes the real stt.ts Whisper adapter with a mock whisper-cli binary", async () => {

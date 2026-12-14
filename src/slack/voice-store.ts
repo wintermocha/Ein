@@ -88,9 +88,10 @@ export class VoiceStore {
   }
 
   ownsThread(channel: string, threadTs: string): boolean {
+    // Completion atomically hands ownership to the job or attached receipt.
     return Boolean(this.db.query(`
       SELECT 1 FROM slack_voice_inputs
-      WHERE channel = ? AND threadTs = ? AND source IN ('mention', 'thread-mention') AND phase IN ('pending', 'done')
+      WHERE channel = ? AND threadTs = ? AND source IN ('mention', 'thread-mention') AND phase = 'pending'
         AND receiveMode = ? AND receiveSession = ?
       LIMIT 1
     `).get(channel, threadTs, this.mode, this.session));
